@@ -297,10 +297,19 @@ fn result(value: &Value, ctx: &Ctx<'_>) -> ParsedLine {
                 subtype.as_deref().unwrap_or("unknown")
             ),
         )
-    } else if text.is_empty() {
-        ("session.completed", "Provider reported success".to_owned())
     } else {
-        ("session.completed", text.to_owned())
+        // The final text repeats the last assistant message, which is already an event.
+        let turns = value.get("num_turns").and_then(Value::as_u64);
+        (
+            "session.completed",
+            match turns {
+                Some(n) => format!(
+                    "Run finished · {n} {}",
+                    if n == 1 { "turn" } else { "turns" }
+                ),
+                None => "Run finished".to_owned(),
+            },
+        )
     };
     let cost = value.get("total_cost_usd").and_then(Value::as_f64);
     let usage = value.get("usage").map(|u| {

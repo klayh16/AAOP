@@ -190,6 +190,10 @@ export function getTaskDiff(taskId: string): Promise<Diff> {
   return invoke<Diff>("task_get_diff", { taskId });
 }
 
+export function getTaskSetupLog(taskId: string): Promise<string | null> {
+  return invoke<string | null>("task_get_setup_log", { taskId });
+}
+
 export function removeTaskWorktree(taskId: string, force: boolean): Promise<TaskListItem> {
   return invoke<TaskListItem>("task_remove_worktree", { taskId, force });
 }

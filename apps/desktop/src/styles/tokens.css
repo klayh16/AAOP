@@ -1,0 +1,136 @@
+/* AAOP design tokens, generated from tokens.json (design system v1, TDS §13.0). Do not edit by hand: change tokens.json in the design system and regenerate. */
+:root,
+[data-theme="dark"] {
+  --bg-000: #0d0e10;
+  --bg-100: #131417;
+  --bg-200: #1a1b1f;
+  --bg-300: #23252a;
+  --line: #26282d;
+  --line-strong: #6b6f79;
+  --ink: #ececef;
+  --ink-muted: #a3a6ad;
+  --ink-faint: #8b8e96;
+  --on-ink: #0d0e10;
+  --focus: #7aa2ff;
+  --status-running: #6aa1ff;
+  --status-running-soft: #16233d;
+  --status-approval: #f5b544;
+  --status-approval-soft: #33260d;
+  --on-approval: #1c1404;
+  --status-approval-fill: #f5b544;
+  --status-attention: #f08a4b;
+  --status-attention-soft: #36200f;
+  --status-failed: #f2666b;
+  --status-failed-soft: #3a1719;
+  --status-success: #3fc6cf;
+  --status-success-soft: #0f2e31;
+  --status-unverified: #b49cff;
+  --status-unverified-soft: #2a2342;
+  --status-neutral: #9a9da5;
+  --status-neutral-soft: #24262b;
+  --diff-add: #12302e;
+  --diff-del: #3b1a1c;
+  --log-stderr: #f2a0a3;
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5), 0 0 0 1px #26282d;
+}
+[data-theme="light"] {
+  --bg-000: #fcfcfd;
+  --bg-100: #f5f6f8;
+  --bg-200: #ffffff;
+  --bg-300: #ebedf0;
+  --line: #e2e4e8;
+  --line-strong: #858a93;
+  --ink: #141518;
+  --ink-muted: #55595f;
+  --ink-faint: #686c73;
+  --on-ink: #fcfcfd;
+  --focus: #2f5fd0;
+  --status-running: #2659c7;
+  --status-running-soft: #e6eefc;
+  --status-approval: #8a5a00;
+  --status-approval-soft: #fdf1d8;
+  --on-approval: #ffffff;
+  --status-approval-fill: #9a6400;
+  --status-attention: #a8460c;
+  --status-attention-soft: #fcebdf;
+  --status-failed: #c0262d;
+  --status-failed-soft: #fde8e8;
+  --status-success: #0a6b74;
+  --status-success-soft: #def3f4;
+  --status-unverified: #6a4bd1;
+  --status-unverified-soft: #efeafd;
+  --status-neutral: #5f636b;
+  --status-neutral-soft: #eceef1;
+  --diff-add: #dff3f1;
+  --diff-del: #fde9ea;
+  --log-stderr: #a3262c;
+  --shadow-popover: 0 8px 24px rgba(20, 21, 24, 0.12), 0 0 0 1px #e2e4e8;
+}
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-full: 9999px;
+  --size-row: 36px;
+  --size-control: 28px;
+  --size-header: 48px;
+  --size-sidebar: 232px;
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+.title {
+  font-family: var(--font-sans);
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.heading {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.body {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+}
+.body-strong {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+}
+.small {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+}
+.label {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+}
+.mono-small {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 400;
+}

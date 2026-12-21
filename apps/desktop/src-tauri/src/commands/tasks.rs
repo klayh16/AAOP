@@ -88,3 +88,22 @@ pub async fn task_remove_worktree(
     .map_err(|e| ApiError::from(crate::error::AppError::Internal(e.to_string())))??;
     Ok(item)
 }
+
+/// The worktree setup log of a task (names and sizes of copied files, command output).
+#[tauri::command]
+pub async fn task_get_setup_log(
+    db: State<'_, Db>,
+    task_id: String,
+) -> Result<Option<String>, ApiError> {
+    Ok(db
+        .call(move |conn| {
+            let task = tasks::get(conn, &task_id)?;
+            let Some(path) = task.worktree_setup_log_path else {
+                return Ok(None);
+            };
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            let start = bytes.len().saturating_sub(256 * 1024);
+            Ok(Some(String::from_utf8_lossy(&bytes[start..]).into_owned()))
+        })
+        .await?)
+}

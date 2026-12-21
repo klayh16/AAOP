@@ -4,7 +4,12 @@ A local-first desktop command center for developers who run several AI coding ag
 
 ## Status
 
-**Milestone 2 done:** real Claude Code sessions launched detached, with live events from the log files, Stop by process group, and re-attach after an app restart. The page in the app is a temporary console. The designed screens (TDS §13.0) arrive in Milestone 3, which is next. See §19 of the design.
+**Milestone 3 done:**
+- The designed operational UI: Overview, Tasks, Agent sessions, Activity, Projects and Settings, with ⌘K and dark/light themes.
+- Each task runs in its own Git worktree, prepared by a per-project setup preset.
+- Each task's changes are shown as a diff against its base, untracked files included. AAOP never commits.
+
+Next: Milestone 4 (permission bridge and approvals). See §19 of the design.
 
 ## Requirements
 
@@ -31,12 +36,12 @@ The database lives at `~/Library/Application Support/dev.aaop.desktop/aaop.db` (
 ## Layout
 
 ```text
-apps/desktop/            React + Vite frontend
+apps/desktop/            React + Vite frontend (src/features: screens, src/components/aaop: design system components)
 apps/desktop/src-tauri/  Rust runtime (Tauri 2)
   migrations/            SQLite schema migrations (PRAGMA user_version)
   src/domain/            Entities, enums, state machines (no I/O)
   src/infrastructure/    SQLite repositories and event ingestion
-  src/application/       Validation and services (session supervisor)
+  src/application/       Validation and services (session supervisor, worktrees)
   src/providers/         Provider adapters (Claude Code)
   src/bin/               Fake provider CLI for tests (feature `fake-provider`)
   tests/                 Integration tests with real processes

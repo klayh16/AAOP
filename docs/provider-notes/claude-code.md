@@ -89,7 +89,7 @@ Implemented in `apps/desktop/src-tauri/src/providers/claude_code/parser.rs`. The
 | `user` + `tool_result` block | `tool.completed`, or `tool.failed` when `is_error` |
 | `rate_limit_event` | `usage.updated` when `allowed`, otherwise `provider.warning` |
 | `system/task_started`, `system/task_notification` | `notification.received` |
-| `result` | `session.completed` (`subtype=success` and not `is_error`), otherwise `session.failed`. Usage, estimated cost, `num_turns`, and `permission_denials` (tool name and id only) |
+| `result` | `session.completed` (`subtype=success` and not `is_error`), with the summary "Run finished · N turns" because the final text repeats the last assistant message; otherwise `session.failed`. Usage, estimated cost, `num_turns`, and `permission_denials` (tool name and id only) |
 | any other type or content block | `unknown.provider_event` |
 | invalid JSON | `provider.warning` (`reason=invalid_json`, 200-char excerpt) |
 | stderr line | `provider.warning`, source `stderr` |

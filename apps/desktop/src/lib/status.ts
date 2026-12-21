@@ -1,0 +1,93 @@
+// Every task, session and check state with its tone, glyph and user-facing label (TDS §13.7).
+// Ported from the design system (components/bundle.js). `unknown` and the unverified states
+// never use the success tone.
+
+export type Tone =
+  "running" | "approval" | "attention" | "failed" | "success" | "unverified" | "neutral";
+export type Glyph =
+  | "empty"
+  | "dashed"
+  | "spin"
+  | "half"
+  | "alert"
+  | "pause"
+  | "slash"
+  | "cross"
+  | "check"
+  | "ring-check"
+  | "question";
+
+export interface StatusInfo {
+  tone: Tone;
+  glyph: Glyph;
+  label: string;
+}
+
+const s = (tone: Tone, glyph: Glyph, label: string): StatusInfo => ({ tone, glyph, label });
+
+export const STATUS: Record<string, StatusInfo> = {
+  draft: s("neutral", "empty", "Draft"),
+  ready: s("neutral", "empty", "Ready"),
+  queued: s("neutral", "dashed", "Queued"),
+  discovering: s("neutral", "dashed", "Discovering"),
+  starting: s("running", "spin", "Starting"),
+  running: s("running", "half", "Running"),
+  verifying: s("running", "half", "Verifying"),
+  idle: s("neutral", "empty", "Idle"),
+  waiting_for_approval: s("approval", "alert", "Waiting for approval"),
+  waiting_for_input: s("approval", "alert", "Waiting for input"),
+  blocked: s("attention", "pause", "Blocked"),
+  stalled: s("attention", "pause", "Stalled"),
+  budget_exhausted: s("attention", "pause", "Budget exhausted"),
+  interrupting: s("neutral", "spin", "Interrupting"),
+  interrupted: s("neutral", "slash", "Interrupted"),
+  cancelled: s("neutral", "slash", "Cancelled"),
+  failed: s("failed", "cross", "Failed"),
+  environment_failure: s("failed", "cross", "Environment failure"),
+  mutated_artifact: s("failed", "cross", "Mutated artifact"),
+  timed_out: s("failed", "cross", "Timed out"),
+  succeeded: s("success", "check", "Succeeded"),
+  passed: s("success", "check", "Passed"),
+  available: s("success", "check", "Available"),
+  completed: s("neutral", "ring-check", "Completed"),
+  completed_unverified: s("unverified", "ring-check", "Completed · unverified"),
+  accepted_manual: s("unverified", "ring-check", "Accepted manually"),
+  unknown: s("neutral", "question", "Unknown"),
+};
+
+export function statusInfo(status: string): StatusInfo {
+  return STATUS[status] ?? s("neutral", "question", "Unknown");
+}
+
+/** Sessions that may still have a live process. */
+export const ACTIVE_SESSION_STATUSES = [
+  "starting",
+  "running",
+  "waiting_for_input",
+  "waiting_for_approval",
+  "interrupting",
+] as const;
+
+export const ATTENTION_TASK_STATUSES = [
+  "failed",
+  "blocked",
+  "stalled",
+  "budget_exhausted",
+  "completed_unverified",
+] as const;
+
+export const DONE_TASK_STATUSES = ["succeeded", "accepted_manual", "cancelled"] as const;
+
+/** Task states from which the user may launch (first run or an explicit retry, TDS §6.1). */
+export const LAUNCHABLE_TASK_STATUSES = [
+  "ready",
+  "blocked",
+  "failed",
+  "stalled",
+  "budget_exhausted",
+  "completed_unverified",
+] as const;
+
+export function includes<T extends string>(list: readonly T[], value: string): value is T {
+  return (list as readonly string[]).includes(value);
+}

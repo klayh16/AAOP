@@ -74,6 +74,7 @@ impl EventSink for TauriSink {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -119,6 +120,7 @@ pub fn run() {
             commands::tasks::task_get,
             commands::tasks::task_get_events,
             commands::tasks::task_get_diff,
+            commands::tasks::task_get_setup_log,
             commands::tasks::task_remove_worktree,
             commands::projects::project_get_worktree_setup,
             commands::projects::project_set_worktree_setup,

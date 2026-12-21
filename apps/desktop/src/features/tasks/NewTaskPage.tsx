@@ -1,0 +1,437 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState, type ReactNode } from "react";
+import { useApp } from "../../app/store";
+import { Button } from "../../components/aaop/Controls";
+import { EmptyState } from "../../components/aaop/EmptyState";
+import { Field, PageHeader, Spacer, Title } from "../../components/aaop/Layout";
+import { StatusBadge } from "../../components/aaop/Status";
+import { createTask, describeError, launchSession, type AcceptanceCriterion } from "../../lib/api";
+import { useProjects, useProviders, useWorktreeSetup } from "../../lib/queries";
+
+/** Modes AAOP accepts for managed sessions; `bypassPermissions` is never offered. */
+const MODES: { value: string; label: string }[] = [
+  { value: "dontAsk", label: "Don't ask: deny anything not allowed" },
+  {
+    value: "acceptEdits",
+    label: "Accept edits: file edits allowed, other tools denied unless allowed",
+  },
+  { value: "plan", label: "Plan only: no changes" },
+];
+
+export function NewTaskPage({ projectId: initialProject }: { projectId: string | undefined }) {
+  const navigate = useApp((s) => s.navigate);
+  const client = useQueryClient();
+  const projects = useProjects();
+  const providers = useProviders();
+  const [title, setTitle] = useState("");
+  const [projectId, setProjectId] = useState(initialProject ?? "");
+  const [objective, setObjective] = useState("");
+  const [constraints, setConstraints] = useState<string[]>([""]);
+  const [criteria, setCriteria] = useState<AcceptanceCriterion[]>([]);
+  const [mode, setMode] = useState("dontAsk");
+  const [allowed, setAllowed] = useState<string[]>([]);
+  const [denied, setDenied] = useState<string[]>([]);
+  const [attempts, setAttempts] = useState("3");
+  const [error, setError] = useState<string | null>(null);
+
+  const effectiveProject = projectId || projects.data?.[0]?.id || "";
+  const project = projects.data?.find((p) => p.id === effectiveProject);
+  const provider = providers.data?.find((p) => p.availability === "available");
+  const maxAttempts = attempts.trim() === "" ? null : Number(attempts);
+  const attemptsValid = maxAttempts === null || (Number.isInteger(maxAttempts) && maxAttempts >= 1);
+  const criteriaComplete = criteria.every((c) => c.description.trim() !== "");
+  const launchable =
+    title.trim() !== "" && objective.trim() !== "" && criteriaComplete && attemptsValid;
+
+  const save = useMutation({
+    mutationFn: async (andLaunch: boolean) => {
+      const task = await createTask({
+        projectId: effectiveProject || null,
+        title: title.trim() || "Untitled task",
+        objective: objective.trim(),
+        constraints: constraints.map((c) => c.trim()).filter(Boolean),
+        acceptanceCriteria: criteria.filter((c) => c.description.trim()),
+        permissionPolicy: {
+          mode,
+          allowedTools: allowed,
+          disallowedTools: denied,
+        },
+        budgetMaxAttempts: maxAttempts,
+      });
+      if (andLaunch && effectiveProject) {
+        try {
+          await launchSession({ projectId: effectiveProject, taskId: task.id });
+        } catch (e) {
+          // The task exists; show why it did not start on its page.
+          navigate({ name: "tasks", taskId: task.id, tab: "all" });
+          throw e;
+        }
+      }
+      return task;
+    },
+    onMutate: () => setError(null),
+    onSuccess: (task) => {
+      void client.invalidateQueries();
+      navigate({ name: "tasks", taskId: task.id, tab: "all" });
+    },
+    onError: (e) => {
+      void client.invalidateQueries();
+      setError(describeError(e));
+    },
+  });
+
+  if (projects.data && projects.data.length === 0) {
+    return (
+      <>
+        <PageHeader>
+          <Title>New task</Title>
+        </PageHeader>
+        <div className="p-6">
+          <EmptyState
+            title="Add a project first"
+            body="A task runs in a project folder. Add one, then come back."
+            action={<Button onClick={() => navigate({ name: "projects" })}>Open projects</Button>}
+          />
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <PageHeader>
+        <button type="button" className="ao-link" onClick={() => navigate({ name: "tasks" })}>
+          Tasks
+        </button>
+        <span className="small text-ink-faint">/</span>
+        <Title>New task</Title>
+        <StatusBadge status={launchable ? "ready" : "draft"} />
+        <Spacer />
+        <Button variant="ghost" disabled={save.isPending} onClick={() => save.mutate(false)}>
+          {launchable ? "Save" : "Save draft"}
+        </Button>
+        <Button
+          variant="primary"
+          kbd="⌘↵"
+          disabled={!launchable || !provider || save.isPending}
+          onClick={() => save.mutate(true)}
+        >
+          {save.isPending ? "Starting…" : "Launch"}
+        </Button>
+      </PageHeader>
+      <div className="min-h-0 flex-1 overflow-auto">
+        <div
+          className="grid max-w-[1160px] items-start gap-8 p-6"
+          style={{ gridTemplateColumns: "minmax(0,1fr) 320px" }}
+          onKeyDown={(e) => {
+            if (e.metaKey && e.key === "Enter" && launchable && provider) {
+              e.preventDefault();
+              save.mutate(true);
+            }
+          }}
+        >
+          <form className="flex min-w-0 flex-col gap-6" onSubmit={(e) => e.preventDefault()}>
+            {error ? (
+              <p role="alert" className="small m-0 text-failed">
+                {error}
+              </p>
+            ) : null}
+            <div
+              className="grid gap-4"
+              style={{ gridTemplateColumns: "minmax(0,2fr) minmax(0,1fr)" }}
+            >
+              <Field label="Title" htmlFor="t-title">
+                <input
+                  id="t-title"
+                  className="ao-field"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  autoFocus
+                />
+              </Field>
+              <Field label="Project" htmlFor="t-proj">
+                <select
+                  id="t-proj"
+                  className="ao-field"
+                  value={effectiveProject}
+                  onChange={(e) => setProjectId(e.target.value)}
+                >
+                  {projects.data?.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+            <Field label="Objective" htmlFor="t-obj" hint="required to launch">
+              <textarea
+                id="t-obj"
+                className="ao-field"
+                style={{ minHeight: 64, resize: "vertical" }}
+                value={objective}
+                onChange={(e) => setObjective(e.target.value)}
+              />
+            </Field>
+            <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
+              <legend className="label mb-1 p-0 text-ink-muted">Constraints</legend>
+              {constraints.map((c, i) => (
+                <input
+                  key={i}
+                  className="ao-field"
+                  aria-label={`Constraint ${i + 1}`}
+                  value={c}
+                  placeholder="Do not modify unrelated files."
+                  onChange={(e) =>
+                    setConstraints(constraints.map((x, j) => (j === i ? e.target.value : x)))
+                  }
+                />
+              ))}
+              <div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setConstraints([...constraints, ""])}
+                >
+                  Add constraint
+                </Button>
+              </div>
+            </fieldset>
+            <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
+              <legend className="label mb-1 p-0 text-ink-muted">Acceptance criteria</legend>
+              {criteria.length > 0 ? (
+                <div
+                  className="grid items-center gap-2"
+                  style={{ gridTemplateColumns: "44px minmax(0,1fr) 168px" }}
+                >
+                  {criteria.map((c, i) => (
+                    <div key={c.id} className="contents">
+                      <span className="mono-small text-ink-faint">{c.id}</span>
+                      <input
+                        className="ao-field"
+                        aria-label={`${c.id} description`}
+                        aria-invalid={c.description.trim() === ""}
+                        value={c.description}
+                        onChange={(e) =>
+                          setCriteria(
+                            criteria.map((x, j) =>
+                              j === i ? { ...x, description: e.target.value } : x,
+                            ),
+                          )
+                        }
+                      />
+                      <select
+                        className="ao-field"
+                        aria-label={`${c.id} evidence`}
+                        value={c.verification}
+                        onChange={(e) =>
+                          setCriteria(
+                            criteria.map((x, j) =>
+                              j === i
+                                ? {
+                                    ...x,
+                                    verification: e.target
+                                      .value as AcceptanceCriterion["verification"],
+                                  }
+                                : x,
+                            ),
+                          )
+                        }
+                      >
+                        <option value="manual">Manual review</option>
+                        <option value="command">Command check</option>
+                        <option value="manual_or_command">Manual or command</option>
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              <div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    setCriteria([
+                      ...criteria,
+                      { id: `AC-${criteria.length + 1}`, description: "", verification: "manual" },
+                    ])
+                  }
+                >
+                  Add criterion
+                </Button>
+              </div>
+            </fieldset>
+            <fieldset className="m-0 flex flex-col gap-3 rounded-lg border border-line bg-bg-100 p-4">
+              <legend className="heading px-1">Permissions</legend>
+              <Field label="Mode" htmlFor="t-mode">
+                <select
+                  id="t-mode"
+                  className="ao-field"
+                  value={mode}
+                  onChange={(e) => setMode(e.target.value)}
+                >
+                  {MODES.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <ToolList
+                label="Always allowed"
+                values={allowed}
+                onChange={setAllowed}
+                placeholder="Read, Edit, Bash(pnpm test:*)"
+              />
+              <ToolList
+                label="Always denied"
+                values={denied}
+                onChange={setDenied}
+                placeholder="Bash(git push:*)"
+              />
+              <p className="small m-0 text-ink-faint">
+                Sessions cannot ask you for permission yet: tools that need it and are not allowed
+                here are denied.
+              </p>
+            </fieldset>
+            <div className="grid gap-4" style={{ gridTemplateColumns: "repeat(3, minmax(0,1fr))" }}>
+              <Field label="Max attempts" htmlFor="b-att">
+                <input
+                  id="b-att"
+                  className="ao-field"
+                  inputMode="numeric"
+                  aria-invalid={!attemptsValid}
+                  value={attempts}
+                  onChange={(e) => setAttempts(e.target.value)}
+                />
+              </Field>
+            </div>
+          </form>
+          <aside className="sticky top-6 flex flex-col gap-4">
+            <section className="ao-card" style={{ gap: "var(--space-2)" }}>
+              <h2 className="heading m-0">
+                {launchable ? "Ready to launch" : "Before you can launch"}
+              </h2>
+              <ul className="small m-0 flex list-none flex-col gap-2 p-0">
+                <Check ok={title.trim() !== ""}>Title written</Check>
+                <Check ok={objective.trim() !== ""}>Objective written</Check>
+                <Check ok={criteriaComplete}>Every criterion has a description</Check>
+                <Check ok={Boolean(provider)}>
+                  {provider
+                    ? `Claude Code ${provider.version ?? ""} available`
+                    : "Claude Code not found (see Settings)"}
+                </Check>
+                {criteria.length === 0 || criteria.some((c) => c.verification !== "command") ? (
+                  <li className="flex gap-2">
+                    <StatusBadge status="completed_unverified" iconOnly plain />
+                    Without automatic checks the task ends as unverified until you accept it.
+                  </li>
+                ) : null}
+              </ul>
+            </section>
+            {project ? <OnLaunch projectId={project.id} isGit={project.isGit} /> : null}
+          </aside>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function Check({ ok, children }: { ok: boolean; children: ReactNode }) {
+  return (
+    <li className="flex gap-2">
+      <StatusBadge status={ok ? "passed" : "draft"} iconOnly plain />
+      {children}
+    </li>
+  );
+}
+
+function OnLaunch({ projectId, isGit }: { projectId: string; isGit: boolean }) {
+  const setup = useWorktreeSetup(projectId);
+  return (
+    <section className="ao-card" style={{ gap: "var(--space-2)" }}>
+      <h2 className="heading m-0">On launch</h2>
+      <ol className="small m-0 flex flex-col gap-1 pl-[18px] text-ink-muted">
+        {isGit ? (
+          <>
+            <li>Create a worktree and branch from the current HEAD</li>
+            {setup.data?.copyFiles.length ? (
+              <li>
+                Copy <span className="mono-small">{setup.data.copyFiles.join(", ")}</span>
+              </li>
+            ) : null}
+            {setup.data?.setupCommands.map((c, i) => (
+              <li key={i}>
+                Run <span className="mono-small">{[c.executable, ...c.args].join(" ")}</span>
+              </li>
+            ))}
+            <li>Start Claude Code in that worktree</li>
+          </>
+        ) : (
+          <>
+            <li>Start Claude Code in the project folder (not a Git repository: no worktree)</li>
+            <li>Only one session can run in this project at a time</li>
+          </>
+        )}
+        <li>When it finishes, the task is completed but unverified</li>
+      </ol>
+    </section>
+  );
+}
+
+/** Tool names as chips; Enter or comma adds one. */
+function ToolList({
+  label,
+  values,
+  onChange,
+  placeholder,
+}: {
+  label: string;
+  values: string[];
+  onChange: (values: string[]) => void;
+  placeholder: string;
+}) {
+  const [draft, setDraft] = useState("");
+  const add = () => {
+    const parts = draft
+      .split(",")
+      .map((p) => p.trim())
+      .filter((p) => p && !values.includes(p));
+    if (parts.length) onChange([...values, ...parts]);
+    setDraft("");
+  };
+  const id = `tools-${label.replace(/\s+/g, "-").toLowerCase()}`;
+  return (
+    <Field label={label} htmlFor={id}>
+      {values.length > 0 ? (
+        <div className="flex flex-wrap gap-1">
+          {values.map((v) => (
+            <button
+              key={v}
+              type="button"
+              className="ao-chip cursor-pointer"
+              title="Remove"
+              onClick={() => onChange(values.filter((x) => x !== v))}
+            >
+              {v} ×
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <input
+        id={id}
+        className="ao-field"
+        placeholder={placeholder}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={add}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === ",") {
+            e.preventDefault();
+            add();
+          }
+        }}
+      />
+    </Field>
+  );
+}

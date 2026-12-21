@@ -1,0 +1,265 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useApp } from "../../app/store";
+import { ActionBar, type Action } from "../../components/aaop/ActionBar";
+import { Chip, Segmented } from "../../components/aaop/Controls";
+import { EmptyState, QueryState } from "../../components/aaop/EmptyState";
+import { Card, KeyValues } from "../../components/aaop/Layout";
+import { LogViewer } from "../../components/aaop/LogViewer";
+import { StatusBadge } from "../../components/aaop/Status";
+import { TimelineBox } from "../../components/aaop/Timeline";
+import {
+  canStop,
+  describeError,
+  interruptSession,
+  type AgentEvent,
+  type SessionListItem,
+} from "../../lib/api";
+import { clock, duration, homePath } from "../../lib/format";
+import { useSession, useSessionEvents } from "../../lib/queries";
+import { ACTIVE_SESSION_STATUSES, includes } from "../../lib/status";
+
+type TimelineFilter = "all" | "tools" | "messages" | "app";
+
+export function matchesFilter(event: AgentEvent, filter: TimelineFilter): boolean {
+  switch (filter) {
+    case "all":
+      return true;
+    case "tools":
+      return event.eventType.startsWith("tool.");
+    case "messages":
+      return event.eventType.startsWith("assistant.");
+    case "app":
+      return event.source === "app" || event.source === "recovery";
+  }
+}
+
+/** The session's own controls, built from its capability snapshot (TDS §7.9). */
+export function sessionActions(
+  session: SessionListItem,
+  stop: () => void,
+  stopping: boolean,
+): Action[] {
+  const caps = session.capabilitiesSnapshot;
+  const live = includes(ACTIVE_SESSION_STATUSES, session.status);
+  const actions: Action[] = [];
+  if (session.controlMode !== "owned_process") {
+    actions.push({
+      label: "Stop",
+      onRun: stop,
+      supported: false,
+      reason: "observed only; AAOP did not start it",
+    });
+    return actions;
+  }
+  if (live) {
+    actions.push({
+      label: stopping || session.status === "interrupting" ? "Stopping…" : "Stop",
+      onRun: stop,
+      variant: "danger",
+      busy: stopping || session.status === "interrupting",
+      supported: canStop(session) || session.status === "interrupting",
+      reason:
+        caps.interrupt_managed_process === "supported"
+          ? "the process is not recorded yet"
+          : "not supported by this provider",
+    });
+  }
+  if (live && caps.send_message_to_running_session !== "supported") {
+    actions.push({
+      label: "Send instruction",
+      onRun: () => undefined,
+      supported: false,
+      reason: "headless runs take no input while running",
+    });
+  }
+  return actions;
+}
+
+export function SessionDetail({ sessionId }: { sessionId: string }) {
+  const session = useSession(sessionId);
+  if (!session.data) {
+    return (
+      <div className="p-6">
+        <QueryState query={session} what="the session" />
+      </div>
+    );
+  }
+  return <SessionBody session={session.data} />;
+}
+
+function SessionBody({ session }: { session: SessionListItem }) {
+  const navigate = useApp((s) => s.navigate);
+  const client = useQueryClient();
+  const events = useSessionEvents(session.id);
+  const [filter, setFilter] = useState<TimelineFilter>("all");
+  const [error, setError] = useState<string | null>(null);
+  const stop = useMutation({
+    mutationFn: () => interruptSession(session.id),
+    onMutate: () => setError(null),
+    onError: (e) => setError(describeError(e)),
+    onSettled: () => void client.invalidateQueries(),
+  });
+  const live = includes(ACTIVE_SESSION_STATUSES, session.status);
+  const shown = (events.data ?? []).filter((e) => matchesFilter(e, filter));
+  const usage = session.usage as {
+    estimated_cost_usd?: number | null;
+    num_turns?: number | null;
+  } | null;
+
+  return (
+    <>
+      <header className="flex flex-none flex-col gap-2 border-b border-line px-6 pb-3 pt-4">
+        <div className="small flex gap-2 text-ink-faint">
+          <button type="button" className="ao-link" onClick={() => navigate({ name: "sessions" })}>
+            Agent sessions
+          </button>
+          {session.taskId ? (
+            <>
+              <span>/</span>
+              <button
+                type="button"
+                className="ao-link"
+                onClick={() =>
+                  navigate({ name: "tasks", taskId: session.taskId ?? "", tab: "all" })
+                }
+              >
+                {session.taskTitle}
+              </button>
+            </>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="title m-0">{session.title ?? "Untitled session"}</h1>
+          <StatusBadge status={session.status} reason={session.statusReason} />
+          <Chip>Claude Code</Chip>
+          <Chip>{session.origin === "managed" ? "Managed" : "Observed"}</Chip>
+          {session.taskId ? null : <Chip title="Not linked to a task">Unassigned</Chip>}
+          {session.modelName ? <Chip>{session.modelName}</Chip> : null}
+          <div className="flex-1" />
+          <ActionBar actions={sessionActions(session, () => stop.mutate(), stop.isPending)} />
+        </div>
+        {session.statusReason ? (
+          <p className="small m-0 text-ink-muted">{session.statusReason}</p>
+        ) : null}
+        {error ? (
+          <p role="alert" className="small m-0 text-failed">
+            {error}
+          </p>
+        ) : null}
+      </header>
+      {session.status === "unknown" ? (
+        <div className="mx-6 mt-4">
+          <EmptyState
+            kind="stale"
+            title="AAOP could not confirm how this session ended. Its outcome is unknown until you check its log and worktree."
+          />
+        </div>
+      ) : null}
+      <div className="min-h-0 flex-1 overflow-auto">
+        <div
+          className="grid items-start gap-6 px-6 pb-6 pt-4"
+          style={{ gridTemplateColumns: "minmax(0,1.1fr) minmax(0,1fr)" }}
+        >
+          <section aria-label="Timeline" className="flex min-w-0 flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <h2 className="heading m-0">Timeline</h2>
+              <span className="small text-ink-faint">
+                {live ? "Live · " : ""}
+                {events.data?.length ?? 0} events
+              </span>
+              <div className="flex-1" />
+              <Segmented
+                label="Event filter"
+                value={filter}
+                onChange={setFilter}
+                options={[
+                  { value: "all", label: "All" },
+                  { value: "tools", label: "Tools" },
+                  { value: "messages", label: "Messages" },
+                  { value: "app", label: "App" },
+                ]}
+              />
+            </div>
+            {events.data ? (
+              shown.length ? (
+                <TimelineBox events={shown} showRaw />
+              ) : (
+                <p className="small m-0 text-ink-faint">
+                  No events{filter === "all" ? " yet" : " of this kind"}.
+                </p>
+              )
+            ) : (
+              <QueryState query={events} what="events" />
+            )}
+          </section>
+          <section className="flex min-w-0 flex-col gap-4">
+            <div className="flex flex-col gap-2">
+              <h2 className="heading m-0">Log</h2>
+              <LogViewer
+                sessionId={session.id}
+                stdoutPath={session.stdoutLogPath}
+                stdoutOffset={session.stdoutOffset}
+                stderrOffset={session.stderrOffset}
+                live={live}
+              />
+            </div>
+            <Card label="Diagnostics" className="gap-2">
+              <h2 className="heading m-0">Diagnostics</h2>
+              <KeyValues
+                items={[
+                  [
+                    "Provider session",
+                    <span key="p" className="mono-small">
+                      {session.providerSessionId ?? "—"}
+                    </span>,
+                  ],
+                  [
+                    "Process",
+                    <span key="pr" className="mono-small">
+                      {session.processId
+                        ? `pid ${session.processId} · pgid ${session.processGroupId ?? "—"} · started ${clock(session.processStartedAt)}`
+                        : "not recorded"}
+                    </span>,
+                  ],
+                  [
+                    "Working folder",
+                    <span key="w" className="mono-small">
+                      {homePath(session.workingDirectory)}
+                    </span>,
+                  ],
+                  [
+                    "Log offsets",
+                    <span key="o" className="mono-small">
+                      stdout {session.stdoutOffset} · stderr {session.stderrOffset}
+                    </span>,
+                  ],
+                  [
+                    "Permissions",
+                    session.permissionBridge === "static"
+                      ? "Static policy (no prompts)"
+                      : session.permissionBridge,
+                  ],
+                  ["Duration", duration(session.startedAt ?? session.createdAt, session.endedAt)],
+                  ["Exit code", session.exitCode ?? (session.endedAt ? "unknown" : "—")],
+                  [
+                    "Estimated cost",
+                    usage?.estimated_cost_usd !== undefined && usage.estimated_cost_usd !== null
+                      ? `$${usage.estimated_cost_usd.toFixed(2)} provider-reported estimate`
+                      : "reported at the end of the run",
+                  ],
+                  [
+                    "Survives quit",
+                    session.controlMode === "owned_process"
+                      ? "Yes: detached, AAOP re-attaches on start"
+                      : "Not controlled by AAOP",
+                  ],
+                ]}
+              />
+            </Card>
+          </section>
+        </div>
+      </div>
+    </>
+  );
+}
