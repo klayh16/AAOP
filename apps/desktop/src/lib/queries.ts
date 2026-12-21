@@ -8,14 +8,17 @@ import {
   getTaskDiff,
   getTaskEvents,
   getWorktreeSetup,
+  listApprovals,
   listEvents,
   listProjects,
   listProviders,
   listSessions,
   listTasks,
   onAgentEvent,
+  onApprovalUpdated,
   onSessionUpdated,
   onTaskUpdated,
+  type ApprovalFilter,
   type EventFilter,
   type SessionFilter,
   type TaskFilter,
@@ -35,6 +38,7 @@ export const keys = {
   sessionEvents: (id: string) => ["session-events", id] as const,
   events: (filter: EventFilter = {}) => ["events", filter] as const,
   worktreeSetup: (projectId: string) => ["worktree-setup", projectId] as const,
+  approvals: (filter: ApprovalFilter = {}) => ["approvals", filter] as const,
 };
 
 export const useDashboard = () => useQuery({ queryKey: keys.dashboard, queryFn: getDashboard });
@@ -63,6 +67,8 @@ export const useSessionEvents = (id: string) =>
   useQuery({ queryKey: keys.sessionEvents(id), queryFn: () => getSessionEvents(id, 0, 2000) });
 export const useActivity = (filter: EventFilter) =>
   useQuery({ queryKey: keys.events(filter), queryFn: () => listEvents(filter, null, 300) });
+export const useApprovals = (filter: ApprovalFilter = {}) =>
+  useQuery({ queryKey: keys.approvals(filter), queryFn: () => listApprovals(filter) });
 export const useWorktreeSetup = (projectId: string) =>
   useQuery({ queryKey: keys.worktreeSetup(projectId), queryFn: () => getWorktreeSetup(projectId) });
 export const useTaskDiff = (id: string, enabled: boolean) =>
@@ -99,6 +105,11 @@ export function subscribeLiveUpdates(client: QueryClient, delayMs = 150): () => 
     onAgentEvent((event) => {
       mark(["events"], ["dashboard"]);
       if (event.sessionId) mark(keys.sessionEvents(event.sessionId), keys.session(event.sessionId));
+    }),
+    onApprovalUpdated((approval) => {
+      mark(["approvals"], ["dashboard"], ["sessions"], ["tasks"], ["task"]);
+      if (approval.sessionId)
+        mark(keys.session(approval.sessionId), keys.sessionEvents(approval.sessionId));
     }),
     onTaskUpdated((task) => {
       mark(["tasks"], keys.task(task.id), keys.taskEvents(task.id), keys.taskDiff(task.id), [

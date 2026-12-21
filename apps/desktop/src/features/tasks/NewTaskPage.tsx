@@ -5,17 +5,36 @@ import { Button } from "../../components/aaop/Controls";
 import { EmptyState } from "../../components/aaop/EmptyState";
 import { Field, PageHeader, Spacer, Title } from "../../components/aaop/Layout";
 import { StatusBadge } from "../../components/aaop/Status";
-import { createTask, describeError, launchSession, type AcceptanceCriterion } from "../../lib/api";
+import {
+  bridgeAvailable,
+  createTask,
+  describeError,
+  launchSession,
+  type AcceptanceCriterion,
+} from "../../lib/api";
 import { useProjects, useProviders, useWorktreeSetup } from "../../lib/queries";
 
 /** Modes AAOP accepts for managed sessions; `bypassPermissions` is never offered. */
-const MODES: { value: string; label: string }[] = [
+const MODES: { value: string; label: string; bridge?: boolean }[] = [
+  {
+    value: "manual",
+    label: "Ask me: anything not allowed waits for my decision in AAOP",
+    bridge: true,
+  },
   { value: "dontAsk", label: "Don't ask: deny anything not allowed" },
   {
     value: "acceptEdits",
     label: "Accept edits: file edits allowed, other tools denied unless allowed",
   },
   { value: "plan", label: "Plan only: no changes" },
+];
+
+const TIMEOUTS: { seconds: number; label: string }[] = [
+  { seconds: 60, label: "1 minute" },
+  { seconds: 300, label: "5 minutes" },
+  { seconds: 600, label: "10 minutes" },
+  { seconds: 1800, label: "30 minutes" },
+  { seconds: 3600, label: "1 hour" },
 ];
 
 export function NewTaskPage({ projectId: initialProject }: { projectId: string | undefined }) {
@@ -28,7 +47,8 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
   const [objective, setObjective] = useState("");
   const [constraints, setConstraints] = useState<string[]>([""]);
   const [criteria, setCriteria] = useState<AcceptanceCriterion[]>([]);
-  const [mode, setMode] = useState("dontAsk");
+  const [modeChoice, setMode] = useState<string | null>(null);
+  const [approvalTimeout, setApprovalTimeout] = useState(600);
   const [allowed, setAllowed] = useState<string[]>([]);
   const [denied, setDenied] = useState<string[]>([]);
   const [attempts, setAttempts] = useState("3");
@@ -37,6 +57,8 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
   const effectiveProject = projectId || projects.data?.[0]?.id || "";
   const project = projects.data?.find((p) => p.id === effectiveProject);
   const provider = providers.data?.find((p) => p.availability === "available");
+  const bridge = bridgeAvailable(provider);
+  const mode = modeChoice ?? (bridge ? "manual" : "dontAsk");
   const maxAttempts = attempts.trim() === "" ? null : Number(attempts);
   const attemptsValid = maxAttempts === null || (Number.isInteger(maxAttempts) && maxAttempts >= 1);
   const criteriaComplete = criteria.every((c) => c.description.trim() !== "");
@@ -55,6 +77,7 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
           mode,
           allowedTools: allowed,
           disallowedTools: denied,
+          approvalTimeoutSeconds: approvalTimeout,
         },
         budgetMaxAttempts: maxAttempts,
       });
@@ -270,13 +293,30 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
                   value={mode}
                   onChange={(e) => setMode(e.target.value)}
                 >
-                  {MODES.map((m) => (
+                  {MODES.filter((m) => !m.bridge || bridge).map((m) => (
                     <option key={m.value} value={m.value}>
                       {m.label}
                     </option>
                   ))}
                 </select>
               </Field>
+              {bridge ? (
+                <Field label="Auto-deny after" htmlFor="t-timeout" hint="if nobody answers">
+                  <select
+                    id="t-timeout"
+                    className="ao-field"
+                    style={{ maxWidth: 240 }}
+                    value={approvalTimeout}
+                    onChange={(e) => setApprovalTimeout(Number(e.target.value))}
+                  >
+                    {TIMEOUTS.map((t) => (
+                      <option key={t.seconds} value={t.seconds}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              ) : null}
               <ToolList
                 label="Always allowed"
                 values={allowed}
@@ -290,8 +330,9 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
                 placeholder="Bash(git push:*)"
               />
               <p className="small m-0 text-ink-faint">
-                Sessions cannot ask you for permission yet: tools that need it and are not allowed
-                here are denied.
+                {bridge
+                  ? "Tools on the allow list run without asking. Anything else waits for you in Approvals; if AAOP is closed or nobody answers in time, it is denied."
+                  : "This Claude Code version cannot ask AAOP for permission, so tools that need it and are not allowed here are denied."}
               </p>
             </fieldset>
             <div className="grid gap-4" style={{ gridTemplateColumns: "repeat(3, minmax(0,1fr))" }}>

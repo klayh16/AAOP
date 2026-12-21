@@ -98,7 +98,14 @@ pub fn probe(executable: &Path) -> ProbeResult {
         .collect();
     let launchable = missing.is_empty();
     ProbeResult {
-        capabilities: capabilities(launchable),
+        capabilities: Capabilities {
+            approval_events: if launchable && bridge_supported_by(&flags, version.as_deref()) {
+                Support::Supported
+            } else {
+                Support::Unsupported
+            },
+            ..capabilities(launchable)
+        },
         availability: if launchable {
             Availability::Available
         } else {
@@ -136,8 +143,24 @@ fn parse_flags(help: &str) -> BTreeMap<String, bool> {
         .collect()
 }
 
-/// What AAOP can do with this installation in Milestone 2. Resume and the permission bridge
-/// are not implemented yet, so they are reported unsupported rather than promised.
+/// The prompt-tool contract was verified on Claude Code 2.1.353 (provider notes).
+pub const BRIDGE_MIN_VERSION: (u32, u32, u32) = (2, 1, 353);
+
+/// The permission bridge needs `--permission-prompts` and `--mcp-config` (listed in `--help`;
+/// `--permission-prompt-tool` is documented but unlisted) and a verified version.
+pub fn bridge_supported_by(flags: &BTreeMap<String, bool>, version: Option<&str>) -> bool {
+    let listed = ["--permission-prompts", "--mcp-config"]
+        .iter()
+        .all(|f| flags.get(*f).copied().unwrap_or(false));
+    let parsed = version.and_then(|v| {
+        let mut parts = v.split('.').map(|p| p.parse::<u32>().ok());
+        Some((parts.next()??, parts.next()??, parts.next()??))
+    });
+    listed && parsed.is_some_and(|v| v >= BRIDGE_MIN_VERSION)
+}
+
+/// What AAOP can do with this installation. Resume is not implemented yet, so it is reported
+/// unsupported rather than promised; approval events depend on the bridge check above.
 fn capabilities(launchable: bool) -> Capabilities {
     if !launchable {
         return Capabilities::none();
@@ -194,6 +217,18 @@ Options:
             Some("2.1.353")
         );
         assert_eq!(parse_version("error: nope"), None);
+    }
+
+    #[test]
+    fn bridge_needs_the_flags_and_a_verified_version() {
+        let flags = parse_flags(HELP);
+        assert!(bridge_supported_by(&flags, Some("2.1.353")));
+        assert!(bridge_supported_by(&flags, Some("2.2.0")));
+        assert!(!bridge_supported_by(&flags, Some("2.1.259")));
+        assert!(!bridge_supported_by(&flags, None));
+        let mut no_mcp = flags.clone();
+        no_mcp.insert("--mcp-config".into(), false);
+        assert!(!bridge_supported_by(&no_mcp, Some("2.1.353")));
     }
 
     #[test]

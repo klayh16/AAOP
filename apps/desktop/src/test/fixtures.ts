@@ -32,6 +32,7 @@ export function task(overrides: Partial<TaskListItem> = {}): TaskListItem {
       allowedTools: ["Read"],
       disallowedTools: [],
       bridge: "aaop_mcp",
+      approvalTimeoutSeconds: 600,
     },
     createdAt: "2026-12-21T10:00:00.000Z",
     updatedAt: "2026-12-21T10:05:00.000Z",

@@ -80,6 +80,8 @@ export interface PermissionPolicy {
   allowedTools: string[];
   disallowedTools: string[];
   bridge: PermissionBridge;
+  /** Unanswered requests are denied after this long (30–3600). */
+  approvalTimeoutSeconds: number;
 }
 
 export interface TaskContract {
@@ -385,6 +387,66 @@ export function getSessionLogs(
   return invoke<LogChunk>("session_get_logs", { sessionId, stream, offset, limit });
 }
 
+// --- Approvals (TDS §5.11, §7.5.1) ---
+
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "cancelled";
+export type DecisionSource = "user" | "timeout" | "app_unavailable" | "policy";
+export type ApprovalScope = "once" | "session";
+
+export interface Approval {
+  id: string;
+  taskId: string | null;
+  sessionId: string | null;
+  toolName: string | null;
+  scope: ApprovalScope;
+  requestId: string | null;
+  operationType: string;
+  operationPayload: { tool_name?: string; input?: unknown };
+  artifactFingerprint: string | null;
+  evidenceRefs: string[];
+  riskLevel: "low" | "medium" | "high" | "critical";
+  status: ApprovalStatus;
+  requestedAt: string;
+  timeoutAt: string | null;
+  decidedAt: string | null;
+  decisionSource: DecisionSource | null;
+  decisionNote: string | null;
+}
+
+export interface ApprovalListItem extends Approval {
+  taskTitle: string | null;
+  sessionTitle: string | null;
+  workingDirectory: string | null;
+}
+
+export interface ApprovalFilter {
+  statuses?: ApprovalStatus[];
+  sessionId?: string | null;
+  taskId?: string | null;
+  since?: string | null;
+}
+
+export function listApprovals(
+  filters: ApprovalFilter = {},
+  limit = 200,
+): Promise<ApprovalListItem[]> {
+  return invoke<ApprovalListItem[]>("approval_list", { filters, limit });
+}
+
+export function decideApproval(
+  approvalId: string,
+  choice: "allow" | "deny",
+  scope: ApprovalScope = "once",
+  message: string | null = null,
+): Promise<ApprovalListItem> {
+  return invoke<ApprovalListItem>("approval_decide", { approvalId, choice, scope, message });
+}
+
+/** True when this Claude Code installation can route permission prompts to AAOP. */
+export function bridgeAvailable(installation: ProviderInstallation | undefined): boolean {
+  return installation?.capabilities.capabilities?.approval_events === "supported";
+}
+
 // --- Dashboard and activity (TDS §13.2, §13.6) ---
 
 export interface DashboardSummary {
@@ -396,6 +458,7 @@ export interface DashboardSummary {
   recentEvents: AgentEvent[];
   providers: ProviderInstallation[];
   projectCount: number;
+  pendingApprovals: ApprovalListItem[];
 }
 
 export function getDashboard(): Promise<DashboardSummary> {
@@ -449,6 +512,13 @@ export function canStop(session: AgentSession): boolean {
 export const TOPIC_SESSION_UPDATED = "aaop://session-updated";
 export const TOPIC_AGENT_EVENT = "aaop://agent-event";
 export const TOPIC_TASK_UPDATED = "aaop://task-updated";
+export const TOPIC_APPROVAL_UPDATED = "aaop://approval-updated";
+
+export function onApprovalUpdated(handler: (approval: Approval) => void): Promise<UnlistenFn> {
+  return listen<{ schemaVersion: 1; approval: Approval }>(TOPIC_APPROVAL_UPDATED, (e) => {
+    handler(e.payload.approval);
+  });
+}
 
 export function onTaskUpdated(handler: (task: Task) => void): Promise<UnlistenFn> {
   return listen<{ schemaVersion: 1; task: Task }>(TOPIC_TASK_UPDATED, (e) => {

@@ -450,3 +450,34 @@ fn allow_for_session_covers_later_calls_of_the_same_tool() {
         1
     );
 }
+
+#[test]
+fn denial_while_closed_is_recorded_when_the_session_already_ended_at_restart() {
+    let env = setup(false);
+    let task_id = env.task("scenario=ok ask=Bash", 60);
+    let launched = env.launch(&task_id);
+    // AAOP "quits" right away: no watcher sees the denial while it happens.
+    env.sup.detach_all();
+    let deadline = Instant::now() + TIMEOUT;
+    let pid = launched.process_id.expect("pid");
+    let identity = aaop_desktop_lib::infrastructure::process::ProcessIdentity::from_record(
+        pid,
+        env.session(&launched.id).process_started_at.as_deref(),
+    )
+    .expect("identity");
+    while aaop_desktop_lib::infrastructure::process::is_alive(identity) {
+        assert!(Instant::now() < deadline, "fake did not finish");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(env.approvals().is_empty());
+    // "Reopen" AAOP: startup reconciliation reads the log.
+    let sup = Supervisor::new(env.db.clone(), env.sink.clone(), &env.data);
+    sup.recover().expect("recover");
+    let recorded = env.approvals();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        recorded[0].decision_source,
+        Some(DecisionSource::AppUnavailable)
+    );
+    assert_eq!(env.session(&launched.id).status, SessionStatus::Completed);
+}

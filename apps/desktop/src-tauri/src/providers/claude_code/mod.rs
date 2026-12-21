@@ -14,7 +14,7 @@ use super::{LaunchRequest, ParsedEvent, ParsedLine, ProbeResult, ProviderAdapter
 use crate::domain::session::Provider;
 use crate::error::AppResult;
 
-pub use probe::candidate_paths;
+pub use probe::{BRIDGE_MIN_VERSION, bridge_supported_by, candidate_paths};
 
 pub struct ClaudeCodeAdapter;
 

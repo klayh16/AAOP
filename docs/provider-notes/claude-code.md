@@ -104,8 +104,17 @@ Every payload keeps `provider_event_type`. The database stores only what the UI 
 - **Quit AAOP mid-run** (during a 25 s `sleep` tool call): `claude` was re-parented to PID 1 and kept its own process group. The release build, reopened, re-attached from the stored offsets. Events written while AAOP was closed were ingested, with no gaps or duplicates (9 stdout lines, 9 events). The exit code is null after a restart, as designed.
 - **Interrupt**: SIGTERM to the process group made `claude` exit with code 143 within the 5 s grace period. The group was gone, and the session went `interrupted` and its task `cancelled`.
 
+## Milestone 4 permission bridge (2026-12-21, CLI 2.1.353)
+
+- **Long wait:** with `MCP_TOOL_TIMEOUT=780000`, the prompt tool held a request for **660 s** before answering `allow`. Claude Code kept waiting, ran the command, and the run ended `success` (665 s). Timeouts of up to at least 11 minutes work.
+- **Live runs through AAOP:**
+  - allow once ran the command;
+  - deny with a message: the agent received the message as the tool result and reported it;
+  - with a 60 s timeout, the helper denied, AAOP recorded the request as expired, and the agent continued;
+  - with AAOP quit: the helper could not connect and denied at once with "the AAOP app is not running". The agent continued and did not hang. After reopening, AAOP recorded the denial as `app_unavailable` from the session log.
+- A socket file left by a killed app is harmless: connecting fails and the helper denies. The next start replaces it.
+
 ## Still open
 
 - Hook events inside `-p` sessions (managed/observed dedupe, Milestone 6).
-- Approval delay above 10 minutes with `MCP_TOOL_TIMEOUT` set.
-- Behavior of `--permission-prompt-tool` when the helper process dies mid-request.
+- Behavior of `--permission-prompt-tool` when the helper process itself dies mid-request.

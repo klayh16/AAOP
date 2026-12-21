@@ -22,6 +22,15 @@
 - UI design recorded (§13.0): design system and app screens, provisionally approved; to be reviewed again against the implementation.
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
+- Milestone 4 implementation notes (§7.5.1):
+  - The permission helper is the app binary in helper mode (ADR-018).
+  - The bridge is used when the CLI lists `--permission-prompts` and `--mcp-config` and its version is at least 2.1.353. The default mode is then `manual`. Older versions fall back to static permissions.
+  - The approval timeout is set per task (`approvalTimeoutSeconds`, 30–3600 s, default 600). `MCP_TOOL_TIMEOUT` is set to the timeout plus 60 s. A wait of 660 s was verified on 2.1.353.
+  - Migration `0003` adds `approvals.scope` (`once` or `session`) and `approvals.tool_name`.
+  - When a request times out, the approval is marked expired at once, and a sweeper runs every 5 s for leftovers.
+  - When a session ends with requests still pending, they are cancelled and the session leaves `waiting_for_approval` before it is finalized.
+  - Denials that happened while AAOP was closed are recorded as `app_unavailable` from the log, by the watcher or by startup reconciliation.
+  - New commands: `approval_list` and `approval_decide`. New event topic: `aaop://approval-updated`. An OS notification shows the tool name only.
 - Milestone 3 implementation notes:
   - Migration `0002` adds `agent_sessions.title`, `tasks.worktree_setup_log_path` and `tasks.worktree_removed_at`.
   - Worktrees live in `app-data/worktrees/<project-id6>/<slug>-<task-id6>`, on branch `aaop/<slug>-<task-id6>`. The setup log is kept in `app-data/setup-logs/<task-id>.log`, outside the worktree, so it never shows up in the diff. The log records names and byte sizes of copied files, never their contents.
@@ -319,6 +328,7 @@ Start with one task contract, one provider, one managed session, durable state, 
 | ADR-015 | Managed sessions detached from the app process | Sessions must survive app quit/crash; a pipe-based child dies or loses output when the parent goes away | Spawn with stdout/stderr redirected to per-session files, stdin = null, new process group. AAOP tails the files and persists byte offsets. Follow-up instructions use provider resume in a new process, not stdin |
 | ADR-016 | Local helper IPC over a `0600` Unix domain socket | Simpler and safer than loopback TCP + bearer token; no credential to store or leak | Socket lives in app-data; receiver checks peer UID; shared by hook helper and permission helper. Windows needs a named-pipe equivalent later |
 | ADR-017 | Tailwind CSS + shadcn/ui themed from the AAOP design system tokens | Accessible primitives (Radix) without a heavy component framework; the design system already defines tokens and component anatomy | `tokens.json` from the design system is the single source of colour, type, spacing and radius, mapped to CSS variables for both themes; shadcn components are copied into the repo and restyled, never used with default styling. See `docs/adr/0017-ui-stack.md` |
+| ADR-018 | The permission helper is the AAOP app binary run in helper mode | No separate sidecar to bundle, sign and keep in version step with the app; Claude Code starts it from the per-session MCP config | `aaop-desktop --aaop-permission-mcp --socket … --session … --timeout-seconds …` serves MCP on stdio and opens no window. See `docs/adr/0018-permission-helper-binary.md` |
 
 ### 3.1 Technology baseline
 

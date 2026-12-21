@@ -3,6 +3,7 @@ import { create } from "zustand";
 /** Screens of the app. Approvals (M4) and later sections are added with their milestones. */
 export type Route =
   | { name: "overview" }
+  | { name: "approvals" }
   | { name: "tasks"; taskId?: string; tab?: TaskListTab }
   | { name: "task-new"; projectId?: string }
   | { name: "sessions"; sessionId?: string; tab?: SessionListTab }

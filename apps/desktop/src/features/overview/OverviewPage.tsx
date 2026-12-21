@@ -7,7 +7,16 @@ import { ListBox, PageHeader, SectionHead, Spacer, Title } from "../../component
 import { SessionRow, TaskRow } from "../../components/aaop/Rows";
 import { StatusBadge } from "../../components/aaop/Status";
 import { TimelineBox } from "../../components/aaop/Timeline";
-import { addProject, describeError, type DashboardSummary } from "../../lib/api";
+import {
+  addProject,
+  describeError,
+  type ApprovalListItem,
+  type DashboardSummary,
+} from "../../lib/api";
+import { ApprovalCard } from "../../components/aaop/ApprovalCard";
+import { DenyDialog } from "../approvals/DenyDialog";
+import { useDecide } from "../approvals/useDecide";
+import { useState } from "react";
 import { plural } from "../../lib/format";
 import { useDashboard } from "../../lib/queries";
 import { ATTENTION_TASK_STATUSES, includes } from "../../lib/status";
@@ -100,6 +109,7 @@ function Dashboard({ data }: { data: DashboardSummary }) {
   const reasons = attentionTasks.filter((t) => t.statusReason).slice(0, 3);
   return (
     <>
+      {data.pendingApprovals.length > 0 ? <WaitingForYou data={data} /> : null}
       <section className="flex min-w-0 flex-col gap-2">
         <SectionHead title="Active sessions" meta={data.activeSessions.length}>
           <button
@@ -196,6 +206,62 @@ function Dashboard({ data }: { data: DashboardSummary }) {
 
       <Providers data={data} />
     </>
+  );
+}
+
+/** Pending permission requests come first and are the most prominent (TDS §13.2). */
+function WaitingForYou({ data }: { data: DashboardSummary }) {
+  const navigate = useApp((s) => s.navigate);
+  const decide = useDecide();
+  const [denying, setDenying] = useState<ApprovalListItem | null>(null);
+  return (
+    <section className="flex flex-col gap-3" aria-label="Waiting for you">
+      <SectionHead
+        title="Waiting for you"
+        meta="Agents are paused until you decide. Unanswered requests are denied when the timer ends."
+      >
+        <button type="button" className="ao-link" onClick={() => navigate({ name: "approvals" })}>
+          All approvals
+        </button>
+      </SectionHead>
+      {decide.isError ? (
+        <p role="alert" className="small m-0 text-failed">
+          {describeError(decide.error)}
+        </p>
+      ) : null}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        {data.pendingApprovals.slice(0, 4).map((a) => (
+          <ApprovalCard
+            key={a.id}
+            approval={a}
+            busy={decide.isPending}
+            onAllow={() => decide.mutate({ id: a.id, choice: "allow" })}
+            onAllowSession={() => decide.mutate({ id: a.id, choice: "allow", scope: "session" })}
+            onDeny={() => setDenying(a)}
+            onOpenTask={
+              a.taskId
+                ? () => navigate({ name: "tasks", taskId: a.taskId ?? "", tab: "all" })
+                : undefined
+            }
+          />
+        ))}
+      </div>
+      <DenyDialog
+        tool={denying?.toolName ?? "tool"}
+        open={denying !== null}
+        busy={decide.isPending}
+        onOpenChange={(o) => {
+          if (!o) setDenying(null);
+        }}
+        onDeny={(message) => {
+          if (!denying) return;
+          decide.mutate(
+            { id: denying.id, choice: "deny", message: message.trim() || null },
+            { onSuccess: () => setDenying(null) },
+          );
+        }}
+      />
+    </section>
   );
 }
 

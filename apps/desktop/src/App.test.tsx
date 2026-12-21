@@ -27,6 +27,7 @@ const dashboard = {
     },
   ],
   projectCount: 1,
+  pendingApprovals: [] as unknown[],
 };
 
 function client() {
@@ -37,7 +38,7 @@ describe("App", () => {
   beforeEach(() => ipc.reset());
   afterEach(() => cleanup());
 
-  it("opens on the overview with the six implemented sections", async () => {
+  it("opens on the overview with the implemented sections", async () => {
     ipc.respond = (command) => {
       if (command === "app_get_runtime_status") return Promise.resolve(status);
       if (command === "dashboard_get_summary") return Promise.resolve(dashboard);
@@ -50,6 +51,7 @@ describe("App", () => {
     const labels = Array.from(nav.querySelectorAll(".ao-nav-item")).map((b) => b.textContent);
     expect(labels).toEqual([
       "Overview",
+      "Approvals",
       "Tasks",
       "Agent sessions",
       "Activity",
@@ -57,7 +59,7 @@ describe("App", () => {
       "Settings",
       "⌘KSearch and commands",
     ]);
-    expect(nav).not.toHaveTextContent("Approvals");
+    expect(nav).not.toHaveTextContent("Verification");
     expect(await screen.findByText("No session is running")).toBeInTheDocument();
   });
 

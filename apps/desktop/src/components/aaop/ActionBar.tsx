@@ -17,7 +17,7 @@ export function ActionBar({ actions }: { actions: Action[] }) {
   const ok = actions.filter((a) => a.supported);
   const no = actions.filter((a) => !a.supported);
   return (
-    <div className="flex flex-col items-end gap-2">
+    <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
       {ok.length > 0 ? (
         <div className="ao-actions">
           {ok.map((a) => (

@@ -51,18 +51,8 @@ pub struct BridgeSettings {
     pub helper_executable: PathBuf,
 }
 
-/// The prompt-tool contract was verified on Claude Code 2.1.353 (provider notes).
-pub const BRIDGE_MIN_VERSION: (u32, u32, u32) = (2, 1, 353);
-
 pub fn bridge_supported(probe: &ProbeResult) -> bool {
-    let flags = ["--permission-prompts", "--mcp-config"]
-        .iter()
-        .all(|f| probe.flags.get(*f).copied().unwrap_or(false));
-    let version = probe.version.as_deref().and_then(|v| {
-        let mut parts = v.split('.').map(|p| p.parse::<u32>().ok());
-        Some((parts.next()??, parts.next()??, parts.next()??))
-    });
-    flags && version.is_some_and(|v| v >= BRIDGE_MIN_VERSION)
+    crate::providers::claude_code::bridge_supported_by(&probe.flags, probe.version.as_deref())
 }
 
 /// Input for `session_launch` (TDS §14.4).
@@ -532,6 +522,15 @@ impl Supervisor {
                     self.db.with(|conn| {
                         if let Some(adapter) = adapter {
                             tailer::poll_session(conn, &session.id, adapter, true)?;
+                        }
+                        // Requests denied while AAOP was closed are only in the log (idempotent).
+                        let logged = events::list_for_session(conn, &session.id, 0, 10_000)?;
+                        for approval in crate::application::approvals::record_unavailable_denials(
+                            conn,
+                            &session.id,
+                            &logged,
+                        )? {
+                            self.sink.approval_updated(&approval, false);
                         }
                         let (out, task) = finalize(
                             conn,

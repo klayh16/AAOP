@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { CommandPalette } from "../components/aaop/CommandPalette";
 import { NAV_ITEMS, Sidebar, type NavId } from "../components/aaop/Sidebar";
 import { ActivityPage } from "../features/activity/ActivityPage";
+import { ApprovalsPage } from "../features/approvals/ApprovalsPage";
 import { OverviewPage } from "../features/overview/OverviewPage";
 import { ProjectsPage } from "../features/projects/ProjectsPage";
 import { SessionsPage } from "../features/sessions/SessionsPage";
@@ -20,7 +21,7 @@ function isTyping(target: EventTarget | null): boolean {
   return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
-/** Keyboard: ⌘K palette, ⌘1–6 sections, C create task (TDS §13.9). */
+/** Keyboard: ⌘K palette, ⌘1–7 sections, C create task (TDS §13.9). */
 function useShortcuts() {
   const navigate = useApp((s) => s.navigate);
   const setPaletteOpen = useApp((s) => s.setPaletteOpen);
@@ -59,6 +60,8 @@ function Page({ route }: { route: Route }) {
   switch (route.name) {
     case "overview":
       return <OverviewPage />;
+    case "approvals":
+      return <ApprovalsPage />;
     case "tasks":
       return <TasksPage taskId={route.taskId} tab={route.tab ?? "active"} />;
     case "task-new":
@@ -81,13 +84,14 @@ export function Shell() {
   const navigate = useApp((s) => s.navigate);
   const dashboard = useDashboard();
   const activeSessions = dashboard.data?.activeSessions.length ?? 0;
+  const pendingApprovals = dashboard.data?.pendingApprovals.length ?? 0;
 
   return (
     <div className="flex h-full min-h-0 bg-bg-000 text-ink">
       <div className="flex w-[232px] flex-none bg-bg-100">
         <Sidebar
           active={navId(route)}
-          counts={{ sessions: activeSessions }}
+          counts={{ sessions: activeSessions, approvals: pendingApprovals }}
           onNavigate={(id) => navigate({ name: id })}
           footer={
             <button

@@ -16,7 +16,8 @@ import {
   type SessionListItem,
 } from "../../lib/api";
 import { clock, duration, homePath } from "../../lib/format";
-import { useSession, useSessionEvents } from "../../lib/queries";
+import { useApprovals, useSession, useSessionEvents } from "../../lib/queries";
+import { approvalInput, remaining, useNow } from "../../components/aaop/ApprovalCard";
 import { ACTIVE_SESSION_STATUSES, includes } from "../../lib/status";
 
 type TimelineFilter = "all" | "tools" | "messages" | "app";
@@ -148,6 +149,7 @@ function SessionBody({ session }: { session: SessionListItem }) {
           </p>
         ) : null}
       </header>
+      {session.status === "waiting_for_approval" ? <PausedBanner sessionId={session.id} /> : null}
       {session.status === "unknown" ? (
         <div className="mx-6 mt-4">
           <EmptyState
@@ -236,9 +238,11 @@ function SessionBody({ session }: { session: SessionListItem }) {
                   ],
                   [
                     "Permissions",
-                    session.permissionBridge === "static"
-                      ? "Static policy (no prompts)"
-                      : session.permissionBridge,
+                    session.permissionBridge === "aaop_mcp"
+                      ? "Asks in AAOP Approvals (permission bridge)"
+                      : session.permissionBridge === "static"
+                        ? "Static policy (no prompts)"
+                        : "None",
                   ],
                   ["Duration", duration(session.startedAt ?? session.createdAt, session.endedAt)],
                   ["Exit code", session.exitCode ?? (session.endedAt ? "unknown" : "—")],
@@ -261,5 +265,37 @@ function SessionBody({ session }: { session: SessionListItem }) {
         </div>
       </div>
     </>
+  );
+}
+
+/** The agent is paused on a permission request (design: Session detail). */
+function PausedBanner({ sessionId }: { sessionId: string }) {
+  const navigate = useApp((s) => s.navigate);
+  const pending = useApprovals({ sessionId, statuses: ["pending"] });
+  const now = useNow();
+  const first = pending.data?.[0];
+  if (!first) return null;
+  const input = approvalInput(first).split("\n")[0] ?? "";
+  return (
+    <div
+      role="status"
+      className="mx-6 mt-4 flex items-center gap-3 rounded-md px-3 py-2"
+      style={{ background: "var(--status-approval-soft)" }}
+    >
+      <StatusBadge status="waiting_for_approval" iconOnly plain />
+      <span className="body min-w-0 truncate" style={{ color: "var(--status-approval)" }}>
+        Paused: the agent wants to use {first.toolName ?? "a tool"}
+        {input ? <span className="mono"> {input}</span> : null}. {remaining(first.timeoutAt, now)}{" "}
+        left.
+      </span>
+      <div className="flex-1" />
+      <button
+        type="button"
+        className="ao-btn ao-btn-sm"
+        onClick={() => navigate({ name: "approvals" })}
+      >
+        Review request
+      </button>
+    </div>
   );
 }

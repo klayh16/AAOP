@@ -4,12 +4,13 @@ A local-first desktop command center for developers who run several AI coding ag
 
 ## Status
 
-**Milestone 3 done:**
-- The designed operational UI: Overview, Tasks, Agent sessions, Activity, Projects and Settings, with ⌘K and dark/light themes.
-- Each task runs in its own Git worktree, prepared by a per-project setup preset.
-- Each task's changes are shown as a diff against its base, untracked files included. AAOP never commits.
+**Milestone 4 done:**
+- Tool permissions are asked in AAOP: an Approvals inbox, plus "Waiting for you" on Overview and a banner on the session.
+- You can allow once, allow for the rest of the session, or deny with a message to the agent.
+- It is fail-closed: if AAOP is closed or the timer ends, the request is denied.
+- Milestones 1–3 provide the task and session model, detached Claude Code sessions, per-task worktrees and the operational UI.
 
-Next: Milestone 4 (permission bridge and approvals). See §19 of the design.
+Next: Milestone 5. See §19 of the design.
 
 ## Requirements
 
