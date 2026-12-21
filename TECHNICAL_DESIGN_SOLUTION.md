@@ -31,6 +31,8 @@
     - an environment failure (executable missing or not startable, folder outside the artifact) → `blocked`;
     - mutated, cancelled or missing evidence → `completed_unverified`.
   - Runs left in progress by an app restart are recorded as cancelled, and their task goes back to `completed_unverified`.
+  - Debug builds honour `AAOP_DATA_DIR` (a separate data folder for tests and demos); release builds always use the platform app-data folder.
+  - Stale applies only to runs that produced evidence (passed, failed, timed out). Mutated, cancelled and environment-failure runs keep their own status.
   - New commands: preset CRUD, `task_run_verification`, `task_cancel_verification`, `task_get_verification` (includes staleness), `task_accept_manual` and `verification_get_log`. New event topic: `aaop://verification-updated`.
 - Milestone 4 implementation notes (§7.5.1):
   - The permission helper is the app binary in helper mode (ADR-018).

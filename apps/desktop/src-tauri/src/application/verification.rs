@@ -165,6 +165,24 @@ impl VerificationService {
         Ok(task)
     }
 
+    /// Accept a task without automatic evidence; the note is required (TDS §6.1).
+    pub fn accept_manual(&self, task_id: &str, note: String) -> AppResult<Task> {
+        let task = self.db.with(|conn| {
+            tasks::transition(
+                conn,
+                task_id,
+                &TransitionRequest {
+                    to: TaskStatus::AcceptedManual,
+                    actor: Actor::User,
+                    note: Some(note),
+                    processes_stopped: true,
+                },
+            )
+        })?;
+        self.sink.task_updated(&task);
+        Ok(task)
+    }
+
     /// The runtime already moved the task to `verifying` (primary session completed).
     pub fn start_after_session(self: &Arc<Self>, task_id: &str) {
         self.spawn(task_id);
@@ -232,10 +250,7 @@ impl VerificationService {
         let latest = latest
             .into_iter()
             .map(|run| RunView {
-                stale: match (&current, &run.artifact_fingerprint) {
-                    (Some(now), Some(then)) => now != then,
-                    _ => true,
-                },
+                stale: is_stale(&run, current.as_deref()),
                 run,
             })
             .collect();
@@ -644,6 +659,20 @@ fn record_artifact(conn: &Connection, task: &Task, root: &Path, fp: &Fingerprint
         ],
     )?;
     Ok(())
+}
+
+/// A result is stale when it was evidence about other files than the current ones. Runs that
+/// never produced evidence (mutated, cancelled, environment failure) are not "stale": their own
+/// status already says they prove nothing.
+pub fn is_stale(run: &VerificationRun, current: Option<&str>) -> bool {
+    use VerificationStatus as V;
+    if !matches!(run.status, V::Passed | V::Failed | V::TimedOut) {
+        return false;
+    }
+    match (current, run.artifact_fingerprint.as_deref()) {
+        (Some(now), Some(then)) => now != then,
+        _ => true,
+    }
 }
 
 #[cfg(test)]

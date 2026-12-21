@@ -6,10 +6,8 @@ use tauri::State;
 
 use crate::application::verification::{VerificationService, VerificationView, validate_input};
 use crate::domain::entities::{VerificationCommand, VerificationCommandInput};
-use crate::domain::task::{Actor, TaskStatus};
 use crate::error::{ApiError, AppError};
 use crate::infrastructure::database::queries::{self, TaskListItem};
-use crate::infrastructure::database::tasks::{self, TransitionRequest};
 use crate::infrastructure::database::{Db, projects, verification};
 
 #[tauri::command]
@@ -93,25 +91,18 @@ pub async fn task_get_verification(
 /// and the decision is audited (TDS §6.1).
 #[tauri::command]
 pub async fn task_accept_manual(
+    service: State<'_, Arc<VerificationService>>,
     db: State<'_, Db>,
     task_id: String,
     note: String,
 ) -> Result<TaskListItem, ApiError> {
-    Ok(db
-        .call(move |conn| {
-            let task = tasks::transition(
-                conn,
-                &task_id,
-                &TransitionRequest {
-                    to: TaskStatus::AcceptedManual,
-                    actor: Actor::User,
-                    note: Some(note),
-                    processes_stopped: true,
-                },
-            )?;
-            queries::task_item(conn, task)
-        })
-        .await?)
+    let service = Arc::clone(&service);
+    let db = db.inner().clone();
+    blocking(move || {
+        let task = service.accept_manual(&task_id, note)?;
+        db.with(|conn| queries::task_item(conn, task))
+    })
+    .await
 }
 
 /// The last 256 KB of a run's stdout or stderr.

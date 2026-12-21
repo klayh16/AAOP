@@ -4,13 +4,18 @@ A local-first desktop command center for developers who run several AI coding ag
 
 ## Status
 
-**Milestone 4 done:**
-- Tool permissions are asked in AAOP: an Approvals inbox, plus "Waiting for you" on Overview and a banner on the session.
-- You can allow once, allow for the rest of the session, or deny with a message to the agent.
-- It is fail-closed: if AAOP is closed or the timer ends, the request is denied.
-- Milestones 1–3 provide the task and session model, detached Claude Code sessions, per-task worktrees and the operational UI.
+**Milestone 5 done:**
+- Each project can have verification presets (an executable and its arguments, never a shell line). They run in the task's worktree when the agent finishes.
+- Every result is bound to a fingerprint of the files it ran on:
+  - when the files change afterwards, the result is shown as stale;
+  - a check that changes files itself is recorded as `mutated_artifact`, not as evidence.
+- A task succeeds only when every required check passed on the current files. A failed check makes it failed; a missing tool or broken environment makes it blocked.
+- Checks can be re-run. Accepting a task without checks needs a written note.
+- Milestones 1–4 provide tasks and sessions, detached Claude Code sessions, per-task worktrees, the operational UI and tool approvals.
 
-Next: Milestone 5. See §19 of the design.
+Next: Milestone 6. See §19 of the design.
+
+For tests and demos, a debug build reads `AAOP_DATA_DIR` to use a separate data folder; release builds ignore it.
 
 ## Requirements
 

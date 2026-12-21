@@ -130,7 +130,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            let data_dir = app.path().app_data_dir()?;
+            // Debug builds can run against a separate folder (tests, demos) so they never touch
+            // the data of an AAOP that is already open. Release builds ignore this.
+            let data_dir = match std::env::var_os("AAOP_DATA_DIR") {
+                Some(dir) if cfg!(debug_assertions) => std::path::PathBuf::from(dir),
+                _ => app.path().app_data_dir()?,
+            };
             std::fs::create_dir_all(&data_dir)?;
             let mut conn = database::open(&data_dir.join(DATABASE_FILE))?;
             if application::seed::enabled() {

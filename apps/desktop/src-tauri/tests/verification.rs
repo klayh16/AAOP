@@ -234,6 +234,10 @@ fn a_check_that_changes_files_is_not_evidence() {
         view.latest[0].run.status,
         VerificationStatus::MutatedArtifact
     );
+    assert!(
+        !view.latest[0].stale,
+        "no evidence, so not stale: its status already says so"
+    );
     assert_ne!(
         view.latest[0].run.artifact_fingerprint,
         view.latest[0].run.artifact_fingerprint_after
