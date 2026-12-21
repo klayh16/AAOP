@@ -40,6 +40,8 @@ export default function App() {
           <dd>v{state.status.appVersion}</dd>
           <dt>Milestone</dt>
           <dd>{state.status.milestone}</dd>
+          <dt>Database schema</dt>
+          <dd>{state.status.databaseSchemaVersion}</dd>
         </dl>
       )}
     </main>

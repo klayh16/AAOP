@@ -4,7 +4,7 @@ A local-first desktop command center for developers who run several AI coding ag
 
 ## Status
 
-**Milestone 0 done:** Tauri 2 + React scaffold, lint/test tooling, Claude Code CLI spike. Next: Milestone 1 (domain model + SQLite). See §19 of the design.
+**Milestone 1 done:** domain model, task/session state machines, SQLite schema and repositories, project/task commands. UI design is provisionally approved (TDS §13.0); real screens arrive in Milestone 3. Next: Milestone 2 (Claude Code managed execution). See §19 of the design.
 
 ## Requirements
 
@@ -26,17 +26,25 @@ Run from the repository root:
 | `pnpm rust:fmt` / `pnpm rust:lint` / `pnpm rust:test` | rustfmt check, clippy with `-D warnings`, cargo test |
 | `pnpm check` | All of the above checks |
 
+The database lives at `~/Library/Application Support/dev.aaop.desktop/aaop.db` (macOS). For demo data in a debug build, start with `AAOP_DEV_SEED=1 pnpm dev`. It seeds only an empty database, and every demo task title starts with `[demo]`.
+
 ## Layout
 
 ```text
 apps/desktop/            React + Vite frontend
 apps/desktop/src-tauri/  Rust runtime (Tauri 2)
+  migrations/            SQLite schema migrations (PRAGMA user_version)
+  src/domain/            Entities, enums, state machines (no I/O)
+  src/infrastructure/    SQLite repositories and event ingestion
+  src/application/       Validation and services
+  src/commands/          Tauri commands
+docs/adr/                Architecture decisions added after the TDS
 docs/diagrams/           Rendered design diagrams
 docs/provider-notes/     Verified provider CLI behavior
 ```
 
 ## Documents
 
-- [Technical Design Solution (v1.1)](TECHNICAL_DESIGN_SOLUTION.md): the source of truth for the implementation.
+- [Technical Design Solution (v1.2)](TECHNICAL_DESIGN_SOLUTION.md): the source of truth for the implementation.
 - [Diagrams](docs/diagrams/): rendered PNGs of every mermaid diagram in the design.
 - [Provider notes: Claude Code](docs/provider-notes/claude-code.md): Milestone 0 spike results on CLI 2.1.353.

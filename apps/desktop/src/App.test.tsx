@@ -22,10 +22,17 @@ describe("App", () => {
   afterEach(() => cleanup());
 
   it("shows runtime status from the backend", async () => {
-    invokeImpl = () => Promise.resolve({ schemaVersion: 1, appVersion: "0.1.0", milestone: "M0" });
+    invokeImpl = () =>
+      Promise.resolve({
+        schemaVersion: 1,
+        appVersion: "0.1.0",
+        milestone: "M1",
+        databaseSchemaVersion: 1,
+      });
     render(<App />);
     expect(screen.getByRole("status")).toHaveTextContent("Connecting");
     expect(await screen.findByText("v0.1.0")).toBeInTheDocument();
+    expect(screen.getByText("Database schema").nextElementSibling).toHaveTextContent("1");
     expect(invokeCalls).toEqual(["app_get_runtime_status"]);
   });
 

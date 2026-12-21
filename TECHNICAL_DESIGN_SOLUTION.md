@@ -22,6 +22,7 @@
 - UI design recorded (§13.0): design system and app screens, provisionally approved; to be reviewed again against the implementation.
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
+- Milestone 1 schema notes (§9.2): `projects.is_git`, `tasks.status_reason`, `tasks.attempts_used`, `user_settings`, CHECK constraints on enum columns, a unique partial index for one primary session per task, and triggers that make `agent_events`/`task_events` append-only.
 
 **1.1.0 (2026-12-21)**
 
@@ -1532,7 +1533,22 @@ CREATE TABLE checkpoints (
 );
 ```
 
-A `user_settings` key/value table may be added in the initial implementation. `verification_runs` keeps a snapshot of `command_name`/`argv_json` so history stays correct after a preset is edited or deleted.
+A `user_settings` key/value table may be added in the initial implementation.
+
+**As implemented in Milestone 1** (`apps/desktop/src-tauri/migrations/0001_init.sql`), the schema adds:
+
+- `projects.is_git`;
+- `tasks.status_reason` (holds the note for `accepted_manual`);
+- `tasks.attempts_used` (every move to `queued` counts as one launch against `budget_max_attempts`);
+- `user_settings`;
+- CHECK constraints on every enum column;
+- `CHECK (operation_type <> 'provider_tool_permission' OR session_id IS NOT NULL)` on `approvals`;
+- a unique partial index allowing at most one `primary` row per task in `task_sessions`;
+- triggers that reject UPDATE and DELETE on `agent_events` and `task_events`. Because of these triggers, deleting a task or session that has events is refused. Archive instead (§9.3).
+
+Migrations are applied in order using `PRAGMA user_version`. A database newer than the app is refused.
+
+`verification_runs` keeps a snapshot of `command_name`/`argv_json` so history stays correct after a preset is edited or deleted.
 
 ### 9.3 SQLite rules
 
