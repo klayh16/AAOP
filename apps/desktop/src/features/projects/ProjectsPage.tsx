@@ -9,6 +9,7 @@ import { StatusBadge } from "../../components/aaop/Status";
 import { addProject, describeError, type Project } from "../../lib/api";
 import { homePath } from "../../lib/format";
 import { useProjects, useSessions, useTasks } from "../../lib/queries";
+import { VerificationPresets } from "./VerificationPresets";
 import { WorktreeSetupCard } from "./WorktreeSetupCard";
 
 export function ProjectsPage({ projectId }: { projectId: string | undefined }) {
@@ -162,6 +163,7 @@ function ProjectDetail({ project }: { project: Project }) {
               </ListBox>
             )}
           </section>
+          <VerificationPresets projectId={project.id} />
           {project.isGit ? (
             <section aria-label="Worktrees" className="col-span-full flex flex-col gap-2">
               <SectionHead

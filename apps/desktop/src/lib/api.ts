@@ -447,6 +447,117 @@ export function bridgeAvailable(installation: ProviderInstallation | undefined):
   return installation?.capabilities.capabilities?.approval_events === "supported";
 }
 
+// --- Verification (TDS §11) ---
+
+export type VerificationStatus =
+  | "queued"
+  | "running"
+  | "passed"
+  | "failed"
+  | "environment_failure"
+  | "timed_out"
+  | "cancelled"
+  | "mutated_artifact";
+
+export interface VerificationCommand {
+  id: string;
+  projectId: string;
+  name: string;
+  executable: string;
+  args: string[];
+  relativeCwd: string;
+  timeoutSeconds: number;
+  required: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VerificationCommandInput {
+  id?: string | null;
+  name: string;
+  executable: string;
+  args: string[];
+  relativeCwd: string;
+  timeoutSeconds: number;
+  required: boolean;
+}
+
+export interface VerificationRun {
+  id: string;
+  taskId: string;
+  projectId: string | null;
+  commandId: string | null;
+  commandName: string;
+  argv: string[];
+  workingDirectory: string;
+  artifactFingerprint: string | null;
+  artifactFingerprintAfter: string | null;
+  status: VerificationStatus;
+  exitCode: number | null;
+  stdoutLogPath: string | null;
+  stderrLogPath: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  summary: string | null;
+}
+
+export interface RunView extends VerificationRun {
+  /** The files changed since this run: history, not current evidence. */
+  stale: boolean;
+}
+
+export interface VerificationView {
+  presets: VerificationCommand[];
+  latest: RunView[];
+  history: VerificationRun[];
+  currentFingerprint: string | null;
+  fingerprintProblem: string | null;
+  running: boolean;
+}
+
+export function listVerificationCommands(projectId: string): Promise<VerificationCommand[]> {
+  return invoke<VerificationCommand[]>("project_list_verification_commands", { projectId });
+}
+
+export function saveVerificationCommand(
+  projectId: string,
+  input: VerificationCommandInput,
+): Promise<VerificationCommand> {
+  return invoke<VerificationCommand>("project_save_verification_command", { projectId, input });
+}
+
+export function deleteVerificationCommand(commandId: string): Promise<void> {
+  return invoke("project_delete_verification_command", { commandId }).then(() => undefined);
+}
+
+export function runVerification(taskId: string): Promise<TaskListItem> {
+  return invoke<TaskListItem>("task_run_verification", { taskId });
+}
+
+export function cancelVerification(taskId: string): Promise<void> {
+  return invoke("task_cancel_verification", { taskId }).then(() => undefined);
+}
+
+export function getVerification(taskId: string): Promise<VerificationView> {
+  return invoke<VerificationView>("task_get_verification", { taskId });
+}
+
+export function acceptManually(taskId: string, note: string): Promise<TaskListItem> {
+  return invoke<TaskListItem>("task_accept_manual", { taskId, note });
+}
+
+export function getVerificationLog(runId: string, stream: "stdout" | "stderr"): Promise<string> {
+  return invoke<string>("verification_get_log", { runId, stream });
+}
+
+export const TOPIC_VERIFICATION_UPDATED = "aaop://verification-updated";
+
+export function onVerificationUpdated(handler: (taskId: string) => void): Promise<UnlistenFn> {
+  return listen<{ schemaVersion: 1; taskId: string }>(TOPIC_VERIFICATION_UPDATED, (e) => {
+    handler(e.payload.taskId);
+  });
+}
+
 // --- Dashboard and activity (TDS §13.2, §13.6) ---
 
 export interface DashboardSummary {

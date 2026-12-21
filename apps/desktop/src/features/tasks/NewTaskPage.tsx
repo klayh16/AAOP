@@ -12,7 +12,7 @@ import {
   launchSession,
   type AcceptanceCriterion,
 } from "../../lib/api";
-import { useProjects, useProviders, useWorktreeSetup } from "../../lib/queries";
+import { usePresets, useProjects, useProviders, useWorktreeSetup } from "../../lib/queries";
 
 /** Modes AAOP accepts for managed sessions; `bypassPermissions` is never offered. */
 const MODES: { value: string; label: string; bridge?: boolean }[] = [
@@ -389,6 +389,7 @@ function Check({ ok, children }: { ok: boolean; children: ReactNode }) {
 
 function OnLaunch({ projectId, isGit }: { projectId: string; isGit: boolean }) {
   const setup = useWorktreeSetup(projectId);
+  const presets = usePresets(projectId);
   return (
     <section className="ao-card" style={{ gap: "var(--space-2)" }}>
       <h2 className="heading m-0">On launch</h2>
@@ -414,7 +415,15 @@ function OnLaunch({ projectId, isGit }: { projectId: string; isGit: boolean }) {
             <li>Only one session can run in this project at a time</li>
           </>
         )}
-        <li>When it finishes, the task is completed but unverified</li>
+        {presets.data && presets.data.length > 0 ? (
+          <li>
+            When it finishes, run{" "}
+            <span className="mono-small">{presets.data.map((p) => p.name).join(", ")}</span> on its
+            files
+          </li>
+        ) : (
+          <li>When it finishes, the task is completed but unverified (no verification presets)</li>
+        )}
       </ol>
     </section>
   );

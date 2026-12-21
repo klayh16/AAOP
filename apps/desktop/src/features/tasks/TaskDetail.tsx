@@ -1,6 +1,6 @@
 import * as Tabs from "@radix-ui/react-tabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useApp } from "../../app/store";
 import { ConfirmDialog } from "../../components/aaop/ConfirmDialog";
 import { Button } from "../../components/aaop/Controls";
@@ -24,12 +24,15 @@ import {
   useActivity,
   useSession,
   useSessions,
+  useVerification,
   useTask,
   useTaskDiff,
   useTaskEvents,
 } from "../../lib/queries";
 import { LAUNCHABLE_TASK_STATUSES, includes } from "../../lib/status";
+import { AcceptDialog } from "./AcceptDialog";
 import { DiffView } from "./DiffView";
+import { VerificationPanel, canRunVerification, useRunVerification } from "./VerificationPanel";
 
 export function TaskDetail({ taskId }: { taskId: string }) {
   const task = useTask(taskId);
@@ -70,6 +73,9 @@ function TaskBody({ task }: { task: TaskListItem }) {
               ? ` · ${changeCount} ${changeCount === 1 ? "file" : "files"}`
               : ""}
           </Tabs.Trigger>
+          <Tabs.Trigger value="verification" className="ao-tab">
+            Verification
+          </Tabs.Trigger>
         </Tabs.List>
         <div className="min-h-0 flex-1 overflow-auto">
           <Tabs.Content value="overview" className="flex max-w-[760px] flex-col gap-6 p-6">
@@ -85,6 +91,9 @@ function TaskBody({ task }: { task: TaskListItem }) {
           <Tabs.Content value="changes" className="p-6">
             <Changes task={task} diff={diff} />
           </Tabs.Content>
+          <Tabs.Content value="verification" className="p-6">
+            <VerificationPanel task={task} />
+          </Tabs.Content>
         </div>
       </Tabs.Root>
     </>
@@ -94,6 +103,26 @@ function TaskBody({ task }: { task: TaskListItem }) {
 function TaskHeader({ task }: { task: TaskListItem }) {
   const client = useQueryClient();
   const primary = useSession(task.primarySession?.id);
+  const verification = useVerification(task.id);
+  const runChecks = useRunVerification(task.id);
+  const [accepting, setAccepting] = useState(false);
+  const canRun = canRunVerification(task, verification.data);
+  // R runs the checks when they can run (design: Tasks).
+  useEffect(() => {
+    if (!canRun) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target;
+      const typing =
+        t instanceof HTMLElement &&
+        (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
+      if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        runChecks.mutate();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [canRun, runChecks]);
   const [error, setError] = useState<string | null>(null);
   const launchable = includes(LAUNCHABLE_TASK_STATUSES, task.status);
   const relaunch = task.status !== "ready";
@@ -116,7 +145,7 @@ function TaskHeader({ task }: { task: TaskListItem }) {
 
   return (
     <header className="flex flex-none flex-col gap-2 border-b border-line px-6 pb-3 pt-4">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <span className="mono-small text-ink-faint">{shortId(task.id)}</span>
         <StatusBadge status={task.status} reason={task.statusReason} />
         <div className="flex-1" />
@@ -128,6 +157,21 @@ function TaskHeader({ task }: { task: TaskListItem }) {
             onClick={() => stop.mutate(stoppable.id)}
           >
             {stop.isPending ? "Stopping…" : "Stop session"}
+          </Button>
+        ) : null}
+        {canRunVerification(task, verification.data) ? (
+          <Button
+            size="sm"
+            kbd="R"
+            disabled={runChecks.isPending}
+            onClick={() => runChecks.mutate()}
+          >
+            Run verification
+          </Button>
+        ) : null}
+        {task.status === "completed_unverified" ? (
+          <Button size="sm" variant="ghost" onClick={() => setAccepting(true)}>
+            Accept manually…
           </Button>
         ) : null}
         {launchable && task.projectId ? (
@@ -154,14 +198,24 @@ function TaskHeader({ task }: { task: TaskListItem }) {
           {task.budgetMaxAttempts !== null ? ` of ${task.budgetMaxAttempts}` : ""}
         </span>
       </div>
-      {task.statusReason && task.status !== "accepted_manual" ? (
-        <p className="small m-0 text-ink-muted">{task.statusReason}</p>
+      {task.statusReason ? (
+        <p className="small m-0 text-ink-muted">
+          {task.status === "accepted_manual"
+            ? `Accepted without automatic evidence: ${task.statusReason}`
+            : task.statusReason}
+        </p>
       ) : null}
       {error ? (
         <p role="alert" className="small m-0 text-failed">
           {error}
         </p>
       ) : null}
+      {runChecks.isError ? (
+        <p role="alert" className="small m-0 text-failed">
+          {describeError(runChecks.error)}
+        </p>
+      ) : null}
+      <AcceptDialog taskId={task.id} open={accepting} onOpenChange={setAccepting} />
     </header>
   );
 }

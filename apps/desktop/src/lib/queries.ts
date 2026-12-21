@@ -8,7 +8,9 @@ import {
   getTaskDiff,
   getTaskEvents,
   getWorktreeSetup,
+  getVerification,
   listApprovals,
+  listVerificationCommands,
   listEvents,
   listProjects,
   listProviders,
@@ -16,6 +18,7 @@ import {
   listTasks,
   onAgentEvent,
   onApprovalUpdated,
+  onVerificationUpdated,
   onSessionUpdated,
   onTaskUpdated,
   type ApprovalFilter,
@@ -39,6 +42,8 @@ export const keys = {
   events: (filter: EventFilter = {}) => ["events", filter] as const,
   worktreeSetup: (projectId: string) => ["worktree-setup", projectId] as const,
   approvals: (filter: ApprovalFilter = {}) => ["approvals", filter] as const,
+  verification: (taskId: string) => ["verification", taskId] as const,
+  presets: (projectId: string) => ["presets", projectId] as const,
 };
 
 export const useDashboard = () => useQuery({ queryKey: keys.dashboard, queryFn: getDashboard });
@@ -69,6 +74,18 @@ export const useActivity = (filter: EventFilter) =>
   useQuery({ queryKey: keys.events(filter), queryFn: () => listEvents(filter, null, 300) });
 export const useApprovals = (filter: ApprovalFilter = {}) =>
   useQuery({ queryKey: keys.approvals(filter), queryFn: () => listApprovals(filter) });
+/** `watch` re-reads the current fingerprint while the panel is open: files change without events. */
+export const useVerification = (taskId: string, watch = false) =>
+  useQuery({
+    queryKey: keys.verification(taskId),
+    queryFn: () => getVerification(taskId),
+    ...(watch ? { refetchInterval: 5000, refetchOnMount: "always" as const } : {}),
+  });
+export const usePresets = (projectId: string) =>
+  useQuery({
+    queryKey: keys.presets(projectId),
+    queryFn: () => listVerificationCommands(projectId),
+  });
 export const useWorktreeSetup = (projectId: string) =>
   useQuery({ queryKey: keys.worktreeSetup(projectId), queryFn: () => getWorktreeSetup(projectId) });
 export const useTaskDiff = (id: string, enabled: boolean) =>
@@ -111,10 +128,25 @@ export function subscribeLiveUpdates(client: QueryClient, delayMs = 150): () => 
       if (approval.sessionId)
         mark(keys.session(approval.sessionId), keys.sessionEvents(approval.sessionId));
     }),
+    onVerificationUpdated((taskId) => {
+      mark(
+        keys.verification(taskId),
+        keys.task(taskId),
+        ["tasks"],
+        ["events"],
+        ["presets"],
+        ["dashboard"],
+      );
+    }),
     onTaskUpdated((task) => {
-      mark(["tasks"], keys.task(task.id), keys.taskEvents(task.id), keys.taskDiff(task.id), [
-        "dashboard",
-      ]);
+      mark(
+        ["tasks"],
+        keys.task(task.id),
+        keys.taskEvents(task.id),
+        keys.taskDiff(task.id),
+        keys.verification(task.id),
+        ["dashboard"],
+      );
     }),
   ];
   return () => {
