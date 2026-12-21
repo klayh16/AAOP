@@ -47,7 +47,7 @@ pub fn validate_setup(setup: &WorktreeSetup) -> AppResult<()> {
     Ok(())
 }
 
-fn relative_path(path: &str) -> AppResult<PathBuf> {
+pub(crate) fn relative_path(path: &str) -> AppResult<PathBuf> {
     let candidate = Path::new(path.trim());
     let ok = !path.trim().is_empty()
         && candidate
@@ -258,7 +258,7 @@ fn apply_setup(
 }
 
 /// An absolute path as given, otherwise the first match on the launch PATH.
-fn resolve_executable(
+pub(crate) fn resolve_executable(
     name: &str,
     env: &[(std::ffi::OsString, std::ffi::OsString)],
 ) -> Option<PathBuf> {

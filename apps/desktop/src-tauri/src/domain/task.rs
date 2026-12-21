@@ -131,6 +131,8 @@ impl TaskStatus {
             (S::Verifying, S::Queued) => Some(User),
 
             (S::CompletedUnverified, S::AcceptedManual | S::Queued) => Some(User),
+            // Re-run checks on the current artifact (e.g. after adding a preset or a manual fix).
+            (S::CompletedUnverified | S::Failed, S::Verifying) => Some(User),
             (S::Failed | S::Stalled | S::BudgetExhausted, S::Queued) => Some(User),
             // Editing the contract invalidates success (or manual acceptance).
             (S::Succeeded | S::AcceptedManual, S::Ready | S::Draft) => Some(User),
@@ -395,6 +397,8 @@ mod tests {
             (S::Verifying, S::Queued),
             (S::CompletedUnverified, S::AcceptedManual),
             (S::CompletedUnverified, S::Queued),
+            (S::CompletedUnverified, S::Verifying),
+            (S::Failed, S::Verifying),
             (S::Failed, S::Queued),
             (S::Stalled, S::Queued),
             (S::BudgetExhausted, S::Queued),

@@ -8,6 +8,7 @@ pub mod providers;
 pub mod queries;
 pub mod sessions;
 pub mod tasks;
+pub mod verification;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

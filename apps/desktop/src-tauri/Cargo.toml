@@ -33,6 +33,11 @@ path = "tests/approvals.rs"
 required-features = ["fake-provider"]
 
 [[test]]
+name = "verification"
+path = "tests/verification.rs"
+required-features = ["fake-provider"]
+
+[[test]]
 name = "worktrees"
 path = "tests/worktrees.rs"
 required-features = ["fake-provider"]
@@ -53,6 +58,7 @@ rusqlite = { version = "=0.44.0", features = ["bundled"] }
 uuid = { version = "=1.29.3", features = ["v4", "v7", "serde"] }
 chrono = { version = "=0.4.46", default-features = false, features = ["std", "clock", "serde"] }
 thiserror = "=2.0.21"
+sha2 = "=0.11.3"
 nix = { version = "=0.32.0", default-features = false, features = ["signal", "process", "user", "socket"] }
 sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 

@@ -32,6 +32,14 @@ pub const TOPIC_SESSION_UPDATED: &str = "aaop://session-updated";
 pub const TOPIC_AGENT_EVENT: &str = "aaop://agent-event";
 pub const TOPIC_TASK_UPDATED: &str = "aaop://task-updated";
 pub const TOPIC_APPROVAL_UPDATED: &str = "aaop://approval-updated";
+pub const TOPIC_VERIFICATION_UPDATED: &str = "aaop://verification-updated";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VerificationUpdated<'a> {
+    schema_version: u32,
+    task_id: &'a str,
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,6 +103,16 @@ impl EventSink for TauriSink {
         }
     }
 
+    fn verification_updated(&self, task_id: &str) {
+        let _ = self.0.emit(
+            TOPIC_VERIFICATION_UPDATED,
+            VerificationUpdated {
+                schema_version: 1,
+                task_id,
+            },
+        );
+    }
+
     fn task_updated(&self, task: &Task) {
         let _ = self.0.emit(
             TOPIC_TASK_UPDATED,
@@ -151,6 +169,13 @@ pub fn run() {
             app.manage(db.clone());
             app.manage(Arc::clone(&supervisor));
             app.manage(Arc::clone(&approvals));
+            let verifier = application::verification::VerificationService::new(
+                db.clone(),
+                Arc::clone(&sink),
+                &data_dir,
+            );
+            supervisor.set_verifier(Arc::clone(&verifier));
+            app.manage(Arc::clone(&verifier));
 
             // Requests nobody answered in time are expired (the helper has already denied).
             let sweeper = Arc::clone(&approvals);
@@ -165,6 +190,9 @@ pub fn run() {
 
             // Startup work runs in the background so the window is usable at once (TDS §16).
             std::thread::spawn(move || {
+                if let Err(e) = verifier.recover() {
+                    eprintln!("AAOP verification recovery failed: {e}");
+                }
                 if let Err(e) = supervisor.recover() {
                     eprintln!("AAOP recovery failed: {e}");
                 }
@@ -200,6 +228,14 @@ pub fn run() {
             commands::sessions::events_list,
             commands::approvals::approval_list,
             commands::approvals::approval_decide,
+            commands::verification::project_list_verification_commands,
+            commands::verification::project_save_verification_command,
+            commands::verification::project_delete_verification_command,
+            commands::verification::task_run_verification,
+            commands::verification::task_cancel_verification,
+            commands::verification::task_get_verification,
+            commands::verification::task_accept_manual,
+            commands::verification::verification_get_log,
             commands::providers::provider_detect_installations,
             commands::providers::provider_list_installations,
             commands::sessions::session_launch,

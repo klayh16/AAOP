@@ -42,6 +42,8 @@ pub trait EventSink: Send + Sync + 'static {
     fn task_updated(&self, task: &Task);
     /// `new_request` is true when a request just started waiting for the user.
     fn approval_updated(&self, _approval: &Approval, _new_request: bool) {}
+    /// Verification runs of this task changed.
+    fn verification_updated(&self, _task_id: &str) {}
 }
 
 /// Where the permission helper connects, and the binary that runs it (ADR-016, ADR-018).
@@ -80,6 +82,7 @@ pub struct Supervisor {
     data_dir: PathBuf,
     sessions_dir: PathBuf,
     bridge: Option<BridgeSettings>,
+    verifier: std::sync::OnceLock<Arc<crate::application::verification::VerificationService>>,
     watches: Mutex<HashMap<String, Watch>>,
 }
 
@@ -91,6 +94,7 @@ impl Supervisor {
             data_dir: data_dir.to_path_buf(),
             sessions_dir: data_dir.join("sessions"),
             bridge: None,
+            verifier: std::sync::OnceLock::new(),
             watches: Mutex::new(HashMap::new()),
         })
     }
@@ -108,12 +112,30 @@ impl Supervisor {
             data_dir: data_dir.to_path_buf(),
             sessions_dir: data_dir.join("sessions"),
             bridge: Some(bridge),
+            verifier: std::sync::OnceLock::new(),
             watches: Mutex::new(HashMap::new()),
         })
     }
 
     pub fn db(&self) -> &Db {
         &self.db
+    }
+
+    /// Lets the supervisor start verification when a primary session completes.
+    pub fn set_verifier(
+        &self,
+        verifier: Arc<crate::application::verification::VerificationService>,
+    ) {
+        let _ = self.verifier.set(verifier);
+    }
+
+    fn after_task_change(&self, task: &Task) {
+        self.sink.task_updated(task);
+        if task.status == TaskStatus::Verifying
+            && let Some(verifier) = self.verifier.get()
+        {
+            verifier.start_after_session(&task.id);
+        }
     }
 
     /// Persists the session, then spawns the provider detached (TDS §8.1, §15.7).
@@ -539,7 +561,7 @@ impl Supervisor {
                         )?;
                         self.sink.session_updated(&out);
                         if let Some(task) = task {
-                            self.sink.task_updated(&task);
+                            self.after_task_change(&task);
                         }
                         Ok(())
                     })?;
@@ -648,7 +670,7 @@ impl Supervisor {
                         self.sink.session_updated(&session);
                     }
                     if let Some(task) = task {
-                        self.sink.task_updated(&task);
+                        self.after_task_change(&task);
                     }
                     if final_pass {
                         return;
@@ -720,8 +742,16 @@ fn finalize(
     let mut changed_task = None;
     if let Some(task_id) = sessions::primary_task_id(conn, session_id)? {
         let task = tasks::get(conn, &task_id)?;
+        // With verification presets the agent's own report is not the end: checks run first
+        // (TDS §6.1, §11.1).
+        let has_presets = match &task.project_id {
+            Some(pid) => {
+                !crate::infrastructure::database::verification::list_commands(conn, pid)?.is_empty()
+            }
+            None => false,
+        };
         let next = match status {
-            // No verification presets exist before Milestone 7.
+            S::Completed if has_presets => Some(system_request(TaskStatus::Verifying, None)),
             S::Completed => Some(system_request(TaskStatus::CompletedUnverified, None)),
             S::Failed => Some(system_request(TaskStatus::Failed, Some(&reason))),
             S::Interrupted => Some(user_request(TaskStatus::Cancelled, Some("session stopped"))),
@@ -835,7 +865,7 @@ fn task_prompt(task: &Task) -> String {
 
 /// PATH for the provider. A GUI app starts with a minimal PATH; Claude Code runs git, node and
 /// other tools, so the usual install locations are appended. Other variables are inherited.
-fn launch_env() -> Vec<(OsString, OsString)> {
+pub(crate) fn launch_env() -> Vec<(OsString, OsString)> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();

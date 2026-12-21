@@ -309,3 +309,49 @@ impl Default for WorktreeSetup {
         }
     }
 }
+
+/// A project verification preset (TDS §11.2): executable and argv, never a shell line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerificationCommand {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub executable: String,
+    pub args: Vec<String>,
+    /// Relative to the task worktree (or project root); `.` by default.
+    pub relative_cwd: String,
+    pub timeout_seconds: i64,
+    /// Only required presets decide whether a task succeeded.
+    pub required: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Input for creating or editing a preset; `id` is `None` for a new one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerificationCommandInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub executable: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default = "default_cwd")]
+    pub relative_cwd: String,
+    #[serde(default = "default_verification_timeout")]
+    pub timeout_seconds: i64,
+    #[serde(default = "default_required")]
+    pub required: bool,
+}
+
+fn default_cwd() -> String {
+    ".".into()
+}
+fn default_verification_timeout() -> i64 {
+    600
+}
+fn default_required() -> bool {
+    true
+}

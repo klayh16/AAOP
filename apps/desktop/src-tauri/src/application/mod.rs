@@ -6,4 +6,5 @@ pub mod providers;
 pub mod seed;
 pub mod sessions;
 pub mod tasks;
+pub mod verification;
 pub mod worktrees;

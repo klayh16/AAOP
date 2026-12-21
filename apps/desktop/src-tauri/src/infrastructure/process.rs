@@ -274,10 +274,12 @@ pub struct CommandOutput {
     pub timed_out: bool,
     pub stdout: String,
     pub stderr: String,
+    /// stdout as raw bytes (binary diffs must not go through lossy UTF-8).
+    pub stdout_bytes: Vec<u8>,
 }
 
 /// Captured output is capped per stream.
-const MAX_CAPTURE: u64 = 2 * 1024 * 1024;
+const MAX_CAPTURE: u64 = 64 * 1024 * 1024;
 
 /// Runs a command in its own process group and waits up to `timeout`. On timeout the whole
 /// group is killed (setup commands such as `pnpm install` start children of their own).
@@ -348,6 +350,7 @@ pub fn run_command(spec: &CommandSpec<'_>) -> AppResult<CommandOutput> {
         timed_out,
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        stdout_bytes: stdout,
     })
 }
 

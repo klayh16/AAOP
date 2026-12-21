@@ -22,6 +22,16 @@
 - UI design recorded (§13.0): design system and app screens, provisionally approved; to be reviewed again against the implementation.
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
+- Milestone 5 implementation notes (§11):
+  - Every preset of a project applies to every task of that project. Only `required` presets decide success; the others are informational.
+  - The fingerprint is SHA-256 over `HEAD`, `git diff --binary HEAD` and each untracked, non-ignored file (files over 5 MB are hashed by size and mtime and flagged `partial`). Non-Git projects use a bounded folder walk.
+  - When a primary session completes, the task goes `verifying` if the project has presets. The verdict:
+    - all required presets passed on one fingerprint that is still current → `succeeded`;
+    - a required preset failed or timed out → `failed`;
+    - an environment failure (executable missing or not startable, folder outside the artifact) → `blocked`;
+    - mutated, cancelled or missing evidence → `completed_unverified`.
+  - Runs left in progress by an app restart are recorded as cancelled, and their task goes back to `completed_unverified`.
+  - New commands: preset CRUD, `task_run_verification`, `task_cancel_verification`, `task_get_verification` (includes staleness), `task_accept_manual` and `verification_get_log`. New event topic: `aaop://verification-updated`.
 - Milestone 4 implementation notes (§7.5.1):
   - The permission helper is the app binary in helper mode (ADR-018).
   - The bridge is used when the CLI lists `--permission-prompts` and `--mcp-config` and its version is at least 2.1.353. The default mode is then `manual`. Older versions fall back to static permissions.
@@ -38,7 +48,7 @@
   - Sessions without a task, and every session in a non-Git project, run in the project root. Only one of these may be active per project; a second one is refused with error code `project_busy`.
   - New commands: `dashboard_get_summary`, `events_list`, `session_get_logs`, `task_get_events`, `task_get_diff`, `task_remove_worktree`, `project_get_worktree_setup` and `project_set_worktree_setup`. New event topic: `aaop://task-updated`.
   - The designed UI replaces the M2 console (§13.0). It is built with Tailwind v4 and the design system's tokens and component CSS, Radix dialog/tabs, cmdk (⌘K), TanStack Query (refreshed by the `aaop://` events) and a virtualised log viewer. Log lines have a fixed height and scroll sideways. Fonts are bundled. Sections of later milestones (Approvals, Verification, Checkpoints, hooks) stay hidden until they work. The native folder picker uses `tauri-plugin-dialog` (`dialog:allow-open`). `task_get_setup_log` returns the setup log.
-  - In M3 the diff is computed on demand. Storing it as an artifact with a fingerprint comes with verification (M7).
+  - In M3 the diff is computed on demand. Storing it as an artifact with a fingerprint comes with verification (M5).
 - Milestone 2 implementation notes (§8.2): the tailer polls every 200 ms. Its dedupe key is `<session>:id:<provider uuid>:<block>`, or `<session>:stdout:<byte offset>:<block>` when the line has no provider id. A managed session becomes `completed`/`failed` only after the process is gone. Without a final `result` it becomes `unknown`, or `failed` when a non-zero exit code is known. After an app restart the exit code is unknown (null). The test fake provider is built only with the `fake-provider` Cargo feature and is never bundled.
 - Milestone 1 schema notes (§9.2): `projects.is_git`, `tasks.status_reason`, `tasks.attempts_used`, `user_settings`, CHECK constraints on enum columns, a unique partial index for one primary session per task, and triggers that make `agent_events`/`task_events` append-only.
 
@@ -868,6 +878,8 @@ stateDiagram-v2
 
   completed_unverified --> accepted_manual: user accepts with note
   completed_unverified --> queued: user requests another run
+  completed_unverified --> verifying: user re-runs checks
+  failed --> verifying: user re-runs checks
   failed --> queued: explicit retry
   stalled --> queued: explicit retry
   budget_exhausted --> queued: explicit retry, optionally raised budget
@@ -892,6 +904,7 @@ Rules:
 - If no verifiable evidence is configured, finish as `completed_unverified`. A user may move it to `accepted_manual` with a required note and an audited `task.accepted_manual` event; `accepted_manual` is never displayed as verified success.
 - **Trigger for leaving `running`:** only the primary session (§5.6) drives this. When it ends with a successful provider result, go to `verifying` if the project has at least one verification preset selected for the task, otherwise to `completed_unverified`. A failed provider result or crash goes to `failed`; an uncertain outcome leaves the task `running` with the session `unknown` until reconciled.
 - **Stall policy:** a stall is *suggested* (UI badge + `task.stall_suggested` event), not applied automatically, when either (a) no provider event arrives for N minutes (default 10, configurable per task) while the process is alive, or (b) the same tool is called with identical input K times in a row (default 3). The user confirms to move the task to `stalled`.
+- **Re-running checks** without a new agent run is a user action: `completed_unverified → verifying` and `failed → verifying` (added in v1.2, Milestone 5), as well as `blocked → verifying`. Cancelling a verification moves `verifying → completed_unverified`.
 - **Retries are manual in MVP.** `verifying → queued`, `stalled → queued`, `failed → queued`, `budget_exhausted → queued` and `completed_unverified → queued` all require an explicit user action and count against `budget_max_attempts`.
 - `waiting_for_approval` mirrors the primary session's pending permission request (§7.5.1).
 
