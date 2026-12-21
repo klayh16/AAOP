@@ -13,6 +13,9 @@
 //! - `hang`: init, then sleeps until killed
 //! - `partial`: a line split across two writes with a pause between them
 //! - `duplicate`: the same provider event twice
+//!
+//! `write=<file>` (any scenario) first writes `<file>` in the working directory, so tests can
+//! check which worktree a session ran in. `hold=<ms>` waits before the final result.
 
 use std::io::Write;
 use std::thread::sleep;
@@ -65,7 +68,14 @@ fn main() {
         .unwrap_or_else(|| "ok".into());
     let count: usize = setting("count").and_then(|v| v.parse().ok()).unwrap_or(20);
     let delay = Duration::from_millis(setting("delay").and_then(|v| v.parse().ok()).unwrap_or(100));
+    if let Some(name) = setting("write") {
+        let _ = std::fs::write(&name, format!("written by session {session_id}\n"));
+    }
+    let hold = setting("hold")
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_millis);
     let mut out = Out {
+        hold,
         session_id,
         next_id: 0,
     };
@@ -140,6 +150,7 @@ fn main() {
 }
 
 struct Out {
+    hold: Option<Duration>,
     session_id: String,
     next_id: u32,
 }
@@ -204,6 +215,9 @@ impl Out {
     }
 
     fn result(&mut self, is_error: bool) {
+        if let Some(hold) = self.hold {
+            sleep(hold);
+        }
         let uuid = self.uuid();
         let subtype = if is_error {
             "error_during_execution"

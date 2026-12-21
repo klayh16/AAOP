@@ -8,7 +8,10 @@ use crate::application::sessions::{LaunchInput, Supervisor};
 use crate::domain::entities::AgentEvent;
 use crate::domain::session::AgentSession;
 use crate::error::{ApiError, AppError, AppResult};
-use crate::infrastructure::database::{Db, events, sessions};
+use crate::infrastructure::database::queries::{
+    self, DashboardSummary, EventCursor, EventFilter, LogChunk, SessionFilter, SessionListItem,
+};
+use crate::infrastructure::database::{Db, events};
 
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> AppResult<T> + Send + 'static,
@@ -40,20 +43,70 @@ pub async fn session_interrupt(
 #[tauri::command]
 pub async fn session_list(
     db: State<'_, Db>,
-    project_id: Option<String>,
+    filters: Option<SessionFilter>,
     limit: Option<u32>,
-) -> Result<Vec<AgentSession>, ApiError> {
+) -> Result<Vec<SessionListItem>, ApiError> {
+    let filters = filters.unwrap_or_default();
+    Ok(db
+        .call(move |conn| queries::session_items(conn, &filters, limit.unwrap_or(200).min(1_000)))
+        .await?)
+}
+
+#[tauri::command]
+pub async fn session_get(
+    db: State<'_, Db>,
+    session_id: String,
+) -> Result<SessionListItem, ApiError> {
+    Ok(db
+        .call(move |conn| queries::session_item(conn, &session_id))
+        .await?)
+}
+
+/// A byte range of the session's stdout or stderr file.
+#[tauri::command]
+pub async fn session_get_logs(
+    db: State<'_, Db>,
+    session_id: String,
+    stream: String,
+    offset: Option<u64>,
+    limit: Option<u64>,
+) -> Result<LogChunk, ApiError> {
     Ok(db
         .call(move |conn| {
-            sessions::list(conn, project_id.as_deref(), limit.unwrap_or(100).min(500))
+            queries::session_log(
+                conn,
+                &session_id,
+                &stream,
+                offset.unwrap_or(0),
+                limit.unwrap_or(256 * 1024),
+            )
         })
         .await?)
 }
 
 #[tauri::command]
-pub async fn session_get(db: State<'_, Db>, session_id: String) -> Result<AgentSession, ApiError> {
+pub async fn dashboard_get_summary(db: State<'_, Db>) -> Result<DashboardSummary, ApiError> {
+    Ok(db.call(|conn| queries::dashboard(conn)).await?)
+}
+
+/// Global activity feed, newest first (TDS §13.6).
+#[tauri::command]
+pub async fn events_list(
+    db: State<'_, Db>,
+    filters: Option<EventFilter>,
+    before: Option<EventCursor>,
+    limit: Option<u32>,
+) -> Result<Vec<AgentEvent>, ApiError> {
+    let filters = filters.unwrap_or_default();
     Ok(db
-        .call(move |conn| sessions::get(conn, &session_id))
+        .call(move |conn| {
+            queries::list_events(
+                conn,
+                &filters,
+                before.as_ref(),
+                limit.unwrap_or(200).min(1_000),
+            )
+        })
         .await?)
 }
 

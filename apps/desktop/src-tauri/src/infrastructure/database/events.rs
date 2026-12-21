@@ -28,6 +28,19 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<AgentEvent> {
     })
 }
 
+pub fn get(conn: &Connection, id: &str) -> AppResult<AgentEvent> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT id, session_id, task_id, provider, provider_event_id, event_type, source,
+            occurred_at, received_at, sequence_no, summary, payload_json, raw_payload_ref
+         FROM agent_events WHERE id = ?1",
+        [id],
+        from_row,
+    )
+    .optional()?
+    .ok_or_else(|| crate::error::AppError::not_found("event", id))
+}
+
 /// Events of one session after `after_sequence_no`, in order (cursor pagination).
 pub fn list_for_session(
     conn: &Connection,

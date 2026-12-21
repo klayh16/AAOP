@@ -27,6 +27,11 @@ name = "managed_sessions"
 path = "tests/managed_sessions.rs"
 required-features = ["fake-provider"]
 
+[[test]]
+name = "worktrees"
+path = "tests/worktrees.rs"
+required-features = ["fake-provider"]
+
 [features]
 fake-provider = []
 

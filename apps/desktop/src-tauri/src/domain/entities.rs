@@ -263,3 +263,40 @@ pub struct Checkpoint {
     pub contract_version: i64,
     pub created_at: String,
 }
+
+/// One worktree setup command: executable + argv, run in the new worktree (ADR-013).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupCommand {
+    pub executable: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// Per-project preset applied to every new task worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeSetup {
+    /// Paths relative to the project root, copied into the worktree (e.g. `.env`).
+    #[serde(default)]
+    pub copy_files: Vec<String>,
+    #[serde(default)]
+    pub setup_commands: Vec<SetupCommand>,
+    /// Per command.
+    #[serde(default = "default_setup_timeout")]
+    pub timeout_seconds: i64,
+}
+
+fn default_setup_timeout() -> i64 {
+    900
+}
+
+impl Default for WorktreeSetup {
+    fn default() -> Self {
+        Self {
+            copy_files: Vec::new(),
+            setup_commands: Vec::new(),
+            timeout_seconds: default_setup_timeout(),
+        }
+    }
+}

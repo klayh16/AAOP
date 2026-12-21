@@ -27,6 +27,14 @@ pub enum AppError {
     Process(String),
     #[error("{0}")]
     ProviderUnavailable(String),
+    #[error("{0}")]
+    ProjectBusy(String),
+    #[error("{0}")]
+    SetupFailed(String),
+    #[error("{0}")]
+    WorktreeDirty(String),
+    #[error("{0}")]
+    Git(String),
     #[error("database error: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("database migration failed: {0}")]
@@ -47,6 +55,10 @@ impl AppError {
             Self::OffsetRegression { .. } => "offset_regression",
             Self::Process(_) => "process_error",
             Self::ProviderUnavailable(_) => "provider_unavailable",
+            Self::ProjectBusy(_) => "project_busy",
+            Self::SetupFailed(_) => "worktree_setup_failed",
+            Self::WorktreeDirty(_) => "worktree_dirty",
+            Self::Git(_) => "git_error",
             Self::Database(_) => "database_error",
             Self::Migration(_) => "migration_failed",
             Self::Internal(_) => "internal_error",

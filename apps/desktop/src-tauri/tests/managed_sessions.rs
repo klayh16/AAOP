@@ -10,7 +10,7 @@ use aaop_desktop_lib::application::{projects as project_service, tasks as task_s
 use aaop_desktop_lib::domain::entities::{AgentEvent, EventSource};
 use aaop_desktop_lib::domain::session::{AgentSession, Provider, SessionStatus};
 use aaop_desktop_lib::domain::task::{
-    NewTask, PermissionPolicy, TaskContract, TaskPriority, TaskStatus,
+    NewTask, PermissionPolicy, Task, TaskContract, TaskPriority, TaskStatus,
 };
 use aaop_desktop_lib::infrastructure::database::{self, Db, events, providers, sessions, tasks};
 use aaop_desktop_lib::infrastructure::process::{self, ProcessIdentity};
@@ -23,6 +23,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 #[derive(Default)]
 struct Collect {
     events: Mutex<Vec<AgentEvent>>,
+    tasks: Mutex<Vec<(String, TaskStatus)>>,
     updates: Mutex<usize>,
 }
 
@@ -32,6 +33,12 @@ impl EventSink for Collect {
     }
     fn agent_event(&self, event: &AgentEvent) {
         self.events.lock().expect("lock").push(event.clone());
+    }
+    fn task_updated(&self, task: &Task) {
+        self.tasks
+            .lock()
+            .expect("lock")
+            .push((task.id.clone(), task.status));
     }
 }
 
@@ -252,9 +259,10 @@ fn task_launch_drives_the_task() {
 #[test]
 fn provider_error_and_crash_are_failures() {
     let env = setup();
+    // Sessions without a task share the project folder, so they run one after another.
     let error = env.launch("scenario=error_result", None);
-    let crash = env.launch("scenario=crash", None);
     let error = env.wait_terminal(&error.id);
+    let crash = env.launch("scenario=crash", None);
     let crash = env.wait_terminal(&crash.id);
     assert_eq!(error.status, SessionStatus::Failed);
     assert_eq!(error.exit_code, Some(1));
@@ -272,13 +280,12 @@ fn provider_error_and_crash_are_failures() {
 #[test]
 fn malformed_stderr_partial_and_duplicate_lines() {
     let env = setup();
-    let ids: Vec<String> = ["malformed", "stderr", "partial", "duplicate"]
-        .iter()
-        .map(|s| env.launch(&format!("scenario={s}"), None).id)
-        .collect();
-    for id in &ids {
-        let s = env.wait_terminal(id);
+    let mut ids: Vec<String> = Vec::new();
+    for scenario in ["malformed", "stderr", "partial", "duplicate"] {
+        let id = env.launch(&format!("scenario={scenario}"), None).id;
+        let s = env.wait_terminal(&id);
         assert_eq!(s.status, SessionStatus::Completed, "{:?}", s.status_reason);
+        ids.push(id);
     }
     let malformed = env.events(&ids[0]);
     assert!(malformed.iter().any(|e| e.event_type == "provider.warning"));

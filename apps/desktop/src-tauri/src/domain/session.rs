@@ -137,6 +137,8 @@ pub struct AgentSession {
     pub project_id: Option<String>,
     pub origin: SessionOrigin,
     pub control_mode: ControlMode,
+    /// First line of the prompt or the task title, for lists.
+    pub title: Option<String>,
     pub status: SessionStatus,
     pub status_reason: Option<String>,
     pub executable_path_snapshot: Option<String>,
@@ -172,6 +174,7 @@ pub struct NewSession {
     pub project_id: Option<String>,
     pub origin: SessionOrigin,
     pub control_mode: ControlMode,
+    pub title: Option<String>,
     pub executable_path_snapshot: Option<String>,
     pub working_directory: Option<String>,
     pub permission_bridge: PermissionBridge,

@@ -19,6 +19,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use application::sessions::{EventSink, Supervisor};
 use domain::entities::AgentEvent;
 use domain::session::AgentSession;
+use domain::task::Task;
 use infrastructure::database::{self, Db};
 
 const DATABASE_FILE: &str = "aaop.db";
@@ -26,6 +27,14 @@ const DATABASE_FILE: &str = "aaop.db";
 /// Frontend topics (TDS §8.6). Payloads carry a schema version.
 pub const TOPIC_SESSION_UPDATED: &str = "aaop://session-updated";
 pub const TOPIC_AGENT_EVENT: &str = "aaop://agent-event";
+pub const TOPIC_TASK_UPDATED: &str = "aaop://task-updated";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskUpdated<'a> {
+    schema_version: u32,
+    task: &'a Task,
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +58,16 @@ impl EventSink for TauriSink {
 
     fn agent_event(&self, event: &AgentEvent) {
         let _ = self.0.emit(TOPIC_AGENT_EVENT, event);
+    }
+
+    fn task_updated(&self, task: &Task) {
+        let _ = self.0.emit(
+            TOPIC_TASK_UPDATED,
+            TaskUpdated {
+                schema_version: 1,
+                task,
+            },
+        );
     }
 }
 
@@ -98,6 +117,14 @@ pub fn run() {
             commands::tasks::task_create,
             commands::tasks::task_list,
             commands::tasks::task_get,
+            commands::tasks::task_get_events,
+            commands::tasks::task_get_diff,
+            commands::tasks::task_remove_worktree,
+            commands::projects::project_get_worktree_setup,
+            commands::projects::project_set_worktree_setup,
+            commands::sessions::session_get_logs,
+            commands::sessions::dashboard_get_summary,
+            commands::sessions::events_list,
             commands::providers::provider_detect_installations,
             commands::providers::provider_list_installations,
             commands::sessions::session_launch,

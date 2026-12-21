@@ -106,6 +106,8 @@ export interface Task extends TaskContract {
   baseRef: string | null;
   branchName: string | null;
   worktreePath: string | null;
+  worktreeSetupLogPath: string | null;
+  worktreeRemovedAt: string | null;
   permissionPolicy: PermissionPolicy;
   createdAt: string;
   updatedAt: string;
@@ -132,16 +134,85 @@ export interface TaskFilter {
   statuses?: TaskStatus[];
 }
 
-export function createTask(input: NewTask): Promise<Task> {
-  return invoke<Task>("task_create", { input });
+export interface SessionBrief {
+  id: string;
+  status: SessionStatus;
+  modelName: string | null;
+  lastActivityAt: string | null;
 }
 
-export function listTasks(filters: TaskFilter = {}): Promise<Task[]> {
-  return invoke<Task[]>("task_list", { filters });
+/** A task with what list and detail views show next to it. */
+export interface TaskListItem extends Task {
+  projectName: string | null;
+  primarySession: SessionBrief | null;
+  sessionCount: number;
 }
 
-export function getTask(taskId: string): Promise<Task> {
-  return invoke<Task>("task_get", { taskId });
+export interface TaskEvent {
+  id: string;
+  taskId: string;
+  eventType: string;
+  occurredAt: string;
+  payload: Record<string, unknown>;
+}
+
+export interface DiffFile {
+  path: string;
+  status: "added" | "modified" | "deleted" | "renamed" | "copied" | "type_changed" | "untracked";
+  additions: number | null;
+  deletions: number | null;
+}
+
+export interface Diff {
+  baseRef: string;
+  files: DiffFile[];
+  patch: string;
+  truncated: boolean;
+}
+
+export function createTask(input: NewTask): Promise<TaskListItem> {
+  return invoke<TaskListItem>("task_create", { input });
+}
+
+export function listTasks(filters: TaskFilter = {}): Promise<TaskListItem[]> {
+  return invoke<TaskListItem[]>("task_list", { filters });
+}
+
+export function getTask(taskId: string): Promise<TaskListItem> {
+  return invoke<TaskListItem>("task_get", { taskId });
+}
+
+export function getTaskEvents(taskId: string): Promise<TaskEvent[]> {
+  return invoke<TaskEvent[]>("task_get_events", { taskId });
+}
+
+export function getTaskDiff(taskId: string): Promise<Diff> {
+  return invoke<Diff>("task_get_diff", { taskId });
+}
+
+export function removeTaskWorktree(taskId: string, force: boolean): Promise<TaskListItem> {
+  return invoke<TaskListItem>("task_remove_worktree", { taskId, force });
+}
+
+// --- Worktree setup preset (ADR-013) ---
+
+export interface SetupCommand {
+  executable: string;
+  args: string[];
+}
+
+export interface WorktreeSetup {
+  copyFiles: string[];
+  setupCommands: SetupCommand[];
+  timeoutSeconds: number;
+}
+
+export function getWorktreeSetup(projectId: string): Promise<WorktreeSetup> {
+  return invoke<WorktreeSetup>("project_get_worktree_setup", { projectId });
+}
+
+export function setWorktreeSetup(projectId: string, setup: WorktreeSetup): Promise<WorktreeSetup> {
+  return invoke<WorktreeSetup>("project_set_worktree_setup", { projectId, setup });
 }
 
 // --- Providers (TDS §5.4, §7.2, §14.1) ---
@@ -214,6 +285,7 @@ export interface AgentSession {
   projectId: string | null;
   origin: "managed" | "observed" | "imported";
   controlMode: "owned_process" | "provider_api" | "observe_only";
+  title: string | null;
   status: SessionStatus;
   statusReason: string | null;
   executablePathSnapshot: string | null;
@@ -270,15 +342,82 @@ export function interruptSession(sessionId: string): Promise<AgentSession> {
   return invoke<AgentSession>("session_interrupt", { sessionId });
 }
 
-export function listSessions(projectId?: string | null, limit?: number): Promise<AgentSession[]> {
-  return invoke<AgentSession[]>("session_list", {
-    projectId: projectId ?? null,
-    limit: limit ?? null,
-  });
+export interface SessionListItem extends AgentSession {
+  projectName: string | null;
+  taskId: string | null;
+  taskTitle: string | null;
 }
 
-export function getSession(sessionId: string): Promise<AgentSession> {
-  return invoke<AgentSession>("session_get", { sessionId });
+export interface SessionFilter {
+  projectId?: string | null;
+  taskId?: string | null;
+  statuses?: SessionStatus[];
+}
+
+export function listSessions(
+  filters: SessionFilter = {},
+  limit?: number,
+): Promise<SessionListItem[]> {
+  return invoke<SessionListItem[]>("session_list", { filters, limit: limit ?? null });
+}
+
+export function getSession(sessionId: string): Promise<SessionListItem> {
+  return invoke<SessionListItem>("session_get", { sessionId });
+}
+
+export interface LogChunk {
+  text: string;
+  offset: number;
+  nextOffset: number;
+  size: number;
+}
+
+export function getSessionLogs(
+  sessionId: string,
+  stream: "stdout" | "stderr",
+  offset = 0,
+  limit = 256 * 1024,
+): Promise<LogChunk> {
+  return invoke<LogChunk>("session_get_logs", { sessionId, stream, offset, limit });
+}
+
+// --- Dashboard and activity (TDS §13.2, §13.6) ---
+
+export interface DashboardSummary {
+  sessionsByStatus: Partial<Record<SessionStatus, number>>;
+  tasksByStatus: Partial<Record<TaskStatus, number>>;
+  activeSessions: SessionListItem[];
+  attentionSessions: SessionListItem[];
+  activeTasks: TaskListItem[];
+  recentEvents: AgentEvent[];
+  providers: ProviderInstallation[];
+  projectCount: number;
+}
+
+export function getDashboard(): Promise<DashboardSummary> {
+  return invoke<DashboardSummary>("dashboard_get_summary");
+}
+
+export interface EventFilter {
+  projectId?: string | null;
+  taskId?: string | null;
+  sessionId?: string | null;
+  provider?: string | null;
+  eventTypes?: string[];
+  sources?: AgentEvent["source"][];
+}
+
+export interface EventCursor {
+  receivedAt: string;
+  id: string;
+}
+
+export function listEvents(
+  filters: EventFilter = {},
+  before: EventCursor | null = null,
+  limit = 200,
+): Promise<AgentEvent[]> {
+  return invoke<AgentEvent[]>("events_list", { filters, before, limit });
 }
 
 export function getSessionEvents(
@@ -305,6 +444,13 @@ export function canStop(session: AgentSession): boolean {
 
 export const TOPIC_SESSION_UPDATED = "aaop://session-updated";
 export const TOPIC_AGENT_EVENT = "aaop://agent-event";
+export const TOPIC_TASK_UPDATED = "aaop://task-updated";
+
+export function onTaskUpdated(handler: (task: Task) => void): Promise<UnlistenFn> {
+  return listen<{ schemaVersion: 1; task: Task }>(TOPIC_TASK_UPDATED, (e) => {
+    handler(e.payload.task);
+  });
+}
 
 export function onSessionUpdated(handler: (session: AgentSession) => void): Promise<UnlistenFn> {
   return listen<{ schemaVersion: 1; session: AgentSession }>(TOPIC_SESSION_UPDATED, (e) => {

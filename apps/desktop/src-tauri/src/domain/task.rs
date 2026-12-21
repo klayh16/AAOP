@@ -315,6 +315,8 @@ pub struct Task {
     pub base_ref: Option<String>,
     pub branch_name: Option<String>,
     pub worktree_path: Option<String>,
+    pub worktree_setup_log_path: Option<String>,
+    pub worktree_removed_at: Option<String>,
     pub permission_policy: PermissionPolicy,
     pub created_at: String,
     pub updated_at: String,

@@ -8,7 +8,7 @@ use crate::domain::session::{AgentSession, NewSession, SessionRole};
 use crate::error::{AppError, AppResult};
 
 pub(crate) const COLUMNS: &str = "id, provider_installation_id, provider, provider_session_id,
-    project_id, origin, control_mode, status, status_reason, executable_path_snapshot,
+    project_id, origin, control_mode, title, status, status_reason, executable_path_snapshot,
     working_directory, process_id, process_group_id, process_started_at, stdout_offset,
     stderr_offset, permission_bridge, started_at, last_activity_at, ended_at, exit_code,
     model_name, usage_json, capabilities_snapshot_json, stdout_log_path, stderr_log_path,
@@ -23,6 +23,7 @@ pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<AgentSession> {
         project_id: row.get("project_id")?,
         origin: row.get("origin")?,
         control_mode: row.get("control_mode")?,
+        title: row.get("title")?,
         status: row.get("status")?,
         status_reason: row.get("status_reason")?,
         executable_path_snapshot: row.get("executable_path_snapshot")?,
@@ -55,8 +56,8 @@ pub fn insert(conn: &Connection, session: &NewSession) -> AppResult<AgentSession
         "INSERT INTO agent_sessions (id, provider_installation_id, provider, provider_session_id,
             project_id, origin, control_mode, status, executable_path_snapshot, working_directory,
             permission_bridge, capabilities_snapshot_json, stdout_log_path, stderr_log_path,
-            created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
+            created_at, updated_at, title)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16)",
         params![
             session.id,
             session.provider_installation_id,
@@ -73,6 +74,7 @@ pub fn insert(conn: &Connection, session: &NewSession) -> AppResult<AgentSession
             session.stdout_log_path,
             session.stderr_log_path,
             now,
+            session.title,
         ],
     )?;
     get(conn, &session.id)
@@ -176,6 +178,7 @@ pub(crate) mod fixtures {
             project_id: None,
             origin: SessionOrigin::Managed,
             control_mode: ControlMode::OwnedProcess,
+            title: Some("fixture session".into()),
             executable_path_snapshot: Some("/usr/local/bin/claude".into()),
             working_directory: Some("/work/alpha".into()),
             permission_bridge: PermissionBridge::Static,

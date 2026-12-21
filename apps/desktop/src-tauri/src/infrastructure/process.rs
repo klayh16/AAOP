@@ -232,45 +232,122 @@ pub fn run_with_timeout<S: AsRef<OsStr>>(
     args: &[S],
     timeout: Duration,
 ) -> AppResult<ProbeOutput> {
-    let mut child = Command::new(executable)
-        .args(args)
+    let out = run_command(&CommandSpec {
+        executable,
+        args: &args
+            .iter()
+            .map(|a| a.as_ref().to_os_string())
+            .collect::<Vec<_>>(),
+        cwd: None,
+        env_overrides: &[],
+        timeout,
+        capture_stderr: false,
+    })?;
+    if out.timed_out {
+        return Err(AppError::Process(format!(
+            "{} did not finish within {}s",
+            executable.display(),
+            timeout.as_secs()
+        )));
+    }
+    Ok(ProbeOutput {
+        success: out.success,
+        exit_code: out.exit_code,
+        stdout: out.stdout,
+    })
+}
+
+/// A bounded, non-interactive command: executable + argv + optional cwd. Never a shell.
+pub struct CommandSpec<'a> {
+    pub executable: &'a Path,
+    pub args: &'a [OsString],
+    pub cwd: Option<&'a Path>,
+    pub env_overrides: &'a [(OsString, OsString)],
+    pub timeout: Duration,
+    pub capture_stderr: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CommandOutput {
+    pub success: bool,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Captured output is capped per stream.
+const MAX_CAPTURE: u64 = 2 * 1024 * 1024;
+
+/// Runs a command in its own process group and waits up to `timeout`. On timeout the whole
+/// group is killed (setup commands such as `pnpm install` start children of their own).
+pub fn run_command(spec: &CommandSpec<'_>) -> AppResult<CommandOutput> {
+    let mut command = Command::new(spec.executable);
+    command
+        .args(spec.args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| AppError::Process(format!("could not run {}: {e}", executable.display())))?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| AppError::Process("no stdout pipe".into()))?;
-    // Read on a thread so a large output cannot fill the pipe and block the child.
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.by_ref().take(1024 * 1024).read_to_end(&mut buf);
-        buf
-    });
-    let deadline = Instant::now() + timeout;
-    let status = loop {
+        .stderr(if spec.capture_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .process_group(0);
+    if let Some(cwd) = spec.cwd {
+        command.current_dir(cwd);
+    }
+    for (key, value) in spec.env_overrides {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().map_err(|e| {
+        AppError::Process(format!("could not run {}: {e}", spec.executable.display()))
+    })?;
+    // Read on threads so a large output cannot fill a pipe and block the child.
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.by_ref().take(MAX_CAPTURE).read_to_end(&mut buf);
+                // Drain the rest so the child never blocks on a full pipe.
+                let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+            }
+            buf
+        })
+    };
+    let out_reader = read(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err_reader = read(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let deadline = Instant::now() + spec.timeout;
+    let pgid = child.id();
+    let (status, timed_out) = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(status)) => break (Some(status), false),
             Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(AppError::Process(format!(
-                    "{} did not finish within {}s",
-                    executable.display(),
-                    timeout.as_secs()
-                )));
+                let _ = signal_group(pgid, Signal::SIGKILL);
+                let status = child.wait().ok();
+                break (status, true);
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => return Err(AppError::Process(format!("wait failed: {e}"))),
         }
     };
-    let bytes = reader.join().unwrap_or_default();
-    Ok(ProbeOutput {
-        success: status.success(),
-        exit_code: status.code(),
-        stdout: String::from_utf8_lossy(&bytes).into_owned(),
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
+    Ok(CommandOutput {
+        success: !timed_out && status.is_some_and(|s| s.success()),
+        exit_code: status.and_then(|s| s.code()),
+        timed_out,
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })
 }
 
@@ -351,6 +428,39 @@ mod tests {
         assert_eq!(out.stdout.trim(), "2.1.353 (Claude Code)");
         let slow = run_with_timeout(Path::new("/bin/sleep"), &["5"], Duration::from_millis(200));
         assert!(slow.is_err());
+    }
+
+    #[test]
+    fn command_runs_in_cwd_and_captures_both_streams() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // `ls` of a missing file writes to stderr and exits non-zero.
+        let out = run_command(&CommandSpec {
+            executable: Path::new("/bin/ls"),
+            args: &["missing-file".into()],
+            cwd: Some(dir.path()),
+            env_overrides: &[],
+            timeout: Duration::from_secs(5),
+            capture_stderr: true,
+        })
+        .expect("ls");
+        assert!(!out.success);
+        assert!(out.stderr.contains("missing-file"), "{}", out.stderr);
+        let pwd = run_command(&CommandSpec {
+            executable: Path::new("/bin/pwd"),
+            args: &[],
+            cwd: Some(dir.path()),
+            env_overrides: &[],
+            timeout: Duration::from_secs(5),
+            capture_stderr: true,
+        })
+        .expect("pwd");
+        let expected = dir.path().canonicalize().expect("canonical");
+        assert_eq!(
+            Path::new(pwd.stdout.trim())
+                .canonicalize()
+                .expect("pwd path"),
+            expected
+        );
     }
 
     #[test]

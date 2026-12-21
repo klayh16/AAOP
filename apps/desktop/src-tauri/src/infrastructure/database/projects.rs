@@ -2,8 +2,8 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::is_unique_violation;
-use crate::domain::entities::Project;
+use super::{is_unique_violation, json_column, to_json};
+use crate::domain::entities::{Project, WorktreeSetup};
 use crate::domain::{new_id, now_utc};
 use crate::error::{AppError, AppResult};
 
@@ -88,6 +88,53 @@ pub fn list(conn: &Connection, include_archived: bool) -> AppResult<Vec<Project>
     ))?;
     let rows = stmt.query_map([include_archived], from_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The project's worktree setup preset; the default (nothing to do) when none was saved.
+pub fn get_worktree_setup(conn: &Connection, project_id: &str) -> AppResult<WorktreeSetup> {
+    let row = conn
+        .query_row(
+            "SELECT copy_files_json, setup_commands_json, timeout_seconds
+             FROM project_worktree_setup WHERE project_id = ?1",
+            [project_id],
+            |row| {
+                Ok(WorktreeSetup {
+                    copy_files: json_column(row, "copy_files_json")?,
+                    setup_commands: json_column(row, "setup_commands_json")?,
+                    timeout_seconds: row.get("timeout_seconds")?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row.unwrap_or_default())
+}
+
+pub fn set_worktree_setup(
+    conn: &Connection,
+    project_id: &str,
+    setup: &WorktreeSetup,
+) -> AppResult<WorktreeSetup> {
+    if !exists(conn, project_id)? {
+        return Err(AppError::not_found("project", project_id));
+    }
+    conn.execute(
+        "INSERT INTO project_worktree_setup (project_id, copy_files_json, setup_commands_json,
+            timeout_seconds, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(project_id) DO UPDATE SET
+            copy_files_json = excluded.copy_files_json,
+            setup_commands_json = excluded.setup_commands_json,
+            timeout_seconds = excluded.timeout_seconds,
+            updated_at = excluded.updated_at",
+        params![
+            project_id,
+            to_json(&setup.copy_files)?,
+            to_json(&setup.setup_commands)?,
+            setup.timeout_seconds,
+            now_utc()
+        ],
+    )?;
+    get_worktree_setup(conn, project_id)
 }
 
 #[cfg(test)]

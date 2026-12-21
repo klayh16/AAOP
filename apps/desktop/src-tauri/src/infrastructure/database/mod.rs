@@ -4,6 +4,7 @@ pub mod events;
 pub mod ingest;
 pub mod projects;
 pub mod providers;
+pub mod queries;
 pub mod sessions;
 pub mod tasks;
 
@@ -18,7 +19,10 @@ use crate::error::{AppError, AppResult};
 
 /// Migrations in order. The database's `user_version` is the number already applied.
 /// Never edit a migration that has shipped; append a new one.
-const MIGRATIONS: &[&str] = &[include_str!("../../../migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../../../migrations/0001_init.sql"),
+    include_str!("../../../migrations/0002_worktrees.sql"),
+];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 

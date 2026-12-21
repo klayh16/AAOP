@@ -13,6 +13,8 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::application::worktrees;
+use crate::domain::entities::Project;
 use crate::domain::entities::{AgentEvent, Availability, EventSource, NewAgentEvent};
 use crate::domain::new_id;
 use crate::domain::session::{
@@ -36,6 +38,7 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 pub trait EventSink: Send + Sync + 'static {
     fn session_updated(&self, session: &AgentSession);
     fn agent_event(&self, event: &AgentEvent);
+    fn task_updated(&self, task: &Task);
 }
 
 /// Input for `session_launch` (TDS §14.4).
@@ -60,6 +63,7 @@ struct Watch {
 pub struct Supervisor {
     db: Db,
     sink: Arc<dyn EventSink>,
+    data_dir: PathBuf,
     sessions_dir: PathBuf,
     watches: Mutex<HashMap<String, Watch>>,
 }
@@ -69,6 +73,7 @@ impl Supervisor {
         Arc::new(Self {
             db,
             sink,
+            data_dir: data_dir.to_path_buf(),
             sessions_dir: data_dir.join("sessions"),
             watches: Mutex::new(HashMap::new()),
         })
@@ -149,15 +154,67 @@ impl Supervisor {
             &probe.flags,
         )?;
 
+        // Where the agent runs: the task's own worktree in a Git project (ADR-013), otherwise
+        // the project root, which only one session may use at a time.
+        let in_place = !(task.is_some() && project.is_git);
+        if in_place {
+            self.db.with(|conn| ensure_root_free(conn, &project))?;
+        }
+        let env = launch_env();
+
+        // 1. Queue the task (a launch attempt), then prepare its worktree before any spawn.
+        let mut cwd = PathBuf::from(&project.root_path);
+        if let Some(task) = &task {
+            let queued = self.db.with(|conn| {
+                tasks::transition(conn, &task.id, &user_request(TaskStatus::Queued, None))
+            })?;
+            self.sink.task_updated(&queued);
+            if project.is_git {
+                let rerun = task.status == TaskStatus::Blocked;
+                match worktrees::prepare_for_launch(
+                    &self.db,
+                    &self.data_dir,
+                    &project,
+                    &queued,
+                    rerun,
+                    &env,
+                ) {
+                    Ok(path) => cwd = path,
+                    Err(error) => {
+                        // The agent is not launched; the setup log stays on the task.
+                        let note = format!("worktree_setup_failed: {error}");
+                        let blocked = self.db.with(|conn| {
+                            tasks::transition(
+                                conn,
+                                &task.id,
+                                &system_request(TaskStatus::Blocked, Some(&note)),
+                            )
+                        })?;
+                        self.sink.task_updated(&blocked);
+                        return Err(error);
+                    }
+                }
+            }
+        }
+
         let session_id = new_id();
         let dir = self.sessions_dir.join(&session_id);
         std::fs::create_dir_all(&dir)
             .map_err(|e| AppError::Process(format!("cannot create session folder: {e}")))?;
         let stdout_file = dir.join("stdout.log");
         let stderr_file = dir.join("stderr.log");
+        let title = task
+            .as_ref()
+            .map(|t| t.contract.title.clone())
+            .unwrap_or_else(|| session_title(&prompt));
+        let cwd_text = path_string(&cwd);
 
-        // 1. Persist first, so every start attempt leaves a record.
-        let session = self.db.with(|conn| {
+        // 2. Persist first, so every start attempt leaves a record.
+        let inserted = self.db.with(|conn| {
+            if in_place {
+                // Checked again inside the write, so two launches cannot both pass.
+                ensure_root_free(conn, &project)?;
+            }
             let session = sessions::insert(
                 conn,
                 &NewSession {
@@ -168,8 +225,9 @@ impl Supervisor {
                     project_id: Some(project.id.clone()),
                     origin: SessionOrigin::Managed,
                     control_mode: ControlMode::OwnedProcess,
+                    title: Some(title.clone()),
                     executable_path_snapshot: Some(installation.executable_path.clone()),
-                    working_directory: Some(project.root_path.clone()),
+                    working_directory: Some(cwd_text.clone()),
                     permission_bridge: PermissionBridge::Static,
                     capabilities_snapshot: serde_json::to_value(&probe.capabilities)
                         .map_err(|e| AppError::Internal(e.to_string()))?,
@@ -179,17 +237,25 @@ impl Supervisor {
             )?;
             if let Some(task) = &task {
                 sessions::link_to_task(conn, &task.id, &session.id, SessionRole::Primary)?;
-                tasks::transition(conn, &task.id, &user_request(TaskStatus::Queued, None))?;
             }
             Ok(session)
-        })?;
+        });
+        let session = match inserted {
+            Ok(session) => session,
+            Err(error) => {
+                if let Some(task) = &task {
+                    self.fail_task(&task.id, &error.to_string());
+                }
+                return Err(error);
+            }
+        };
 
-        // 2. Spawn.
+        // 3. Spawn.
         let spec = ProcessLaunchSpec {
             executable: PathBuf::from(&installation.executable_path),
             args,
-            cwd: PathBuf::from(&project.root_path),
-            env_overrides: launch_env(),
+            cwd,
+            env_overrides: env,
             stdout_file,
             stderr_file,
         };
@@ -197,24 +263,19 @@ impl Supervisor {
             Ok(spawned) => spawned,
             Err(error) => {
                 let reason = error.to_string();
-                self.db.with(|conn| {
-                    let out = set_status(conn, &session.id, SessionStatus::Failed, &reason, None)?;
-                    self.sink.session_updated(&out);
-                    if let Some(task) = &task {
-                        tasks::transition(
-                            conn,
-                            &task.id,
-                            &system_request(TaskStatus::Failed, Some(&reason)),
-                        )?;
-                    }
-                    Ok(())
+                let out = self.db.with(|conn| {
+                    set_status(conn, &session.id, SessionStatus::Failed, &reason, None)
                 })?;
+                self.sink.session_updated(&out);
+                if let Some(task) = &task {
+                    self.fail_task(&task.id, &reason);
+                }
                 return Err(error);
             }
         };
 
-        // 3. Record the process identity right away.
-        let session = self.db.with(|conn| {
+        // 4. Record the process identity right away.
+        let (session, running) = self.db.with(|conn| {
             let out = ingest_batch(
                 conn,
                 &session.id,
@@ -223,7 +284,11 @@ impl Supervisor {
                         &session,
                         "session.started",
                         "Process launched",
-                        json!({ "pid": spawned.identity.pid, "executable": installation.executable_path }),
+                        json!({
+                            "pid": spawned.identity.pid,
+                            "executable": installation.executable_path,
+                            "cwd": cwd_text,
+                        }),
                     )],
                     offsets: None,
                     projection: SessionProjection {
@@ -234,15 +299,37 @@ impl Supervisor {
                     },
                 },
             )?;
-            if let Some(task) = &task {
-                tasks::transition(conn, &task.id, &system_request(TaskStatus::Running, None))?;
-            }
-            Ok(out.session)
+            let running = match &task {
+                Some(task) => Some(tasks::transition(
+                    conn,
+                    &task.id,
+                    &system_request(TaskStatus::Running, None),
+                )?),
+                None => None,
+            };
+            Ok((out.session, running))
         })?;
         self.sink.session_updated(&session);
+        if let Some(task) = &running {
+            self.sink.task_updated(task);
+        }
         // A fresh launch emits everything, including the launch event above.
         self.watch(&session.id, Some(spawned.exit), spawned.identity, 0);
         Ok(session)
+    }
+
+    /// `queued -> failed` after a launch that never produced a process.
+    fn fail_task(&self, task_id: &str, reason: &str) {
+        let failed = self.db.with(|conn| {
+            tasks::transition(
+                conn,
+                task_id,
+                &system_request(TaskStatus::Failed, Some(reason)),
+            )
+        });
+        if let Ok(task) = failed {
+            self.sink.task_updated(&task);
+        }
     }
 
     /// Stops a managed session by process group (TDS §12.2). The session becomes `interrupted`
@@ -372,12 +459,15 @@ impl Supervisor {
                         if let Some(adapter) = adapter {
                             tailer::poll_session(conn, &session.id, adapter, true)?;
                         }
-                        let out = finalize(
+                        let (out, task) = finalize(
                             conn,
                             &session.id,
                             ExitInfo::Unknown("exit status unavailable after an app restart"),
                         )?;
                         self.sink.session_updated(&out);
+                        if let Some(task) = task {
+                            self.sink.task_updated(&task);
+                        }
                         Ok(())
                     })?;
                 }
@@ -469,8 +559,15 @@ impl Supervisor {
                         last_seq = last_seq.max(event.sequence_no.unwrap_or(last_seq));
                         self.sink.agent_event(event);
                     }
+                    let (finished, task) = match finished {
+                        Some((session, task)) => (Some(session), task),
+                        None => (None, None),
+                    };
                     if let Some(session) = finished.or(polled) {
                         self.sink.session_updated(&session);
+                    }
+                    if let Some(task) = task {
+                        self.sink.task_updated(&task);
                     }
                     if final_pass {
                         return;
@@ -499,10 +596,14 @@ enum ExitInfo {
 
 /// Decides the session outcome from evidence once the process is gone (TDS §6.2, §8.2), then
 /// moves the primary task. Never infers success without the provider's final result.
-fn finalize(conn: &mut Connection, session_id: &str, exit: ExitInfo) -> AppResult<AgentSession> {
+fn finalize(
+    conn: &mut Connection,
+    session_id: &str,
+    exit: ExitInfo,
+) -> AppResult<(AgentSession, Option<Task>)> {
     let session = sessions::get(conn, session_id)?;
     if session.status.is_terminal() {
-        return Ok(session);
+        return Ok((session, None));
     }
     let result = events::final_result(conn, session_id)?;
     let exit_code = match exit {
@@ -529,10 +630,11 @@ fn finalize(conn: &mut Connection, session_id: &str, exit: ExitInfo) -> AppResul
         (_, None, ExitInfo::Unknown(why)) => (S::Unknown, format!("no final result; {why}")),
     };
     if session.status == S::Unknown && status == S::Unknown {
-        return Ok(session);
+        return Ok((session, None));
     }
     let out = set_status(conn, session_id, status, &reason, exit_code)?;
 
+    let mut changed_task = None;
     if let Some(task_id) = sessions::primary_task_id(conn, session_id)? {
         let task = tasks::get(conn, &task_id)?;
         let next = match status {
@@ -548,10 +650,10 @@ fn finalize(conn: &mut Connection, session_id: &str, exit: ExitInfo) -> AppResul
                 TaskStatus::Running | TaskStatus::WaitingForApproval
             )
         {
-            tasks::transition(conn, &task_id, &request)?;
+            changed_task = Some(tasks::transition(conn, &task_id, &request)?);
         }
     }
-    Ok(out)
+    Ok((out, changed_task))
 }
 
 fn set_status(
@@ -679,6 +781,40 @@ fn launch_env() -> Vec<(OsString, OsString)> {
         Ok(path) => vec![("PATH".into(), path)],
         Err(_) => vec![],
     }
+}
+
+/// Sessions that run in the project root (no worktree) may not overlap (TDS §19 M3).
+fn ensure_root_free(conn: &Connection, project: &Project) -> AppResult<()> {
+    let busy: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM agent_sessions
+         WHERE project_id = ?1 AND working_directory = ?2
+           AND status IN ('starting', 'running', 'waiting_for_input', 'waiting_for_approval', 'interrupting')",
+        rusqlite::params![project.id, project.root_path],
+        |row| row.get(0),
+    )?;
+    if busy > 0 {
+        let why = if project.is_git {
+            "a session is already running in the project folder; sessions without a task share it, so only one can run at a time. Launch from a task to get its own worktree"
+        } else {
+            "a session is already running in this project; it is not a Git repository, so sessions cannot be isolated and only one can run at a time"
+        };
+        return Err(AppError::ProjectBusy(why.into()));
+    }
+    Ok(())
+}
+
+/// First line of the prompt, at most 120 characters.
+fn session_title(prompt: &str) -> String {
+    let line = prompt
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    let mut title: String = line.chars().take(120).collect();
+    if line.chars().count() > 120 {
+        title.push('…');
+    }
+    title
 }
 
 fn path_string(path: &Path) -> String {
