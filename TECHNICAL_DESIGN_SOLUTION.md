@@ -4,8 +4,8 @@
 
 | Field | Value |
 |---|---|
-| Document status | **Implementation baseline – v1.1** |
-| Version | 1.1.0 |
+| Document status | **Implementation baseline – v1.2** |
+| Version | 1.2.0 |
 | Date | 2026-12-21 |
 | Product | Autonomous Agent Operations Platform (AAOP) |
 | Initial target user | Individual software developers running multiple AI coding agents |
@@ -16,6 +16,12 @@
 > **Implementation instruction:** Treat this document as the source of truth for the v1 implementation. Implement incrementally in the milestones near the end. Do not silently expand scope, invent unsupported provider capabilities, or replace the architecture with a more complicated framework. When a provider capability is uncertain, probe the installed version and report the limitation instead of pretending the capability exists.
 
 ### Changelog
+
+**1.2.0 (2026-12-21)**
+
+- UI design recorded (§13.0): design system and app screens, provisionally approved; to be reviewed again against the implementation.
+- Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
+- UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
 
 **1.1.0 (2026-12-21)**
 
@@ -302,6 +308,7 @@ Start with one task contract, one provider, one managed session, durable state, 
 | ADR-014 | Headless tool-permission prompts answered in the AAOP UI | In `claude -p` nobody can answer a prompt; without a bridge, tools are silently denied or permissions must be bypassed | Launch with `--permission-prompts host` + `--permission-prompt-tool mcp__aaop__approve` + `--mcp-config` pointing at the AAOP-owned `aaop-permission-mcp` stdio helper. Bridge is **fail-closed**: app unavailable or timeout ⇒ deny. Static `--permission-mode` + allow/deny lists remain as fallback |
 | ADR-015 | Managed sessions detached from the app process | Sessions must survive app quit/crash; a pipe-based child dies or loses output when the parent goes away | Spawn with stdout/stderr redirected to per-session files, stdin = null, new process group. AAOP tails the files and persists byte offsets. Follow-up instructions use provider resume in a new process, not stdin |
 | ADR-016 | Local helper IPC over a `0600` Unix domain socket | Simpler and safer than loopback TCP + bearer token; no credential to store or leak | Socket lives in app-data; receiver checks peer UID; shared by hook helper and permission helper. Windows needs a named-pipe equivalent later |
+| ADR-017 | Tailwind CSS + shadcn/ui themed from the AAOP design system tokens | Accessible primitives (Radix) without a heavy component framework; the design system already defines tokens and component anatomy | `tokens.json` from the design system is the single source of colour, type, spacing and radius, mapped to CSS variables for both themes; shadcn components are copied into the repo and restyled, never used with default styling. See `docs/adr/0017-ui-stack.md` |
 
 ### 3.1 Technology baseline
 
@@ -315,7 +322,7 @@ Use current stable versions available when implementation begins, then pin exact
 - Vite.
 - TanStack Query for backend query/cache state.
 - Zustand only for ephemeral UI state (selected project, selected session, active filters, panel state).
-- Tailwind CSS and a consistent accessible component library (shadcn/ui is acceptable).
+- Tailwind CSS + shadcn/ui (Radix), themed from the design system tokens (ADR-017).
 - Recharts or a similarly light chart library only when actual usage data is available.
 
 **Backend**
@@ -1711,16 +1718,40 @@ For future operations such as creating a PR, pushing a branch or publishing an a
 
 ## 13. UI / UX Specification
 
+### 13.0 Design source
+
+Status: **provisionally approved (2026-12-21)**. The user reviews the design again against the implementation; feedback then updates the artifacts and this section.
+
+- Design system (tokens, components, usage rules): https://claude.ai/artifact/A86rGZ5bH3PVr4DwNmV6aV
+- App screens (Overview, Approvals, Tasks, Session detail, Create task, Project settings, first run and system states): https://claude.ai/artifact/ARJUWy99vbdQQL5ugRCUXR
+
+Decisions:
+
+- Minimal, dense, Linear-like style. Dark theme first; light theme is complete, not an afterthought.
+- Colour is reserved for status, and each status colour has one fixed meaning:
+  - blue: running;
+  - amber: needs the user's decision now (pending approval) and nothing else;
+  - orange: needs attention (blocked, stalled);
+  - red: failed;
+  - teal: succeeded with verification evidence (kept off the red/green axis);
+  - violet with a dashed ring: completed but unverified;
+  - grey: unknown, cancelled and other neutral states.
+- `completed_unverified` and `unknown` never look like success; every status also has an icon and a text label, never colour alone.
+- Fonts: Geist for UI, Geist Mono for logs, IDs, paths and commands. Bundle them with the app; do not load them from a CDN at runtime.
+- Text contrast meets WCAG AA in both themes.
+- No logo yet; a lettermark is a placeholder.
+
 ### 13.1 Navigation
 
 Primary sidebar:
 
 1. Overview
-2. Projects
-3. Tasks
-4. Agent Sessions
-5. Activity
-6. Settings
+2. Approvals (shows the pending count)
+3. Projects
+4. Tasks
+5. Agent Sessions
+6. Activity
+7. Settings
 
 Keep navigation compact. Do not add separate navigation sections for every backend concept in v1.
 
