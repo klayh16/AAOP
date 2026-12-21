@@ -22,6 +22,7 @@
 - UI design recorded (§13.0): design system and app screens, provisionally approved; to be reviewed again against the implementation.
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
+- Milestone 2 implementation notes (§8.2): the tailer polls every 200 ms. Its dedupe key is `<session>:id:<provider uuid>:<block>`, or `<session>:stdout:<byte offset>:<block>` when the line has no provider id. A managed session becomes `completed`/`failed` only after the process is gone. Without a final `result` it becomes `unknown`, or `failed` when a non-zero exit code is known. After an app restart the exit code is unknown (null). The test fake provider is built only with the `fake-provider` Cargo feature and is never bundled.
 - Milestone 1 schema notes (§9.2): `projects.is_git`, `tasks.status_reason`, `tasks.attempts_used`, `user_settings`, CHECK constraints on enum columns, a unique partial index for one primary session per task, and triggers that make `agent_events`/`task_events` append-only.
 
 **1.1.0 (2026-12-21)**

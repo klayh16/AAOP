@@ -1,0 +1,44 @@
+//! Claude Code adapter (TDS §7.5). Verified against CLI 2.1.353; see
+//! `docs/provider-notes/claude-code.md`.
+
+mod launch;
+mod parser;
+mod probe;
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::Path;
+
+use super::{LaunchRequest, ParsedEvent, ParsedLine, ProbeResult, ProviderAdapter};
+use crate::domain::session::Provider;
+use crate::error::AppResult;
+
+pub use probe::candidate_paths;
+
+pub struct ClaudeCodeAdapter;
+
+impl ProviderAdapter for ClaudeCodeAdapter {
+    fn provider(&self) -> Provider {
+        Provider::ClaudeCode
+    }
+
+    fn probe(&self, executable: &Path) -> ProbeResult {
+        probe::probe(executable)
+    }
+
+    fn build_launch_args(
+        &self,
+        request: &LaunchRequest<'_>,
+        flags: &BTreeMap<String, bool>,
+    ) -> AppResult<Vec<OsString>> {
+        launch::build_args(request, flags)
+    }
+
+    fn parse_stdout_line(&self, line: &str) -> ParsedLine {
+        parser::parse_stdout_line(line)
+    }
+
+    fn parse_stderr_line(&self, line: &str) -> Option<ParsedEvent> {
+        parser::parse_stderr_line(line)
+    }
+}

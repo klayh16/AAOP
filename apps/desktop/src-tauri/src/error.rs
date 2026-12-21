@@ -23,6 +23,10 @@ pub enum AppError {
     AttemptBudgetExhausted { max: i64 },
     #[error("log offset for session {session_id} would move backwards")]
     OffsetRegression { session_id: String },
+    #[error("{0}")]
+    Process(String),
+    #[error("{0}")]
+    ProviderUnavailable(String),
     #[error("database error: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("database migration failed: {0}")]
@@ -41,6 +45,8 @@ impl AppError {
             Self::TaskTransition(_) | Self::SessionTransition(_) => "invalid_transition",
             Self::AttemptBudgetExhausted { .. } => "attempt_budget_exhausted",
             Self::OffsetRegression { .. } => "offset_regression",
+            Self::Process(_) => "process_error",
+            Self::ProviderUnavailable(_) => "provider_unavailable",
             Self::Database(_) => "database_error",
             Self::Migration(_) => "migration_failed",
             Self::Internal(_) => "internal_error",

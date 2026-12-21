@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /** Stable error envelope from the Rust side (TDS §14.7). Commands reject with this. */
 export interface ApiError {
@@ -141,6 +142,180 @@ export function listTasks(filters: TaskFilter = {}): Promise<Task[]> {
 
 export function getTask(taskId: string): Promise<Task> {
   return invoke<Task>("task_get", { taskId });
+}
+
+// --- Providers (TDS §5.4, §7.2, §14.1) ---
+
+export type Support = "supported" | "partial" | "unsupported" | "unknown";
+export type Availability = "available" | "missing" | "invalid" | "needs_auth" | "unknown";
+
+export interface Capabilities {
+  launch: Support;
+  stream_events: Support;
+  resume_session: Support;
+  list_sessions: Support;
+  send_message_to_running_session: Support;
+  interrupt_managed_process: Support;
+  stop_external_session: Support;
+  observe_external_sessions: Support;
+  approval_events: Support;
+  tool_events: Support;
+  usage_metrics: Support;
+}
+
+export interface ProbeResult {
+  version: string | null;
+  availability: Availability;
+  flags: Record<string, boolean>;
+  capabilities: Capabilities;
+  problem: string | null;
+}
+
+export interface ProviderInstallation {
+  id: string;
+  provider: "claude_code" | "codex" | "gemini_cli" | "system";
+  executablePath: string;
+  version: string | null;
+  availability: Availability;
+  capabilities: ProbeResult;
+  lastProbedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function detectProviders(path?: string): Promise<ProviderInstallation[]> {
+  return invoke<ProviderInstallation[]>("provider_detect_installations", { path: path ?? null });
+}
+
+export function listProviders(): Promise<ProviderInstallation[]> {
+  return invoke<ProviderInstallation[]>("provider_list_installations");
+}
+
+// --- Sessions (TDS §5.5, §5.7, §14.4, §14.8) ---
+
+export type SessionStatus =
+  | "discovering"
+  | "starting"
+  | "running"
+  | "waiting_for_input"
+  | "waiting_for_approval"
+  | "idle"
+  | "interrupting"
+  | "interrupted"
+  | "completed"
+  | "failed"
+  | "unknown";
+
+export interface AgentSession {
+  id: string;
+  providerInstallationId: string | null;
+  provider: ProviderInstallation["provider"];
+  providerSessionId: string | null;
+  projectId: string | null;
+  origin: "managed" | "observed" | "imported";
+  controlMode: "owned_process" | "provider_api" | "observe_only";
+  status: SessionStatus;
+  statusReason: string | null;
+  executablePathSnapshot: string | null;
+  workingDirectory: string | null;
+  processId: number | null;
+  processGroupId: number | null;
+  processStartedAt: string | null;
+  stdoutOffset: number;
+  stderrOffset: number;
+  permissionBridge: PermissionBridge;
+  startedAt: string | null;
+  lastActivityAt: string | null;
+  endedAt: string | null;
+  exitCode: number | null;
+  modelName: string | null;
+  usage: Record<string, unknown> | null;
+  capabilitiesSnapshot: Partial<Capabilities>;
+  stdoutLogPath: string | null;
+  stderrLogPath: string | null;
+  transcriptPath: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentEvent {
+  schemaVersion: 1;
+  id: string;
+  sessionId: string | null;
+  taskId: string | null;
+  provider: AgentSession["provider"];
+  providerEventId: string | null;
+  eventType: string;
+  source: "stdout" | "stderr" | "hook" | "app" | "provider_api" | "recovery" | "verification";
+  occurredAt: string | null;
+  receivedAt: string;
+  sequenceNo: number | null;
+  summary: string;
+  payload: Record<string, unknown>;
+  rawPayloadRef: string | null;
+}
+
+export interface LaunchInput {
+  projectId: string;
+  taskId?: string | null;
+  prompt?: string;
+  installationId?: string | null;
+}
+
+export function launchSession(input: LaunchInput): Promise<AgentSession> {
+  return invoke<AgentSession>("session_launch", { input });
+}
+
+export function interruptSession(sessionId: string): Promise<AgentSession> {
+  return invoke<AgentSession>("session_interrupt", { sessionId });
+}
+
+export function listSessions(projectId?: string | null, limit?: number): Promise<AgentSession[]> {
+  return invoke<AgentSession[]>("session_list", {
+    projectId: projectId ?? null,
+    limit: limit ?? null,
+  });
+}
+
+export function getSession(sessionId: string): Promise<AgentSession> {
+  return invoke<AgentSession>("session_get", { sessionId });
+}
+
+export function getSessionEvents(
+  sessionId: string,
+  afterSequenceNo = 0,
+  limit = 500,
+): Promise<AgentEvent[]> {
+  return invoke<AgentEvent[]>("session_get_events", { sessionId, afterSequenceNo, limit });
+}
+
+/** States the runtime can stop (a `starting` session has no recorded process yet). */
+const STOPPABLE: readonly SessionStatus[] = ["running", "waiting_for_approval"];
+
+/** Stop is shown only for an owned process whose capability snapshot supports it (TDS §7.9). */
+export function canStop(session: AgentSession): boolean {
+  return (
+    session.controlMode === "owned_process" &&
+    session.capabilitiesSnapshot.interrupt_managed_process === "supported" &&
+    STOPPABLE.includes(session.status)
+  );
+}
+
+// --- Live updates (TDS §8.6) ---
+
+export const TOPIC_SESSION_UPDATED = "aaop://session-updated";
+export const TOPIC_AGENT_EVENT = "aaop://agent-event";
+
+export function onSessionUpdated(handler: (session: AgentSession) => void): Promise<UnlistenFn> {
+  return listen<{ schemaVersion: 1; session: AgentSession }>(TOPIC_SESSION_UPDATED, (e) => {
+    handler(e.payload.session);
+  });
+}
+
+export function onAgentEvent(handler: (event: AgentEvent) => void): Promise<UnlistenFn> {
+  return listen<AgentEvent>(TOPIC_AGENT_EVENT, (e) => {
+    handler(e.payload);
+  });
 }
 
 export function describeError(error: unknown): string {

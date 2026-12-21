@@ -1,5 +1,7 @@
 //! Application services: validation and orchestration on top of the repositories.
 
 pub mod projects;
+pub mod providers;
 pub mod seed;
+pub mod sessions;
 pub mod tasks;

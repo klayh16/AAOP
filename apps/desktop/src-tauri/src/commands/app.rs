@@ -18,7 +18,7 @@ pub fn runtime_status(database_schema_version: i64) -> RuntimeStatus {
     RuntimeStatus {
         schema_version: 1,
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
-        milestone: "M1".to_owned(),
+        milestone: "M2".to_owned(),
         database_schema_version,
     }
 }

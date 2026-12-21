@@ -46,3 +46,27 @@ pub fn list_for_session(
     let rows = stmt.query_map(params![session_id, after_sequence_no, limit], from_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
+
+/// The provider's final report for a session, if it has been ingested: `Some(true)` for
+/// `session.completed`, `Some(false)` for `session.failed`.
+pub fn final_result(conn: &Connection, session_id: &str) -> AppResult<Option<bool>> {
+    use rusqlite::OptionalExtension;
+    let kind: Option<String> = conn
+        .query_row(
+            "SELECT event_type FROM agent_events
+             WHERE session_id = ?1 AND event_type IN ('session.completed', 'session.failed')
+             ORDER BY sequence_no DESC LIMIT 1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(kind.map(|k| k == "session.completed"))
+}
+
+pub fn max_sequence_no(conn: &Connection, session_id: &str) -> AppResult<i64> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(MAX(sequence_no), 0) FROM agent_events WHERE session_id = ?1",
+        [session_id],
+        |row| row.get(0),
+    )?)
+}

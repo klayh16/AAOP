@@ -4,11 +4,31 @@ version = "0.1.0"
 description = "AAOP desktop app"
 edition = "2024"
 publish = false
+default-run = "aaop-desktop"
 
 [lib]
 # The `_lib` suffix keeps the lib name distinct from the bin name (cargo#8519).
 name = "aaop_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "aaop-desktop"
+path = "src/main.rs"
+
+# Test double for provider CLIs (TDS §17.2). Built only with the `fake-provider` feature, so it
+# never ships in the app bundle.
+[[bin]]
+name = "aaop-fake-provider"
+path = "src/bin/aaop-fake-provider.rs"
+required-features = ["fake-provider"]
+
+[[test]]
+name = "managed_sessions"
+path = "tests/managed_sessions.rs"
+required-features = ["fake-provider"]
+
+[features]
+fake-provider = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -18,9 +38,11 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
-uuid = { version = "=1.29.3", features = ["v7", "serde"] }
+uuid = { version = "=1.29.3", features = ["v4", "v7", "serde"] }
 chrono = { version = "=0.4.46", default-features = false, features = ["std", "clock", "serde"] }
 thiserror = "=2.0.21"
+nix = { version = "=0.32.0", default-features = false, features = ["signal", "process"] }
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"

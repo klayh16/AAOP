@@ -3,4 +3,6 @@
 
 pub mod app;
 pub mod projects;
+pub mod providers;
+pub mod sessions;
 pub mod tasks;

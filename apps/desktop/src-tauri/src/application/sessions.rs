@@ -1,0 +1,686 @@
+//! Managed session lifecycle (TDS §6.2, §8, §12): launch detached, watch the logs, finalize
+//! from evidence, interrupt by process group and re-attach after an app restart.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use rusqlite::Connection;
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::domain::entities::{AgentEvent, Availability, EventSource, NewAgentEvent};
+use crate::domain::new_id;
+use crate::domain::session::{
+    AgentSession, ControlMode, NewSession, Provider, SessionOrigin, SessionRole, SessionStatus,
+};
+use crate::domain::task::{Actor, PermissionBridge, PermissionPolicy, Task, TaskStatus};
+use crate::error::{AppError, AppResult};
+use crate::infrastructure::database::ingest::{IngestBatch, SessionProjection, ingest_batch};
+use crate::infrastructure::database::tasks::TransitionRequest;
+use crate::infrastructure::database::{Db, events, projects, providers, sessions, tasks};
+use crate::infrastructure::process::{
+    self, ExitSlot, ProcessIdentity, ProcessLaunchSpec, StopOutcome,
+};
+use crate::infrastructure::tailer;
+use crate::providers::{LaunchRequest, ProbeResult, adapter_for};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// Where session changes go after they are committed (the UI, or a test collector).
+pub trait EventSink: Send + Sync + 'static {
+    fn session_updated(&self, session: &AgentSession);
+    fn agent_event(&self, event: &AgentEvent);
+}
+
+/// Input for `session_launch` (TDS §14.4).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchInput {
+    pub project_id: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    /// Optional for task launches: the task contract is used when empty.
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub installation_id: Option<String>,
+}
+
+struct Watch {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+pub struct Supervisor {
+    db: Db,
+    sink: Arc<dyn EventSink>,
+    sessions_dir: PathBuf,
+    watches: Mutex<HashMap<String, Watch>>,
+}
+
+impl Supervisor {
+    pub fn new(db: Db, sink: Arc<dyn EventSink>, data_dir: &Path) -> Arc<Self> {
+        Arc::new(Self {
+            db,
+            sink,
+            sessions_dir: data_dir.join("sessions"),
+            watches: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    /// Persists the session, then spawns the provider detached (TDS §8.1, §15.7).
+    pub fn launch(self: &Arc<Self>, input: LaunchInput) -> AppResult<AgentSession> {
+        let (project, task, installation) = self.db.with(|conn| {
+            let project = projects::get(conn, &input.project_id)?;
+            let task = input
+                .task_id
+                .as_deref()
+                .map(|id| tasks::get(conn, id))
+                .transpose()?;
+            let installation = match &input.installation_id {
+                Some(id) => providers::get(conn, id)?,
+                None => providers::list(conn)?
+                    .into_iter()
+                    .find(|i| {
+                        i.provider == Provider::ClaudeCode
+                            && i.availability == Availability::Available
+                    })
+                    .ok_or_else(|| {
+                        AppError::ProviderUnavailable(
+                            "no usable Claude Code installation; run provider detection".into(),
+                        )
+                    })?,
+            };
+            Ok((project, task, installation))
+        })?;
+        if let Some(task) = &task
+            && task.project_id.as_deref() != Some(project.id.as_str())
+        {
+            return Err(AppError::InvalidInput(
+                "the task belongs to a different project".into(),
+            ));
+        }
+        if installation.availability != Availability::Available {
+            return Err(AppError::ProviderUnavailable(format!(
+                "{} is not available",
+                installation.executable_path
+            )));
+        }
+        let adapter = adapter_for(installation.provider).ok_or_else(|| {
+            AppError::ProviderUnavailable(format!("{} is not supported", installation.provider))
+        })?;
+        let probe: ProbeResult = serde_json::from_value(installation.capabilities.clone())
+            .map_err(|_| {
+                AppError::ProviderUnavailable(
+                    "the installation has no probe data; run provider detection again".into(),
+                )
+            })?;
+
+        let policy = task
+            .as_ref()
+            .map(|t| t.permission_policy.clone())
+            .unwrap_or_default();
+        let prompt = match (&task, input.prompt.trim()) {
+            (_, p) if !p.is_empty() => p.to_owned(),
+            (Some(task), _) => task_prompt(task),
+            (None, _) => return Err(AppError::InvalidInput("the prompt is empty".into())),
+        };
+        let provider_session_id = uuid::Uuid::new_v4().to_string();
+        let args = adapter.build_launch_args(
+            &LaunchRequest {
+                provider_session_id: &provider_session_id,
+                prompt: &prompt,
+                permission_policy: &PermissionPolicy {
+                    // Static permissions only until the bridge exists (M4).
+                    bridge: PermissionBridge::Static,
+                    ..policy
+                },
+            },
+            &probe.flags,
+        )?;
+
+        let session_id = new_id();
+        let dir = self.sessions_dir.join(&session_id);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| AppError::Process(format!("cannot create session folder: {e}")))?;
+        let stdout_file = dir.join("stdout.log");
+        let stderr_file = dir.join("stderr.log");
+
+        // 1. Persist first, so every start attempt leaves a record.
+        let session = self.db.with(|conn| {
+            let session = sessions::insert(
+                conn,
+                &NewSession {
+                    id: session_id.clone(),
+                    provider_installation_id: Some(installation.id.clone()),
+                    provider: installation.provider,
+                    provider_session_id: Some(provider_session_id.clone()),
+                    project_id: Some(project.id.clone()),
+                    origin: SessionOrigin::Managed,
+                    control_mode: ControlMode::OwnedProcess,
+                    executable_path_snapshot: Some(installation.executable_path.clone()),
+                    working_directory: Some(project.root_path.clone()),
+                    permission_bridge: PermissionBridge::Static,
+                    capabilities_snapshot: serde_json::to_value(&probe.capabilities)
+                        .map_err(|e| AppError::Internal(e.to_string()))?,
+                    stdout_log_path: Some(path_string(&stdout_file)),
+                    stderr_log_path: Some(path_string(&stderr_file)),
+                },
+            )?;
+            if let Some(task) = &task {
+                sessions::link_to_task(conn, &task.id, &session.id, SessionRole::Primary)?;
+                tasks::transition(conn, &task.id, &user_request(TaskStatus::Queued, None))?;
+            }
+            Ok(session)
+        })?;
+
+        // 2. Spawn.
+        let spec = ProcessLaunchSpec {
+            executable: PathBuf::from(&installation.executable_path),
+            args,
+            cwd: PathBuf::from(&project.root_path),
+            env_overrides: launch_env(),
+            stdout_file,
+            stderr_file,
+        };
+        let spawned = match process::spawn_detached(&spec) {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                let reason = error.to_string();
+                self.db.with(|conn| {
+                    let out = set_status(conn, &session.id, SessionStatus::Failed, &reason, None)?;
+                    self.sink.session_updated(&out);
+                    if let Some(task) = &task {
+                        tasks::transition(
+                            conn,
+                            &task.id,
+                            &system_request(TaskStatus::Failed, Some(&reason)),
+                        )?;
+                    }
+                    Ok(())
+                })?;
+                return Err(error);
+            }
+        };
+
+        // 3. Record the process identity right away.
+        let session = self.db.with(|conn| {
+            let out = ingest_batch(
+                conn,
+                &session.id,
+                &IngestBatch {
+                    events: vec![app_event(
+                        &session,
+                        "session.started",
+                        "Process launched",
+                        json!({ "pid": spawned.identity.pid, "executable": installation.executable_path }),
+                    )],
+                    offsets: None,
+                    projection: SessionProjection {
+                        process_id: Some(i64::from(spawned.identity.pid)),
+                        process_group_id: Some(i64::from(spawned.process_group_id)),
+                        process_started_at: spawned.identity.started_at_rfc3339(),
+                        ..SessionProjection::default()
+                    },
+                },
+            )?;
+            if let Some(task) = &task {
+                tasks::transition(conn, &task.id, &system_request(TaskStatus::Running, None))?;
+            }
+            Ok(out.session)
+        })?;
+        self.sink.session_updated(&session);
+        // A fresh launch emits everything, including the launch event above.
+        self.watch(&session.id, Some(spawned.exit), spawned.identity, 0);
+        Ok(session)
+    }
+
+    /// Stops a managed session by process group (TDS §12.2). The session becomes `interrupted`
+    /// only once the watcher sees the process gone.
+    pub fn interrupt(self: &Arc<Self>, session_id: &str) -> AppResult<AgentSession> {
+        let session = self.db.with(|conn| sessions::get(conn, session_id))?;
+        if session.control_mode != ControlMode::OwnedProcess {
+            return Err(AppError::InvalidInput(
+                "AAOP does not control this session".into(),
+            ));
+        }
+        if !matches!(
+            session.status,
+            SessionStatus::Running | SessionStatus::WaitingForApproval
+        ) {
+            return Err(AppError::InvalidInput(format!(
+                "the session is {} and cannot be stopped",
+                session.status
+            )));
+        }
+        let (Some(pid), Some(pgid)) = (session.process_id, session.process_group_id) else {
+            return Err(AppError::InvalidInput(
+                "the process has not been recorded yet".into(),
+            ));
+        };
+        let identity = ProcessIdentity::from_record(pid, session.process_started_at.as_deref())
+            .ok_or_else(|| AppError::Internal("invalid process record".into()))?;
+        let session = self.db.with(|conn| {
+            set_status(
+                conn,
+                session_id,
+                SessionStatus::Interrupting,
+                "stop requested by user",
+                None,
+            )
+        })?;
+        self.sink.session_updated(&session);
+
+        // Never signal a reused PID: the leader must still be the process we launched.
+        let outcome = if process::is_alive(identity) {
+            let group = u32::try_from(pgid).map_err(|_| AppError::Internal("bad pgid".into()))?;
+            process::stop_group(group, STOP_GRACE)?
+        } else {
+            StopOutcome::AlreadyGone
+        };
+        self.db.with(|conn| {
+            ingest_batch(
+                conn,
+                session_id,
+                &IngestBatch {
+                    events: vec![app_event(
+                        &session,
+                        "session.interrupted",
+                        &format!("Stop requested ({})", outcome.as_str()),
+                        json!({ "method": outcome.as_str() }),
+                    )],
+                    ..IngestBatch::default()
+                },
+            )
+        })?;
+        if outcome == StopOutcome::StillRunning {
+            return Err(AppError::Process(
+                "the process group did not exit after SIGKILL".into(),
+            ));
+        }
+        // Make sure a watcher exists (e.g. if this session was never re-attached).
+        if !self.is_watching(session_id) {
+            self.watch(
+                session_id,
+                None,
+                identity,
+                current_seq(&self.db, session_id),
+            );
+        }
+        self.db.with(|conn| sessions::get(conn, session_id))
+    }
+
+    /// Startup reconciliation for managed sessions (TDS §12.1, Milestone 2 scope).
+    pub fn recover(self: &Arc<Self>) -> AppResult<usize> {
+        let active = self.db.with(|conn| sessions::list_active_managed(conn))?;
+        let count = active.len();
+        for session in active {
+            let identity = session.process_id.and_then(|pid| {
+                ProcessIdentity::from_record(pid, session.process_started_at.as_deref())
+            });
+            let alive = identity.is_some_and(process::is_alive);
+            let action = if alive {
+                "reattached"
+            } else {
+                "finalized_from_log"
+            };
+            self.db.with(|conn| {
+                ingest_batch(
+                    conn,
+                    &session.id,
+                    &IngestBatch {
+                        events: vec![NewAgentEvent {
+                            source: EventSource::Recovery,
+                            ..app_event(
+                                &session,
+                                "recovery.reconciled",
+                                &format!("App restarted: process {}", if alive { "still running" } else { "gone" }),
+                                json!({
+                                    "prior_status": session.status,
+                                    "observed": if alive { "alive" } else { "gone" },
+                                    "evidence": if identity.is_some() { "pid and start time" } else { "no process recorded" },
+                                    "action": action,
+                                }),
+                            )
+                        }],
+                        ..IngestBatch::default()
+                    },
+                )
+            })?;
+            match identity {
+                Some(identity) if alive => {
+                    self.watch(
+                        &session.id,
+                        None,
+                        identity,
+                        current_seq(&self.db, &session.id),
+                    );
+                }
+                _ => {
+                    let adapter = adapter_for(session.provider);
+                    self.db.with(|conn| {
+                        if let Some(adapter) = adapter {
+                            tailer::poll_session(conn, &session.id, adapter, true)?;
+                        }
+                        let out = finalize(
+                            conn,
+                            &session.id,
+                            ExitInfo::Unknown("exit status unavailable after an app restart"),
+                        )?;
+                        self.sink.session_updated(&out);
+                        Ok(())
+                    })?;
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    pub fn is_watching(&self, session_id: &str) -> bool {
+        self.watches
+            .lock()
+            .map(|w| w.get(session_id).is_some_and(|w| !w.thread.is_finished()))
+            .unwrap_or(false)
+    }
+
+    /// Stops all watcher threads without touching the processes (used on app exit and in tests
+    /// to simulate a quit). Sessions keep running.
+    pub fn detach_all(&self) {
+        let watches: Vec<Watch> = match self.watches.lock() {
+            Ok(mut w) => w.drain().map(|(_, v)| v).collect(),
+            Err(_) => return,
+        };
+        for watch in watches {
+            watch.stop.store(true, Ordering::SeqCst);
+            let _ = watch.thread.join();
+        }
+    }
+
+    /// Starts the watcher thread. Events after `emitted_up_to` are sent to the sink.
+    fn watch(
+        self: &Arc<Self>,
+        session_id: &str,
+        exit: Option<ExitSlot>,
+        identity: ProcessIdentity,
+        emitted_up_to: i64,
+    ) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let me = Arc::clone(self);
+        let id = session_id.to_owned();
+        let stop_flag = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            me.run_watch(&id, exit, identity, emitted_up_to, &stop_flag);
+        });
+        if let Ok(mut watches) = self.watches.lock() {
+            watches.insert(session_id.to_owned(), Watch { stop, thread });
+        }
+    }
+
+    fn run_watch(
+        &self,
+        session_id: &str,
+        exit: Option<ExitSlot>,
+        identity: ProcessIdentity,
+        emitted_up_to: i64,
+        stop: &AtomicBool,
+    ) {
+        let Ok(session) = self.db.with(|conn| sessions::get(conn, session_id)) else {
+            return;
+        };
+        let Some(adapter) = adapter_for(session.provider) else {
+            return;
+        };
+        let mut last_seq = emitted_up_to;
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            // Read the exit state before the logs: once the process is gone, everything it wrote
+            // is on disk, so the final pass below cannot miss output.
+            let exited: Option<ExitInfo> = match &exit {
+                Some(slot) => slot.lock().ok().and_then(|g| *g).map(ExitInfo::Code),
+                None => (!process::is_alive(identity)).then_some(ExitInfo::Unknown(
+                    "exit status unavailable after an app restart",
+                )),
+            };
+            let final_pass = exited.is_some();
+            let result = self.db.with(|conn| {
+                let polled = tailer::poll_session(conn, session_id, adapter, final_pass)?;
+                let finished = match exited {
+                    Some(info) => Some(finalize(conn, session_id, info)?),
+                    None => None,
+                };
+                let new_events = events::list_for_session(conn, session_id, last_seq, 1_000)?;
+                Ok((polled.map(|o| o.session), finished, new_events))
+            });
+            match result {
+                Ok((polled, finished, new_events)) => {
+                    for event in &new_events {
+                        last_seq = last_seq.max(event.sequence_no.unwrap_or(last_seq));
+                        self.sink.agent_event(event);
+                    }
+                    if let Some(session) = finished.or(polled) {
+                        self.sink.session_updated(&session);
+                    }
+                    if final_pass {
+                        return;
+                    }
+                }
+                // A failed poll is retried; it never crashes the supervisor (TDS §15.7).
+                Err(error) => eprintln!("AAOP tailer error for session {session_id}: {error}"),
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+}
+
+fn current_seq(db: &Db, session_id: &str) -> i64 {
+    db.with(|conn| events::max_sequence_no(conn, session_id))
+        .unwrap_or(0)
+}
+
+/// What is known about how the process ended.
+#[derive(Debug, Clone, Copy)]
+enum ExitInfo {
+    /// Reaped by AAOP; `None` means it was killed by a signal.
+    Code(Option<i32>),
+    Unknown(&'static str),
+}
+
+/// Decides the session outcome from evidence once the process is gone (TDS §6.2, §8.2), then
+/// moves the primary task. Never infers success without the provider's final result.
+fn finalize(conn: &mut Connection, session_id: &str, exit: ExitInfo) -> AppResult<AgentSession> {
+    let session = sessions::get(conn, session_id)?;
+    if session.status.is_terminal() {
+        return Ok(session);
+    }
+    let result = events::final_result(conn, session_id)?;
+    let exit_code = match exit {
+        ExitInfo::Code(code) => code,
+        ExitInfo::Unknown(_) => None,
+    };
+    use SessionStatus as S;
+    let (status, reason): (SessionStatus, String) = match (session.status, result, exit) {
+        (S::Interrupting, Some(true), _) => {
+            (S::Completed, "finished before the stop took effect".into())
+        }
+        (S::Interrupting, _, _) => (S::Interrupted, "stopped by user".into()),
+        (_, Some(true), _) => (S::Completed, "provider reported success".into()),
+        (_, Some(false), _) => (S::Failed, "provider reported an error".into()),
+        (_, None, ExitInfo::Code(Some(code))) if code != 0 => (
+            S::Failed,
+            format!("exited with code {code} without a final result"),
+        ),
+        (_, None, ExitInfo::Code(None)) => (
+            S::Failed,
+            "killed by a signal without a final result".into(),
+        ),
+        (_, None, ExitInfo::Code(Some(_))) => (S::Unknown, "exited without a final result".into()),
+        (_, None, ExitInfo::Unknown(why)) => (S::Unknown, format!("no final result; {why}")),
+    };
+    if session.status == S::Unknown && status == S::Unknown {
+        return Ok(session);
+    }
+    let out = set_status(conn, session_id, status, &reason, exit_code)?;
+
+    if let Some(task_id) = sessions::primary_task_id(conn, session_id)? {
+        let task = tasks::get(conn, &task_id)?;
+        let next = match status {
+            // No verification presets exist before Milestone 7.
+            S::Completed => Some(system_request(TaskStatus::CompletedUnverified, None)),
+            S::Failed => Some(system_request(TaskStatus::Failed, Some(&reason))),
+            S::Interrupted => Some(user_request(TaskStatus::Cancelled, Some("session stopped"))),
+            _ => None,
+        };
+        if let Some(request) = next
+            && matches!(
+                task.status,
+                TaskStatus::Running | TaskStatus::WaitingForApproval
+            )
+        {
+            tasks::transition(conn, &task_id, &request)?;
+        }
+    }
+    Ok(out)
+}
+
+fn set_status(
+    conn: &mut Connection,
+    session_id: &str,
+    status: SessionStatus,
+    reason: &str,
+    exit_code: Option<i32>,
+) -> AppResult<AgentSession> {
+    Ok(ingest_batch(
+        conn,
+        session_id,
+        &IngestBatch {
+            events: vec![],
+            offsets: None,
+            projection: SessionProjection {
+                status: Some(status),
+                status_reason: Some(reason.to_owned()),
+                exit_code: exit_code.map(i64::from),
+                ..SessionProjection::default()
+            },
+        },
+    )?
+    .session)
+}
+
+fn app_event(
+    session: &AgentSession,
+    event_type: &str,
+    summary: &str,
+    payload: serde_json::Value,
+) -> NewAgentEvent {
+    NewAgentEvent {
+        task_id: None,
+        provider: session.provider,
+        provider_event_id: None,
+        event_type: event_type.into(),
+        source: EventSource::App,
+        occurred_at: None,
+        summary: summary.into(),
+        payload,
+        raw_payload_ref: None,
+        dedupe_key: None,
+    }
+}
+
+fn user_request(to: TaskStatus, note: Option<&str>) -> TransitionRequest {
+    TransitionRequest {
+        to,
+        actor: Actor::User,
+        note: note.map(str::to_owned),
+        processes_stopped: true,
+    }
+}
+
+fn system_request(to: TaskStatus, note: Option<&str>) -> TransitionRequest {
+    TransitionRequest {
+        to,
+        actor: Actor::System,
+        note: note.map(str::to_owned),
+        processes_stopped: true,
+    }
+}
+
+/// The prompt for a task launch: the contract, stated plainly (TDS §10.3, minimal form).
+fn task_prompt(task: &Task) -> String {
+    let c = &task.contract;
+    let mut prompt = format!("Task: {}\n\nObjective:\n{}\n", c.title, c.objective);
+    if !c.description.trim().is_empty() {
+        prompt.push_str(&format!("\nContext:\n{}\n", c.description));
+    }
+    let list = |title: &str, items: Vec<String>, out: &mut String| {
+        if !items.is_empty() {
+            out.push_str(&format!("\n{title}:\n"));
+            for item in items {
+                out.push_str(&format!("- {item}\n"));
+            }
+        }
+    };
+    list("Constraints", c.constraints.clone(), &mut prompt);
+    list(
+        "Acceptance criteria",
+        c.acceptance_criteria
+            .iter()
+            .map(|a| format!("{}: {}", a.id, a.description))
+            .collect(),
+        &mut prompt,
+    );
+    list(
+        "When you finish",
+        c.delivery_requirements.clone(),
+        &mut prompt,
+    );
+    prompt
+}
+
+/// PATH for the provider. A GUI app starts with a minimal PATH; Claude Code runs git, node and
+/// other tools, so the usual install locations are appended. Other variables are inherited.
+fn launch_env() -> Vec<(OsString, OsString)> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let mut extra: Vec<PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        extra.push(Path::new(&home).join(".local/bin"));
+    }
+    extra.extend(
+        [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
+        .into_iter()
+        .map(PathBuf::from),
+    );
+    for dir in extra {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    match std::env::join_paths(dirs) {
+        Ok(path) => vec![("PATH".into(), path)],
+        Err(_) => vec![],
+    }
+}
+
+fn path_string(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}

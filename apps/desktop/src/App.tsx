@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { describeError, getRuntimeStatus, type RuntimeStatus } from "./lib/api";
+import M2Console from "./dev/M2Console";
 import "./App.css";
 
 type LoadState =
@@ -44,6 +45,7 @@ export default function App() {
           <dd>{state.status.databaseSchemaVersion}</dd>
         </dl>
       )}
+      {state.kind === "ready" && <M2Console />}
     </main>
   );
 }

@@ -50,3 +50,39 @@ body {
 .error {
   color: #cf222e;
 }
+
+/* Temporary Milestone 2 console (replaced in Milestone 3). */
+.m2 {
+  margin-top: 2rem;
+  max-width: 60rem;
+}
+
+.m2-note {
+  font-size: 0.85rem;
+  opacity: 0.7;
+}
+
+.m2-row {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.m2 input,
+.m2 textarea {
+  flex: 1;
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+}
+
+.m2-sessions,
+.m2-events {
+  padding-left: 1.25rem;
+}
+
+.m2-events {
+  font-size: 0.85rem;
+  max-height: 24rem;
+  overflow: auto;
+}

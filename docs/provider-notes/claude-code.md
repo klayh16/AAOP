@@ -76,6 +76,34 @@ The tool slept 75 s before answering `allow`. The command then ran and the run f
 - `git worktree remove` refuses a worktree with modified or untracked files unless `--force` is given.
 - Removing a worktree **does not delete its branch**. Branch cleanup is a separate step (`git branch -d`, or `-D` with confirmation).
 
+## Event mapping (Milestone 2)
+
+Implemented in `apps/desktop/src-tauri/src/providers/claude_code/parser.rs`. The sanitized fixture is `fixtures/stream-2.1.353.jsonl`.
+
+| `stream-json` line | Normalized event |
+|---|---|
+| `system/init` | `session.started` (model, cwd, permission mode, CLI version, tool count) |
+| `assistant` + `text` block | `assistant.message` |
+| `assistant` + `tool_use` block | `tool.started` (tool name, `tool_use_id`, input capped at 4 000 chars) |
+| `assistant` + `thinking` block | none (arrives redacted in `-p` mode; raw line stays in the log) |
+| `user` + `tool_result` block | `tool.completed`, or `tool.failed` when `is_error` |
+| `rate_limit_event` | `usage.updated` when `allowed`, otherwise `provider.warning` |
+| `system/task_started`, `system/task_notification` | `notification.received` |
+| `result` | `session.completed` (`subtype=success` and not `is_error`), otherwise `session.failed`. Usage, estimated cost, `num_turns`, and `permission_denials` (tool name and id only) |
+| any other type or content block | `unknown.provider_event` |
+| invalid JSON | `provider.warning` (`reason=invalid_json`, 200-char excerpt) |
+| stderr line | `provider.warning`, source `stderr` |
+
+Every payload keeps `provider_event_type`. The database stores only what the UI needs. `system/init` also lists the user's plugins, MCP servers and memory paths, and `result` carries `credential_expires_at`. These stay in the session's log file only.
+
+`total_cost_usd` is the CLI's own estimate. On a Claude subscription (no `ANTHROPIC_API_KEY`), runs count against the plan's usage limits and are not billed per run. AAOP labels it `estimated_cost_usd`.
+
+## Milestone 2 live run (2026-12-21, CLI 2.1.353)
+
+- Launch with `-p <prompt> --output-format stream-json --verbose --session-id <uuid> --permission-mode dontAsk --permission-prompts none [--allowedTools …]`, detached. The run completed and produced one normalized event per log line.
+- **Quit AAOP mid-run** (during a 25 s `sleep` tool call): `claude` was re-parented to PID 1 and kept its own process group. The release build, reopened, re-attached from the stored offsets. Events written while AAOP was closed were ingested, with no gaps or duplicates (9 stdout lines, 9 events). The exit code is null after a restart, as designed.
+- **Interrupt**: SIGTERM to the process group made `claude` exit with code 143 within the 5 s grace period. The group was gone, and the session went `interrupted` and its task `cancelled`.
+
 ## Still open
 
 - Hook events inside `-p` sessions (managed/observed dedupe, Milestone 6).

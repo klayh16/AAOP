@@ -1,19 +1,56 @@
 //! AAOP desktop runtime.
 //!
-//! Milestone 1: domain model, state machines and the SQLite system of record. Providers,
-//! processes and recovery arrive in later milestones (TECHNICAL_DESIGN_SOLUTION.md §19).
+//! Milestone 2: managed Claude Code sessions launched detached, log tailing with persisted
+//! offsets, interrupt by process group, and re-attach after a restart
+//! (TECHNICAL_DESIGN_SOLUTION.md §19).
 
 pub mod application;
 mod commands;
 pub mod domain;
 pub mod error;
 pub mod infrastructure;
+pub mod providers;
 
-use tauri::Manager;
+use std::sync::Arc;
 
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+
+use application::sessions::{EventSink, Supervisor};
+use domain::entities::AgentEvent;
+use domain::session::AgentSession;
 use infrastructure::database::{self, Db};
 
 const DATABASE_FILE: &str = "aaop.db";
+
+/// Frontend topics (TDS §8.6). Payloads carry a schema version.
+pub const TOPIC_SESSION_UPDATED: &str = "aaop://session-updated";
+pub const TOPIC_AGENT_EVENT: &str = "aaop://agent-event";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionUpdated<'a> {
+    schema_version: u32,
+    session: &'a AgentSession,
+}
+
+struct TauriSink(AppHandle);
+
+impl EventSink for TauriSink {
+    fn session_updated(&self, session: &AgentSession) {
+        let _ = self.0.emit(
+            TOPIC_SESSION_UPDATED,
+            SessionUpdated {
+                schema_version: 1,
+                session,
+            },
+        );
+    }
+
+    fn agent_event(&self, event: &AgentEvent) {
+        let _ = self.0.emit(TOPIC_AGENT_EVENT, event);
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -26,7 +63,31 @@ pub fn run() {
                 let created = application::seed::seed_if_empty(&mut conn)?;
                 eprintln!("AAOP_DEV_SEED: created {created} demo tasks");
             }
-            app.manage(Db::new(conn));
+            let db = Db::new(conn);
+            let supervisor = Supervisor::new(
+                db.clone(),
+                Arc::new(TauriSink(app.handle().clone())),
+                &data_dir,
+            );
+            app.manage(db.clone());
+            app.manage(Arc::clone(&supervisor));
+
+            // Startup work runs in the background so the window is usable at once (TDS §16).
+            std::thread::spawn(move || {
+                if let Err(e) = supervisor.recover() {
+                    eprintln!("AAOP recovery failed: {e}");
+                }
+                let detected = db.with(|conn| {
+                    application::providers::detect(
+                        conn,
+                        &providers::claude_code::ClaudeCodeAdapter,
+                        None,
+                    )
+                });
+                if let Err(e) = detected {
+                    eprintln!("AAOP provider detection failed: {e}");
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -37,6 +98,13 @@ pub fn run() {
             commands::tasks::task_create,
             commands::tasks::task_list,
             commands::tasks::task_get,
+            commands::providers::provider_detect_installations,
+            commands::providers::provider_list_installations,
+            commands::sessions::session_launch,
+            commands::sessions::session_interrupt,
+            commands::sessions::session_list,
+            commands::sessions::session_get,
+            commands::sessions::session_get_events,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AAOP");

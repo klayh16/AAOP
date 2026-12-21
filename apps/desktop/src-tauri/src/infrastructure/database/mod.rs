@@ -3,6 +3,7 @@
 pub mod events;
 pub mod ingest;
 pub mod projects;
+pub mod providers;
 pub mod sessions;
 pub mod tasks;
 
@@ -90,6 +91,16 @@ pub struct Db(Arc<Mutex<Connection>>);
 impl Db {
     pub fn new(conn: Connection) -> Self {
         Self(Arc::new(Mutex::new(conn)))
+    }
+
+    /// Runs `work` on the current thread. For blocking contexts (watcher threads, services
+    /// called from `spawn_blocking`); async code uses `call`.
+    pub fn with<T>(&self, work: impl FnOnce(&mut Connection) -> AppResult<T>) -> AppResult<T> {
+        let mut conn = self
+            .0
+            .lock()
+            .map_err(|_| AppError::Internal("database lock poisoned".into()))?;
+        work(&mut conn)
     }
 
     pub async fn call<T, F>(&self, work: F) -> AppResult<T>

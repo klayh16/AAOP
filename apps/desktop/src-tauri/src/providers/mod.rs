@@ -1,0 +1,142 @@
+//! Provider adapter boundary (TDS §7). Nothing outside `providers::<name>` knows a provider's
+//! flags or event schema.
+
+pub mod claude_code;
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::domain::entities::Availability;
+use crate::domain::session::Provider;
+use crate::domain::str_enum;
+use crate::domain::task::PermissionPolicy;
+use crate::error::AppResult;
+
+str_enum! {
+    /// Graded support (TDS §7.2). Unknown is never treated as supported.
+    pub enum Support {
+        Supported => "supported",
+        Partial => "partial",
+        Unsupported => "unsupported",
+        Unknown => "unknown",
+    }
+}
+
+impl Support {
+    pub fn is_supported(self) -> bool {
+        self == Self::Supported
+    }
+}
+
+/// Capability snapshot stored on installations and sessions (TDS §7.2). Keys are snake_case
+/// so the UI can check `interrupt_managed_process` etc. directly.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    pub launch: Support,
+    pub stream_events: Support,
+    pub resume_session: Support,
+    pub list_sessions: Support,
+    pub send_message_to_running_session: Support,
+    pub interrupt_managed_process: Support,
+    pub stop_external_session: Support,
+    pub observe_external_sessions: Support,
+    pub approval_events: Support,
+    pub tool_events: Support,
+    pub usage_metrics: Support,
+}
+
+impl Capabilities {
+    pub fn none() -> Self {
+        Self {
+            launch: Support::Unsupported,
+            stream_events: Support::Unsupported,
+            resume_session: Support::Unsupported,
+            list_sessions: Support::Unsupported,
+            send_message_to_running_session: Support::Unsupported,
+            interrupt_managed_process: Support::Unsupported,
+            stop_external_session: Support::Unsupported,
+            observe_external_sessions: Support::Unsupported,
+            approval_events: Support::Unsupported,
+            tool_events: Support::Unsupported,
+            usage_metrics: Support::Unsupported,
+        }
+    }
+}
+
+/// What a probe of one executable found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeResult {
+    pub version: Option<String>,
+    pub availability: Availability,
+    /// Flag name (e.g. `--session-id`) -> listed in `--help`.
+    pub flags: BTreeMap<String, bool>,
+    pub capabilities: Capabilities,
+    /// Why the installation is not usable, if it is not.
+    pub problem: Option<String>,
+}
+
+/// Inputs for one managed launch.
+#[derive(Debug, Clone)]
+pub struct LaunchRequest<'a> {
+    /// Pre-assigned provider session id (`--session-id`).
+    pub provider_session_id: &'a str,
+    pub prompt: &'a str,
+    pub permission_policy: &'a PermissionPolicy,
+}
+
+/// One normalized event produced from one provider line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedEvent {
+    pub event_type: String,
+    pub summary: String,
+    pub payload: serde_json::Value,
+    pub occurred_at: Option<String>,
+    pub provider_event_id: Option<String>,
+}
+
+/// The provider's own end-of-turn report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinalResult {
+    pub is_error: bool,
+    pub subtype: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ParsedLine {
+    pub events: Vec<ParsedEvent>,
+    pub provider_session_id: Option<String>,
+    pub model_name: Option<String>,
+    pub usage: Option<serde_json::Value>,
+    pub final_result: Option<FinalResult>,
+}
+
+pub trait ProviderAdapter: Send + Sync {
+    fn provider(&self) -> Provider;
+
+    /// Runs the executable's version/help probes. Never fails: problems become availability.
+    fn probe(&self, executable: &Path) -> ProbeResult;
+
+    /// Arguments for a managed, non-interactive launch. Fails if a required flag is missing
+    /// from the probed flag set.
+    fn build_launch_args(
+        &self,
+        request: &LaunchRequest<'_>,
+        flags: &BTreeMap<String, bool>,
+    ) -> AppResult<Vec<OsString>>;
+
+    fn parse_stdout_line(&self, line: &str) -> ParsedLine;
+
+    fn parse_stderr_line(&self, line: &str) -> Option<ParsedEvent>;
+}
+
+/// Provider registry. Claude Code is the only provider in v1.
+pub fn adapter_for(provider: Provider) -> Option<&'static dyn ProviderAdapter> {
+    match provider {
+        Provider::ClaudeCode => Some(&claude_code::ClaudeCodeAdapter),
+        Provider::Codex | Provider::GeminiCli | Provider::System => None,
+    }
+}

@@ -15,25 +15,57 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: () => Promise.resolve(() => undefined),
+}));
+
+const status = {
+  schemaVersion: 1,
+  appVersion: "0.1.0",
+  milestone: "M2",
+  databaseSchemaVersion: 1,
+};
+
+const installation = {
+  id: "i1",
+  provider: "claude_code",
+  executablePath: "/Users/me/.local/bin/claude",
+  version: "2.1.353",
+  availability: "available",
+  capabilities: { problem: null },
+};
+
 describe("App", () => {
   beforeEach(() => {
     invokeCalls.length = 0;
   });
   afterEach(() => cleanup());
 
-  it("shows runtime status from the backend", async () => {
-    invokeImpl = () =>
-      Promise.resolve({
-        schemaVersion: 1,
-        appVersion: "0.1.0",
-        milestone: "M1",
-        databaseSchemaVersion: 1,
-      });
+  it("shows runtime status and the temporary console", async () => {
+    invokeImpl = (command) => {
+      if (command === "app_get_runtime_status") return Promise.resolve(status);
+      if (command === "provider_list_installations") return Promise.resolve([installation]);
+      return Promise.resolve([]);
+    };
     render(<App />);
     expect(screen.getByRole("status")).toHaveTextContent("Connecting");
     expect(await screen.findByText("v0.1.0")).toBeInTheDocument();
     expect(screen.getByText("Database schema").nextElementSibling).toHaveTextContent("1");
-    expect(invokeCalls).toEqual(["app_get_runtime_status"]);
+    expect(await screen.findByText(/2\.1\.353/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Launch" })).toBeDisabled();
+    expect(invokeCalls).toContain("session_list");
+    expect(invokeCalls).not.toContain("provider_detect_installations");
+  });
+
+  it("asks for detection when no installation is known yet", async () => {
+    invokeImpl = (command) => {
+      if (command === "app_get_runtime_status") return Promise.resolve(status);
+      if (command === "provider_detect_installations") return Promise.resolve([installation]);
+      return Promise.resolve([]);
+    };
+    render(<App />);
+    expect(await screen.findByText(/2\.1\.353/)).toBeInTheDocument();
+    expect(invokeCalls).toContain("provider_detect_installations");
   });
 
   it("shows an error state when the runtime call fails", async () => {

@@ -4,7 +4,7 @@ A local-first desktop command center for developers who run several AI coding ag
 
 ## Status
 
-**Milestone 1 done:** domain model, task/session state machines, SQLite schema and repositories, project/task commands. UI design is provisionally approved (TDS §13.0); real screens arrive in Milestone 3. Next: Milestone 2 (Claude Code managed execution). See §19 of the design.
+**Milestone 2 done:** real Claude Code sessions launched detached, with live events from the log files, Stop by process group, and re-attach after an app restart. The page in the app is a temporary console. The designed screens (TDS §13.0) arrive in Milestone 3, which is next. See §19 of the design.
 
 ## Requirements
 
@@ -23,7 +23,7 @@ Run from the repository root:
 | `pnpm build` | Build the app bundle |
 | `pnpm lint` / `pnpm typecheck` / `pnpm test` | ESLint, TypeScript, Vitest |
 | `pnpm format` / `pnpm format:check` | Prettier |
-| `pnpm rust:fmt` / `pnpm rust:lint` / `pnpm rust:test` | rustfmt check, clippy with `-D warnings`, cargo test |
+| `pnpm rust:fmt` / `pnpm rust:lint` / `pnpm rust:test` | rustfmt check, clippy with `-D warnings`, cargo test (all features, including the fake-provider integration tests) |
 | `pnpm check` | All of the above checks |
 
 The database lives at `~/Library/Application Support/dev.aaop.desktop/aaop.db` (macOS). For demo data in a debug build, start with `AAOP_DEV_SEED=1 pnpm dev`. It seeds only an empty database, and every demo task title starts with `[demo]`.
@@ -36,7 +36,10 @@ apps/desktop/src-tauri/  Rust runtime (Tauri 2)
   migrations/            SQLite schema migrations (PRAGMA user_version)
   src/domain/            Entities, enums, state machines (no I/O)
   src/infrastructure/    SQLite repositories and event ingestion
-  src/application/       Validation and services
+  src/application/       Validation and services (session supervisor)
+  src/providers/         Provider adapters (Claude Code)
+  src/bin/               Fake provider CLI for tests (feature `fake-provider`)
+  tests/                 Integration tests with real processes
   src/commands/          Tauri commands
 docs/adr/                Architecture decisions added after the TDS
 docs/diagrams/           Rendered design diagrams

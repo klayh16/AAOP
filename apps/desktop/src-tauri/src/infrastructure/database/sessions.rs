@@ -88,6 +88,44 @@ pub fn get(conn: &Connection, id: &str) -> AppResult<AgentSession> {
     .ok_or_else(|| AppError::not_found("session", id))
 }
 
+/// Newest first.
+pub fn list(
+    conn: &Connection,
+    project_id: Option<&str>,
+    limit: u32,
+) -> AppResult<Vec<AgentSession>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM agent_sessions
+         WHERE (?1 IS NULL OR project_id = ?1)
+         ORDER BY created_at DESC, id DESC LIMIT ?2"
+    ))?;
+    let rows = stmt.query_map(params![project_id, limit], from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Managed sessions that may still have a live process (TDS §12.1).
+pub fn list_active_managed(conn: &Connection) -> AppResult<Vec<AgentSession>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM agent_sessions
+         WHERE origin = 'managed'
+           AND status IN ('starting', 'running', 'waiting_for_input', 'waiting_for_approval', 'interrupting')
+         ORDER BY created_at"
+    ))?;
+    let rows = stmt.query_map([], from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The task this session is the primary session of, if any (TDS §5.6).
+pub fn primary_task_id(conn: &Connection, session_id: &str) -> AppResult<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT task_id FROM task_sessions WHERE session_id = ?1 AND role = 'primary'",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 /// Links a session to a task. A new primary demotes the previous one to `other` (TDS §5.6).
 pub fn link_to_task(
     conn: &mut Connection,
