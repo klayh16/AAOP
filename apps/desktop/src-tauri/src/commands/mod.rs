@@ -2,6 +2,7 @@
 //! §14.7 envelope: the frontend receives `data` on success or a rejected `ApiError`.
 
 pub mod app;
+pub mod approvals;
 pub mod projects;
 pub mod providers;
 pub mod sessions;

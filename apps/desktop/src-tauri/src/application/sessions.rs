@@ -15,12 +15,12 @@ use serde_json::json;
 
 use crate::application::worktrees;
 use crate::domain::entities::Project;
-use crate::domain::entities::{AgentEvent, Availability, EventSource, NewAgentEvent};
+use crate::domain::entities::{AgentEvent, Approval, Availability, EventSource, NewAgentEvent};
 use crate::domain::new_id;
 use crate::domain::session::{
     AgentSession, ControlMode, NewSession, Provider, SessionOrigin, SessionRole, SessionStatus,
 };
-use crate::domain::task::{Actor, PermissionBridge, PermissionPolicy, Task, TaskStatus};
+use crate::domain::task::{Actor, PermissionBridge, Task, TaskStatus};
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::database::ingest::{IngestBatch, SessionProjection, ingest_batch};
 use crate::infrastructure::database::tasks::TransitionRequest;
@@ -29,6 +29,7 @@ use crate::infrastructure::process::{
     self, ExitSlot, ProcessIdentity, ProcessLaunchSpec, StopOutcome,
 };
 use crate::infrastructure::tailer;
+use crate::providers::claude_code::permission_mcp;
 use crate::providers::{LaunchRequest, ProbeResult, adapter_for};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -39,6 +40,29 @@ pub trait EventSink: Send + Sync + 'static {
     fn session_updated(&self, session: &AgentSession);
     fn agent_event(&self, event: &AgentEvent);
     fn task_updated(&self, task: &Task);
+    /// `new_request` is true when a request just started waiting for the user.
+    fn approval_updated(&self, _approval: &Approval, _new_request: bool) {}
+}
+
+/// Where the permission helper connects, and the binary that runs it (ADR-016, ADR-018).
+#[derive(Debug, Clone)]
+pub struct BridgeSettings {
+    pub socket: PathBuf,
+    pub helper_executable: PathBuf,
+}
+
+/// The prompt-tool contract was verified on Claude Code 2.1.353 (provider notes).
+pub const BRIDGE_MIN_VERSION: (u32, u32, u32) = (2, 1, 353);
+
+pub fn bridge_supported(probe: &ProbeResult) -> bool {
+    let flags = ["--permission-prompts", "--mcp-config"]
+        .iter()
+        .all(|f| probe.flags.get(*f).copied().unwrap_or(false));
+    let version = probe.version.as_deref().and_then(|v| {
+        let mut parts = v.split('.').map(|p| p.parse::<u32>().ok());
+        Some((parts.next()??, parts.next()??, parts.next()??))
+    });
+    flags && version.is_some_and(|v| v >= BRIDGE_MIN_VERSION)
 }
 
 /// Input for `session_launch` (TDS §14.4).
@@ -65,6 +89,7 @@ pub struct Supervisor {
     sink: Arc<dyn EventSink>,
     data_dir: PathBuf,
     sessions_dir: PathBuf,
+    bridge: Option<BridgeSettings>,
     watches: Mutex<HashMap<String, Watch>>,
 }
 
@@ -75,6 +100,24 @@ impl Supervisor {
             sink,
             data_dir: data_dir.to_path_buf(),
             sessions_dir: data_dir.join("sessions"),
+            bridge: None,
+            watches: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Same as `new`, with the permission bridge enabled (ADR-014).
+    pub fn with_bridge(
+        db: Db,
+        sink: Arc<dyn EventSink>,
+        data_dir: &Path,
+        bridge: BridgeSettings,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            db,
+            sink,
+            data_dir: data_dir.to_path_buf(),
+            sessions_dir: data_dir.join("sessions"),
+            bridge: Some(bridge),
             watches: Mutex::new(HashMap::new()),
         })
     }
@@ -141,15 +184,24 @@ impl Supervisor {
             (None, _) => return Err(AppError::InvalidInput("the prompt is empty".into())),
         };
         let provider_session_id = uuid::Uuid::new_v4().to_string();
+        let session_id = new_id();
+        let dir = self.sessions_dir.join(&session_id);
+        // The permission bridge needs AAOP's socket, a task policy that asks for it, and a CLI
+        // version where the prompt-tool contract was verified (ADR-014).
+        let bridge = match &self.bridge {
+            Some(b) if policy.bridge == PermissionBridge::AaopMcp && bridge_supported(&probe) => {
+                Some(b.clone())
+            }
+            _ => None,
+        };
+        let mcp_config_path = dir.join("mcp.json");
+        let timeout_secs = u64::from(policy.approval_timeout_seconds.clamp(1, 3600));
         let args = adapter.build_launch_args(
             &LaunchRequest {
                 provider_session_id: &provider_session_id,
                 prompt: &prompt,
-                permission_policy: &PermissionPolicy {
-                    // Static permissions only until the bridge exists (M4).
-                    bridge: PermissionBridge::Static,
-                    ..policy
-                },
+                permission_policy: &policy,
+                bridge_mcp_config: bridge.as_ref().map(|_| mcp_config_path.as_path()),
             },
             &probe.flags,
         )?;
@@ -160,7 +212,14 @@ impl Supervisor {
         if in_place {
             self.db.with(|conn| ensure_root_free(conn, &project))?;
         }
-        let env = launch_env();
+        let mut env = launch_env();
+        if bridge.is_some() {
+            // Claude Code must keep waiting while the user decides (verified up to 11 minutes).
+            env.push((
+                "MCP_TOOL_TIMEOUT".into(),
+                ((timeout_secs + 60) * 1000).to_string().into(),
+            ));
+        }
 
         // 1. Queue the task (a launch attempt), then prepare its worktree before any spawn.
         let mut cwd = PathBuf::from(&project.root_path);
@@ -197,10 +256,25 @@ impl Supervisor {
             }
         }
 
-        let session_id = new_id();
-        let dir = self.sessions_dir.join(&session_id);
         std::fs::create_dir_all(&dir)
             .map_err(|e| AppError::Process(format!("cannot create session folder: {e}")))?;
+        if let Some(b) = &bridge {
+            let doc = permission_mcp::mcp_config(
+                &path_string(&b.helper_executable),
+                &permission_mcp::HelperConfig {
+                    socket: b.socket.clone(),
+                    session_id: session_id.clone(),
+                    timeout: Duration::from_secs(timeout_secs),
+                },
+            );
+            std::fs::write(&mcp_config_path, doc.to_string())
+                .map_err(|e| AppError::Process(format!("cannot write the MCP config: {e}")))?;
+        }
+        let permission_bridge = if bridge.is_some() {
+            PermissionBridge::AaopMcp
+        } else {
+            PermissionBridge::Static
+        };
         let stdout_file = dir.join("stdout.log");
         let stderr_file = dir.join("stderr.log");
         let title = task
@@ -228,7 +302,7 @@ impl Supervisor {
                     title: Some(title.clone()),
                     executable_path_snapshot: Some(installation.executable_path.clone()),
                     working_directory: Some(cwd_text.clone()),
-                    permission_bridge: PermissionBridge::Static,
+                    permission_bridge,
                     capabilities_snapshot: serde_json::to_value(&probe.capabilities)
                         .map_err(|e| AppError::Internal(e.to_string()))?,
                     stdout_log_path: Some(path_string(&stdout_file)),
@@ -551,10 +625,18 @@ impl Supervisor {
                     None => None,
                 };
                 let new_events = events::list_for_session(conn, session_id, last_seq, 1_000)?;
-                Ok((polled.map(|o| o.session), finished, new_events))
+                let denied = crate::application::approvals::record_unavailable_denials(
+                    conn,
+                    session_id,
+                    &new_events,
+                )?;
+                Ok((polled.map(|o| o.session), finished, new_events, denied))
             });
             match result {
-                Ok((polled, finished, new_events)) => {
+                Ok((polled, finished, new_events, denied)) => {
+                    for approval in &denied {
+                        self.sink.approval_updated(approval, false);
+                    }
                     for event in &new_events {
                         last_seq = last_seq.max(event.sequence_no.unwrap_or(last_seq));
                         self.sink.agent_event(event);
@@ -601,10 +683,12 @@ fn finalize(
     session_id: &str,
     exit: ExitInfo,
 ) -> AppResult<(AgentSession, Option<Task>)> {
-    let session = sessions::get(conn, session_id)?;
-    if session.status.is_terminal() {
-        return Ok((session, None));
+    if sessions::get(conn, session_id)?.status.is_terminal() {
+        return Ok((sessions::get(conn, session_id)?, None));
     }
+    // Pending requests can no longer be answered; this also leaves `waiting_for_approval`.
+    crate::application::approvals::cancel_for_ended_session(conn, session_id)?;
+    let session = sessions::get(conn, session_id)?;
     let result = events::final_result(conn, session_id)?;
     let exit_code = match exit {
         ExitInfo::Code(code) => code,

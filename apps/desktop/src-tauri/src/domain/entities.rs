@@ -203,6 +203,13 @@ str_enum! {
 }
 
 str_enum! {
+    pub enum ApprovalScope {
+        Once => "once",
+        Session => "session",
+    }
+}
+
+str_enum! {
     pub enum DecisionSource {
         User => "user",
         Timeout => "timeout",
@@ -217,6 +224,8 @@ pub struct Approval {
     pub id: String,
     pub task_id: Option<String>,
     pub session_id: Option<String>,
+    pub tool_name: Option<String>,
+    pub scope: ApprovalScope,
     /// For `provider_tool_permission`, the provider's `tool_use_id`.
     pub request_id: Option<String>,
     pub operation_type: OperationType,

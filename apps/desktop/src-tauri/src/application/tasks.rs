@@ -23,6 +23,11 @@ pub fn create(conn: &mut Connection, input: NewTask) -> AppResult<Task> {
             return Err(AppError::InvalidInput(format!("{name} must be at least 1")));
         }
     }
+    if !(30..=3600).contains(&input.permission_policy.approval_timeout_seconds) {
+        return Err(AppError::InvalidInput(
+            "approvalTimeoutSeconds must be between 30 and 3600".into(),
+        ));
+    }
     if input
         .budget_max_cost_usd
         .is_some_and(|v| !v.is_finite() || v <= 0.0)

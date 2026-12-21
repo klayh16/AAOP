@@ -229,7 +229,11 @@ pub struct PermissionPolicy {
     pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
     pub bridge: PermissionBridge,
+    /// Requests the user does not answer in time are denied (TDS §7.5.1).
+    pub approval_timeout_seconds: u32,
 }
+
+pub const DEFAULT_APPROVAL_TIMEOUT_SECONDS: u32 = 600;
 
 impl Default for PermissionPolicy {
     fn default() -> Self {
@@ -238,6 +242,7 @@ impl Default for PermissionPolicy {
             allowed_tools: Vec::new(),
             disallowed_tools: Vec::new(),
             bridge: PermissionBridge::AaopMcp,
+            approval_timeout_seconds: DEFAULT_APPROVAL_TIMEOUT_SECONDS,
         }
     }
 }

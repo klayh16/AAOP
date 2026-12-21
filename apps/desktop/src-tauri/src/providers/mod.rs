@@ -86,6 +86,8 @@ pub struct LaunchRequest<'a> {
     pub provider_session_id: &'a str,
     pub prompt: &'a str,
     pub permission_policy: &'a PermissionPolicy,
+    /// Per-session MCP config for the permission bridge; `None` launches with static permissions.
+    pub bridge_mcp_config: Option<&'a std::path::Path>,
 }
 
 /// One normalized event produced from one provider line.

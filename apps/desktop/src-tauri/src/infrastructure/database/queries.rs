@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{events, providers, sessions, tasks, to_json};
-use crate::domain::entities::{AgentEvent, ProviderInstallation};
+use super::{approvals, events, providers, sessions, tasks, to_json};
+use crate::domain::entities::{AgentEvent, Approval, ApprovalStatus, ProviderInstallation};
 use crate::domain::session::{AgentSession, SessionStatus};
 use crate::domain::task::{Task, TaskStatus};
 use crate::error::AppResult;
@@ -164,6 +164,55 @@ pub struct DashboardSummary {
     pub recent_events: Vec<AgentEvent>,
     pub providers: Vec<ProviderInstallation>,
     pub project_count: i64,
+    /// Tool-permission requests waiting for the user, oldest first.
+    pub pending_approvals: Vec<ApprovalListItem>,
+}
+
+/// An approval with the context the UI shows next to it (TDS §7.5.1).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalListItem {
+    #[serde(flatten)]
+    pub approval: Approval,
+    pub task_title: Option<String>,
+    pub session_title: Option<String>,
+    pub working_directory: Option<String>,
+}
+
+pub fn approval_item(conn: &Connection, approval: Approval) -> AppResult<ApprovalListItem> {
+    let task_title = match &approval.task_id {
+        Some(id) => conn
+            .query_row("SELECT title FROM tasks WHERE id = ?1", [id], |r| r.get(0))
+            .ok(),
+        None => None,
+    };
+    let (session_title, working_directory) = match &approval.session_id {
+        Some(id) => conn
+            .query_row(
+                "SELECT title, working_directory FROM agent_sessions WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((None, None)),
+        None => (None, None),
+    };
+    Ok(ApprovalListItem {
+        approval,
+        task_title,
+        session_title,
+        working_directory,
+    })
+}
+
+pub fn approval_items(
+    conn: &Connection,
+    filter: &approvals::ApprovalFilter,
+    limit: u32,
+) -> AppResult<Vec<ApprovalListItem>> {
+    approvals::list(conn, filter, limit)?
+        .into_iter()
+        .map(|a| approval_item(conn, a))
+        .collect()
 }
 
 fn counts(conn: &Connection, sql: &str) -> AppResult<BTreeMap<String, i64>> {
@@ -227,6 +276,14 @@ pub fn dashboard(conn: &Connection) -> AppResult<DashboardSummary> {
         active_tasks,
         recent_events: list_events(conn, &EventFilter::default(), None, 20)?,
         providers: providers::list(conn)?,
+        pending_approvals: approval_items(
+            conn,
+            &approvals::ApprovalFilter {
+                statuses: vec![ApprovalStatus::Pending],
+                ..approvals::ApprovalFilter::default()
+            },
+            50,
+        )?,
         project_count: conn.query_row(
             "SELECT COUNT(*) FROM projects WHERE archived_at IS NULL",
             [],

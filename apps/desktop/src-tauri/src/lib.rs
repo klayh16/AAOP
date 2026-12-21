@@ -15,12 +15,15 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 
-use application::sessions::{EventSink, Supervisor};
-use domain::entities::AgentEvent;
+use application::approvals::ApprovalService;
+use application::sessions::{BridgeSettings, EventSink, Supervisor};
+use domain::entities::{AgentEvent, Approval};
 use domain::session::AgentSession;
 use domain::task::Task;
 use infrastructure::database::{self, Db};
+use infrastructure::ipc::IpcServer;
 
 const DATABASE_FILE: &str = "aaop.db";
 
@@ -28,6 +31,17 @@ const DATABASE_FILE: &str = "aaop.db";
 pub const TOPIC_SESSION_UPDATED: &str = "aaop://session-updated";
 pub const TOPIC_AGENT_EVENT: &str = "aaop://agent-event";
 pub const TOPIC_TASK_UPDATED: &str = "aaop://task-updated";
+pub const TOPIC_APPROVAL_UPDATED: &str = "aaop://approval-updated";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApprovalUpdated<'a> {
+    schema_version: u32,
+    approval: &'a Approval,
+}
+
+/// Keeps the IPC listener alive for the life of the app.
+struct IpcState(#[allow(dead_code)] std::sync::Mutex<Option<IpcServer>>);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +74,27 @@ impl EventSink for TauriSink {
         let _ = self.0.emit(TOPIC_AGENT_EVENT, event);
     }
 
+    fn approval_updated(&self, approval: &Approval, new_request: bool) {
+        let _ = self.0.emit(
+            TOPIC_APPROVAL_UPDATED,
+            ApprovalUpdated {
+                schema_version: 1,
+                approval,
+            },
+        );
+        if new_request {
+            // The tool name only: the input may hold paths or secrets (TDS §15.4).
+            let tool = approval.tool_name.as_deref().unwrap_or("A tool");
+            let _ = self
+                .0
+                .notification()
+                .builder()
+                .title("AAOP: approval needed")
+                .body(format!("{tool} is waiting for your decision."))
+                .show();
+        }
+    }
+
     fn task_updated(&self, task: &Task) {
         let _ = self.0.emit(
             TOPIC_TASK_UPDATED,
@@ -75,6 +110,7 @@ impl EventSink for TauriSink {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -84,13 +120,48 @@ pub fn run() {
                 eprintln!("AAOP_DEV_SEED: created {created} demo tasks");
             }
             let db = Db::new(conn);
-            let supervisor = Supervisor::new(
-                db.clone(),
-                Arc::new(TauriSink(app.handle().clone())),
-                &data_dir,
-            );
+            let sink: Arc<dyn EventSink> = Arc::new(TauriSink(app.handle().clone()));
+
+            // Permission bridge (ADR-014/016/018): approvals over a private socket. If the
+            // socket cannot be opened, sessions fall back to static permissions.
+            let approvals = ApprovalService::new(db.clone(), Arc::clone(&sink));
+            let socket = data_dir.join("ipc").join("aaop.sock");
+            let server = infrastructure::ipc::serve(&socket, Arc::clone(&approvals) as _);
+            let bridge = match (&server, std::env::current_exe()) {
+                (Ok(_), Ok(exe)) => Some(BridgeSettings {
+                    socket,
+                    helper_executable: exe,
+                }),
+                (Err(e), _) => {
+                    eprintln!("AAOP permission bridge disabled: {e}");
+                    None
+                }
+                (_, Err(e)) => {
+                    eprintln!("AAOP permission bridge disabled: {e}");
+                    None
+                }
+            };
+            let supervisor = match bridge {
+                Some(bridge) => {
+                    Supervisor::with_bridge(db.clone(), Arc::clone(&sink), &data_dir, bridge)
+                }
+                None => Supervisor::new(db.clone(), Arc::clone(&sink), &data_dir),
+            };
+            app.manage(IpcState(std::sync::Mutex::new(server.ok())));
             app.manage(db.clone());
             app.manage(Arc::clone(&supervisor));
+            app.manage(Arc::clone(&approvals));
+
+            // Requests nobody answered in time are expired (the helper has already denied).
+            let sweeper = Arc::clone(&approvals);
+            std::thread::spawn(move || {
+                loop {
+                    if let Err(e) = sweeper.expire_due() {
+                        eprintln!("AAOP approval sweep failed: {e}");
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                }
+            });
 
             // Startup work runs in the background so the window is usable at once (TDS §16).
             std::thread::spawn(move || {
@@ -127,6 +198,8 @@ pub fn run() {
             commands::sessions::session_get_logs,
             commands::sessions::dashboard_get_summary,
             commands::sessions::events_list,
+            commands::approvals::approval_list,
+            commands::approvals::approval_decide,
             commands::providers::provider_detect_installations,
             commands::providers::provider_list_installations,
             commands::sessions::session_launch,

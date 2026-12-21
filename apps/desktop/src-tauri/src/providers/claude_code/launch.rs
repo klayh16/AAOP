@@ -9,6 +9,8 @@ use crate::providers::LaunchRequest;
 /// Used when the task does not choose a mode: no prompts, and any tool that needs permission
 /// and is not on the allow list is denied.
 pub const DEFAULT_PERMISSION_MODE: &str = "dontAsk";
+/// With the permission bridge: ask (through AAOP) for anything the allow list does not cover.
+pub const BRIDGE_PERMISSION_MODE: &str = "manual";
 
 /// Modes AAOP accepts in Milestone 2. `bypassPermissions` needs an explicit per-task choice with
 /// a warning (TDS §7.5), which has no UI yet, so it is refused.
@@ -39,7 +41,13 @@ pub fn build_args(
     }
 
     let policy = request.permission_policy;
-    let mode = policy.mode.as_deref().unwrap_or(DEFAULT_PERMISSION_MODE);
+    // With the bridge, anything not allowed is asked in AAOP; without it, it is denied.
+    let default_mode = if request.bridge_mcp_config.is_some() {
+        BRIDGE_PERMISSION_MODE
+    } else {
+        DEFAULT_PERMISSION_MODE
+    };
+    let mode = policy.mode.as_deref().unwrap_or(default_mode);
     if !ALLOWED_MODES.contains(&mode) {
         return Err(AppError::InvalidInput(format!(
             "permission mode {mode:?} is not allowed for managed sessions"
@@ -58,8 +66,30 @@ pub fn build_args(
         mode.into(),
     ];
     // Static permissions only in Milestone 2: no prompts at all (the bridge comes in M4).
-    if has("--permission-prompts") {
-        args.extend(["--permission-prompts".into(), "none".into()]);
+    match request.bridge_mcp_config {
+        // Permission bridge (ADR-014): prompts go to the AAOP helper.
+        Some(config) => {
+            for flag in ["--permission-prompts", "--mcp-config"] {
+                if !has(flag) {
+                    return Err(AppError::InvalidInput(format!(
+                        "the permission bridge needs {flag}, which this Claude Code version does not list"
+                    )));
+                }
+            }
+            args.extend([
+                "--permission-prompts".into(),
+                "host".into(),
+                "--permission-prompt-tool".into(),
+                super::permission_mcp::PROMPT_TOOL.into(),
+                "--mcp-config".into(),
+                config.as_os_str().to_owned(),
+            ]);
+        }
+        // Static permissions: no prompts at all.
+        None if has("--permission-prompts") => {
+            args.extend(["--permission-prompts".into(), "none".into()]);
+        }
+        None => {}
     }
     for (flag, tools) in [
         ("--allowedTools", &policy.allowed_tools),
@@ -98,6 +128,7 @@ mod tests {
                 provider_session_id: "11111111-2222-4333-8444-555555555555",
                 prompt,
                 permission_policy: policy,
+                bridge_mcp_config: None,
             },
             &all_flags(),
         )
@@ -126,6 +157,52 @@ mod tests {
                 "--permission-prompts",
                 "none",
             ]
+        );
+    }
+
+    #[test]
+    fn bridge_launch_asks_through_aaop() {
+        let config = std::path::Path::new("/tmp/s/mcp.json");
+        let a: Vec<String> = build_args(
+            &LaunchRequest {
+                provider_session_id: "id",
+                prompt: "go",
+                permission_policy: &PermissionPolicy::default(),
+                bridge_mcp_config: Some(config),
+            },
+            &all_flags(),
+        )
+        .expect("args")
+        .into_iter()
+        .map(|s| s.into_string().expect("utf8"))
+        .collect();
+        let tail: Vec<&str> = a.iter().skip(7).map(String::as_str).collect();
+        assert_eq!(
+            tail,
+            [
+                "--permission-mode",
+                "manual",
+                "--permission-prompts",
+                "host",
+                "--permission-prompt-tool",
+                "mcp__aaop__approve",
+                "--mcp-config",
+                "/tmp/s/mcp.json",
+            ]
+        );
+        let mut old = all_flags();
+        old.insert("--mcp-config".into(), false);
+        assert!(
+            build_args(
+                &LaunchRequest {
+                    provider_session_id: "id",
+                    prompt: "go",
+                    permission_policy: &PermissionPolicy::default(),
+                    bridge_mcp_config: Some(config),
+                },
+                &old,
+            )
+            .is_err()
         );
     }
 
@@ -186,6 +263,7 @@ mod tests {
                 provider_session_id: "x",
                 prompt: "go",
                 permission_policy: &PermissionPolicy::default(),
+                bridge_mcp_config: None,
             },
             &flags,
         )

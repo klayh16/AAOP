@@ -14,6 +14,11 @@
 //! - `partial`: a line split across two writes with a pause between them
 //! - `duplicate`: the same provider event twice
 //!
+//! `ask=<tool>` (any scenario) first asks for permission the way Claude Code does: it starts the
+//! MCP server from `--mcp-config`, runs the handshake and calls `approve` `asks=<n>` times
+//! (default 1). An allowed call touches `asked<n>.txt`; the tool_use/tool_result lines are
+//! written to stdout like the real CLI.
+//!
 //! `write=<file>` (any scenario) first writes `<file>` in the working directory, so tests can
 //! check which worktree a session ran in. `hold=<ms>` waits before the final result.
 
@@ -71,14 +76,27 @@ fn main() {
     if let Some(name) = setting("write") {
         let _ = std::fs::write(&name, format!("written by session {session_id}\n"));
     }
+    let asks: usize = setting("asks").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let ask_tool = setting("ask");
+    let mcp_config = args
+        .iter()
+        .position(|a| a == "--mcp-config")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
     let hold = setting("hold")
         .and_then(|v| v.parse().ok())
         .map(Duration::from_millis);
     let mut out = Out {
+        initialized: false,
         hold,
         session_id,
         next_id: 0,
     };
+
+    if let Some(tool) = ask_tool {
+        out.init();
+        ask(&mut out, &tool, asks, mcp_config.as_deref());
+    }
 
     match scenario.as_str() {
         "ok" => {
@@ -150,6 +168,7 @@ fn main() {
 }
 
 struct Out {
+    initialized: bool,
     hold: Option<Duration>,
     session_id: String,
     next_id: u32,
@@ -175,6 +194,10 @@ impl Out {
     }
 
     fn init(&mut self) {
+        if self.initialized {
+            return;
+        }
+        self.initialized = true;
         let uuid = self.uuid();
         let line = format!(
             r#"{{"type":"system","subtype":"init","session_id":"{}","model":"fake-model","cwd":"/fake","tools":["Bash"],"permissionMode":"dontAsk","claude_code_version":"2.1.353","uuid":"{uuid}"}}"#,
@@ -230,6 +253,92 @@ impl Out {
         );
         self.line(&line);
     }
+}
+
+/// Asks the permission tool like Claude Code 2.1.353 (see the contract fixture).
+fn ask(out: &mut Out, tool: &str, asks: usize, mcp_config: Option<&str>) {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let Some(path) = mcp_config else {
+        eprintln!("ask= needs --mcp-config");
+        std::process::exit(65);
+    };
+    let config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("mcp config")).expect("json");
+    let server = &config["mcpServers"]["aaop"];
+    let command = server["command"].as_str().expect("command");
+    let server_args: Vec<String> = server["args"]
+        .as_array()
+        .expect("args")
+        .iter()
+        .filter_map(|a| a.as_str().map(str::to_owned))
+        .collect();
+    let mut child = Command::new(command)
+        .args(&server_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start MCP server");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut reader = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut call = |message: serde_json::Value, expect_reply: bool| -> serde_json::Value {
+        writeln!(stdin, "{message}").expect("write");
+        stdin.flush().expect("flush");
+        if !expect_reply {
+            return serde_json::Value::Null;
+        }
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read");
+        serde_json::from_str(&line).expect("reply json")
+    };
+    call(
+        serde_json::json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fake","version":"0"}}}),
+        true,
+    );
+    call(
+        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        false,
+    );
+    call(
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+        true,
+    );
+    for n in 1..=asks {
+        let tool_use_id = format!("toolu_fake_{}_{n}", std::process::id());
+        let command_text = format!("touch asked{n}.txt");
+        let uuid = out.uuid();
+        let tool_line = format!(
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"{tool_use_id}","name":"{tool}","input":{{"command":"{command_text}"}}}}]}},"session_id":"{}","uuid":"{uuid}"}}"#,
+            out.session_id
+        );
+        out.line(&tool_line);
+        let reply = call(
+            serde_json::json!({"jsonrpc":"2.0","id":1 + n,"method":"tools/call","params":{"name":"approve","arguments":{"tool_name":tool,"input":{"command":command_text},"tool_use_id":tool_use_id}}}),
+            true,
+        );
+        let text = reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("{}");
+        let decision: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        let allowed = decision["behavior"] == "allow";
+        let output = if allowed {
+            let _ = std::fs::write(format!("asked{n}.txt"), "ok\n");
+            "done".to_owned()
+        } else {
+            decision["message"].as_str().unwrap_or("denied").to_owned()
+        };
+        let uuid = out.uuid();
+        let result_line = serde_json::json!({
+            "type": "user",
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_use_id, "content": output, "is_error": !allowed}]},
+            "session_id": out.session_id,
+            "uuid": uuid,
+        });
+        out.line(&result_line.to_string());
+    }
+    drop(stdin);
+    let _ = child.wait();
 }
 
 fn write_flush(text: &str) {

@@ -2,5 +2,6 @@
 
 pub mod database;
 pub mod git;
+pub mod ipc;
 pub mod process;
 pub mod tailer;

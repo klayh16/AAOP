@@ -3,6 +3,7 @@
 
 mod launch;
 mod parser;
+pub mod permission_mcp;
 mod probe;
 
 use std::collections::BTreeMap;

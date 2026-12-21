@@ -1,5 +1,6 @@
 //! SQLite system of record (TDS §9, ADR-004).
 
+pub mod approvals;
 pub mod events;
 pub mod ingest;
 pub mod projects;
@@ -22,6 +23,7 @@ use crate::error::{AppError, AppResult};
 const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/0001_init.sql"),
     include_str!("../../../migrations/0002_worktrees.sql"),
+    include_str!("../../../migrations/0003_approvals.sql"),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
