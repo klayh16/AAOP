@@ -7,7 +7,8 @@ export function eventStatus(event: Pick<AgentEvent, "eventType" | "source">): st
   switch (event.eventType) {
     case "session.started":
     case "session.resumed":
-      return "starting";
+      // Events are points in time; a spinning glyph would read as still running.
+      return "started";
     case "session.completed":
       return "completed";
     case "session.failed":

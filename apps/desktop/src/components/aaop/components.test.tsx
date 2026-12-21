@@ -4,6 +4,7 @@ import { STATUS, statusInfo } from "../../lib/status";
 import { ActionBar } from "./ActionBar";
 import { LogLines } from "./LogViewer";
 import { StatusBadge } from "./Status";
+import { eventStatus } from "./Timeline";
 
 afterEach(() => cleanup());
 
@@ -109,5 +110,31 @@ describe("LogLines", () => {
     expect(rendered).toBeLessThan(100);
     Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
     Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+  });
+});
+
+describe("timeline glyphs", () => {
+  it("never spin: an event is a point in time, not a live state", () => {
+    const types = [
+      "session.started",
+      "session.resumed",
+      "session.completed",
+      "session.failed",
+      "session.interrupted",
+      "session.waiting_for_approval",
+      "tool.started",
+      "tool.completed",
+      "tool.failed",
+      "environment.failure",
+      "provider.warning",
+      "recovery.reconciled",
+      "unknown.provider_event",
+      "message.assistant",
+    ];
+    for (const eventType of types) {
+      expect(statusInfo(eventStatus({ eventType, source: "stdout" })).glyph, eventType).not.toBe(
+        "spin",
+      );
+    }
   });
 });

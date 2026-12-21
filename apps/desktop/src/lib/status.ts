@@ -31,6 +31,8 @@ export const STATUS: Record<string, StatusInfo> = {
   queued: s("neutral", "dashed", "Queued"),
   discovering: s("neutral", "dashed", "Discovering"),
   starting: s("running", "spin", "Starting"),
+  // A past event, not a live state: never spins.
+  started: s("running", "empty", "Started"),
   running: s("running", "half", "Running"),
   verifying: s("running", "half", "Verifying"),
   idle: s("neutral", "empty", "Idle"),
