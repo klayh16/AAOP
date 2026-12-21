@@ -1,34 +1,83 @@
 # Claude Code provider notes
 
-Checked on 2026-12-21 against the locally installed CLI by reading `claude --version` and `claude --help` only. Nothing has been launched yet. **Everything below must be re-confirmed in the Milestone 0 spike.**
+Tested version: **`2.1.353 (Claude Code)`**, macOS (arm64), 2026-12-21.
+Results come from the Milestone 0 spike, which ran real `claude -p` sessions in a throwaway fixture Git repository. Re-run the spike when the pinned version changes.
 
-## Version
+## Summary
 
-`2.1.353 (Claude Code)`
-
-## Flags listed in `--help`
-
-| Flag | Notes |
+| Spike | Result |
 |---|---|
-| `-p, --print` | Non-interactive mode |
-| `--output-format text\|json\|stream-json` | Only with `--print` |
-| `--input-format` | Only with `--print` |
-| `--verbose` | Help text mentions it together with `--output-format=stream-json` |
-| `--session-id <uuid>` | Lets AAOP pre-assign the session ID before spawn |
-| `-r, --resume [value]` | Resume by session ID |
-| `--permission-mode` | Choices: `acceptEdits`, `auto`, `bypassPermissions`, `manual`, `dontAsk`, `plan` |
-| `--permission-prompts host\|none` | With `--print`: `host` = "the SDK host or `--permission-prompt-tool`" answers prompts; `none` = anything that would prompt is denied. Default `host` |
-| `--allowedTools, --allowed-tools` | Static allow list |
-| `--mcp-config <configs...>` | Load MCP servers from JSON files or strings |
+| 1. Detached launch | **Pass.** Keeps running after the parent exits; output is complete in the log file |
+| 2. Permission prompt tool | **Pass.** Allow and deny both work; ADR-014 is viable |
+| 2b. Slow approval (75 s) | **Pass.** Claude waits for the decision; the run then continues normally |
+| 3. `--resume` | **Pass.** Same `session_id`, context kept |
+| 4. `git worktree` | **Pass.** Worktrees are isolated; remove refuses dirty worktrees |
 
-## Not listed in `--help`
+## Flags
 
-- `--permission-prompt-tool`: referenced in the `--permission-prompts` description but has no entry of its own. ADR-014 depends on it. Confirm in the official docs and with a minimal MCP server in M0; if it is not usable, revise ADR-014 before Milestone 4.
+Listed in `--help`: `-p/--print`, `--output-format text|json|stream-json`, `--input-format`, `--verbose`, `--session-id <uuid>`, `-r/--resume`, `--permission-mode` (`acceptEdits`, `auto`, `bypassPermissions`, `manual`, `dontAsk`, `plan`), `--permission-prompts host|none` (v2.1.259+, default `host`), `--allowedTools`, `--mcp-config`.
 
-## To confirm in M0
+`--permission-prompt-tool` is **not in `--help` but is documented** in the CLI reference (https://code.claude.com/docs/en/cli-reference): "Specify an MCP tool to handle permission prompts in non-interactive mode. Pass the full name, such as `mcp__<server>__<tool>` … Claude Code waits for that tool's MCP server to connect before running the first turn, up to the `MCP_TIMEOUT` startup timeout, 30 seconds by default."
 
-- `-p --output-format stream-json` requires `--verbose`.
-- Detached launch (stdout/stderr to files, stdin null, new process group) keeps running after the parent exits.
-- Exact request/response JSON shape of the permission prompt tool.
-- `--resume <id>` on a finished `-p` session.
-- Which hook events fire inside `-p` sessions (relevant to managed/observed dedupe in M6).
+## 1. Detached launch
+
+Command, run with stdin `/dev/null`, stdout/stderr redirected to files, `start_new_session=True`:
+
+```text
+claude -p <prompt> --output-format stream-json --verbose --session-id <uuid>
+       --permission-mode dontAsk --allowedTools "Bash(sleep:*)" --permission-prompts none
+```
+
+- The parent exited immediately. The child was re-parented to PID 1 with its own process group (`PGID == PID`), and it ran to completion (about 8 s).
+- The pre-assigned `--session-id` is used as `session_id` in every event.
+- stderr was empty and stdout contained only JSON lines.
+- Event types seen: `system/init`, `assistant`, `user` (tool results), `rate_limit_event`, `system/task_started`, `system/task_notification`, `result/success`.
+- `result` contains `session_id`, `is_error`, `result`, `total_cost_usd` and `permission_denials`. This was about $0.15 for a tiny prompt, mostly cache creation. Cost appears **only** in `result`, as the TDS assumes.
+- `system/init` lists `mcp_servers`, including the **user's own plugins and MCP servers** (one of them failed to connect). Managed sessions inherit the user's Claude Code configuration. This is acceptable, but AAOP must not treat an unrelated MCP failure as a session failure.
+- Note: `--allowedTools "Bash(sleep:*)"` also allowed the compound command `sleep 8 && echo …`. Do not rely on Bash prefix rules as a security boundary.
+
+## 2. Permission prompt tool
+
+A minimal MCP stdio server (newline-delimited JSON-RPC, no SDK) exposing one tool `approve`, wired with:
+
+```text
+--permission-mode manual --permission-prompts host
+--mcp-config <file> --permission-prompt-tool mcp__aaop__approve
+```
+
+- Handshake seen: `server/discover` (probe; answering "method not found" is fine), then `initialize` (client protocol `2025-11-25`), then `notifications/initialized` and `tools/list`.
+- **Input** (`tools/call` arguments):
+  ```json
+  {"tool_name": "Bash", "input": {"command": "touch DENYME.txt", "description": "..."}, "tool_use_id": "toolu_..."}
+  ```
+- **Output:** a single text content block whose text is JSON. This matches https://code.claude.com/docs/en/errors#permission-prompt-tool-returned-an-invalid-result.
+  - Allow: `{"behavior": "allow"}` (optionally with `updatedInput`).
+  - Deny: `{"behavior": "deny", "message": "<reason>"}`.
+  - Return no `structuredContent`.
+- Allow ran the command. Deny produced a tool result with `is_error: true` and our message, plus an entry in `result.permission_denials` (`tool_name`, `tool_use_id`, `tool_input`).
+- Read-only commands such as `echo` were auto-approved and **never reached the tool**. Only commands that need permission (here, writes) do.
+- **Design impact:** `tool_use_id` is a stable per-call ID from Claude Code. Use it as the approval `request_id` instead of a helper-generated one.
+- If the tool's server is not connected, the run exits with code 1 on the first tool call (docs, errors page).
+
+## 2b. Slow approval
+
+The tool slept 75 s before answering `allow`. The command then ran and the run finished normally (87 s total).
+**Still to confirm:** behavior near the planned 10-minute approval timeout. AAOP should set `MCP_TOOL_TIMEOUT` (environment variable, value in ms) above the approval timeout when launching, and the spike should be repeated with a delay longer than 10 minutes before Milestone 4 ships.
+
+## 3. Resume
+
+`claude -p "<follow-up>" --resume <session-id> --output-format stream-json --verbose` in the same cwd returned the same `session_id` and answered from the previous turn's context.
+
+## 4. Git worktree (git 2.50.1)
+
+- `git worktree add -b aaop/<task> <path> <base>` works; two worktrees from the same base are fully isolated from each other and from the main checkout.
+- Untracked and ignored files of the main checkout are **not** present in a new worktree. This confirms the need for the worktree setup preset.
+- `git ls-files --others --exclude-standard` lists untracked files for the fingerprint.
+- `git worktree remove` refuses a worktree with modified or untracked files unless `--force` is given.
+- Removing a worktree **does not delete its branch**. Branch cleanup is a separate step (`git branch -d`, or `-D` with confirmation).
+
+## Still open
+
+- Hook events inside `-p` sessions (managed/observed dedupe, Milestone 6).
+- Approval delay above 10 minutes with `MCP_TOOL_TIMEOUT` set.
+- Behavior of `--permission-prompt-tool` when the helper process dies mid-request.
