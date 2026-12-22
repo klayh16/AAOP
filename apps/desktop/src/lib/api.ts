@@ -518,6 +518,16 @@ export function markStalled(taskId: string): Promise<TaskListItem> {
   return invoke<TaskListItem>("task_mark_stalled", { taskId });
 }
 
+/** The next turn of the task's conversation (ADR-021). */
+export function followUp(taskId: string, message: string): Promise<TaskListItem> {
+  return invoke<TaskListItem>("task_follow_up", { taskId, message });
+}
+
+/** End the conversation; checks run if the project has presets. */
+export function finishTask(taskId: string): Promise<TaskListItem> {
+  return invoke<TaskListItem>("task_finish", { taskId });
+}
+
 export function setStallAfter(taskId: string, seconds: number): Promise<TaskListItem> {
   return invoke<TaskListItem>("task_set_stall_after", { taskId, seconds });
 }

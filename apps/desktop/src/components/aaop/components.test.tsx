@@ -44,7 +44,7 @@ describe("status language (TDS §13.7)", () => {
     for (const s of [...TASK_STATUSES, ...SESSION_STATUSES]) {
       expect(STATUS[s], s).toBeDefined();
     }
-    expect(statusInfo("waiting_for_input").label).toBe("Waiting for input");
+    expect(statusInfo("waiting_for_input").label).toBe("Your turn");
     expect(statusInfo("interrupting").label).toBe("Interrupting");
   });
 

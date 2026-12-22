@@ -15,6 +15,11 @@ A local-first desktop command center for developers who run several AI coding ag
 - **Stalls:** AAOP suggests a stall (silence, or the same tool call three times in a row). It never applies one by itself.
 - Milestones 1–6 provide tasks and sessions, detached Claude Code sessions, per-task worktrees, the operational UI, tool approvals, verification bound to artifact fingerprints and observation of sessions started outside AAOP.
 
+**Tasks are conversations (ADR-021):**
+- When the agent finishes a turn, the task shows **Your turn**. Send what it should do next (Claude Code continues the same conversation), or press **Finish task**.
+- Checks (verification presets) run only when you finish. Follow-ups do not count as new attempts.
+- Each turn is still a separate detached process, so it survives AAOP quitting.
+
 **Milestone 8 (phase 2), experimental:**
 - Tasks can run on **Codex CLI** (`codex exec --json`, sandboxed in the task's worktree) or **Gemini CLI** (headless `stream-json`), as well as Claude Code. Choose the agent when you create a task; Settings detects all three.
 - Both new providers use the same sessions, timeline, verification, recovery and checkpoints.

@@ -38,7 +38,8 @@ export const STATUS: Record<string, StatusInfo> = {
   verifying: s("running", "half", "Verifying"),
   idle: s("neutral", "empty", "Idle"),
   waiting_for_approval: s("approval", "alert", "Waiting for approval"),
-  waiting_for_input: s("approval", "alert", "Waiting for input"),
+  // For a task: the agent finished its turn and waits for a follow-up or Finish (ADR-021).
+  waiting_for_input: s("approval", "alert", "Your turn"),
   blocked: s("attention", "pause", "Blocked"),
   stalled: s("attention", "pause", "Stalled"),
   budget_exhausted: s("attention", "pause", "Budget exhausted"),
@@ -72,6 +73,7 @@ export const ACTIVE_SESSION_STATUSES = [
 ] as const;
 
 export const ATTENTION_TASK_STATUSES = [
+  "waiting_for_input",
   "failed",
   "blocked",
   "stalled",

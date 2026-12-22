@@ -38,6 +38,7 @@ import { AcceptDialog } from "./AcceptDialog";
 import { CheckpointPanel } from "./CheckpointPanel";
 import { CloseAfterCheckDialog } from "./CloseAfterCheckDialog";
 import { LaunchAgainDialog } from "./LaunchAgainDialog";
+import { YourTurn } from "./YourTurn";
 import { DiffView } from "./DiffView";
 import { VerificationPanel, canRunVerification, useRunVerification } from "./VerificationPanel";
 
@@ -226,6 +227,7 @@ function TaskHeader({ task }: { task: TaskListItem }) {
           {task.budgetMaxAttempts !== null ? ` of ${task.budgetMaxAttempts}` : ""}
         </span>
       </div>
+      {task.status === "waiting_for_input" ? <YourTurn task={task} /> : null}
       {closable ? (
         <div className="ao-banner" role="status">
           <span className="flex-1">
