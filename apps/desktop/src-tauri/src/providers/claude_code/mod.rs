@@ -1,7 +1,8 @@
 //! Claude Code adapter (TDS §7.5). Verified against CLI 2.1.353; see
 //! `docs/provider-notes/claude-code.md`.
 
-pub mod checkpoint_block;
+/// Shared with the other providers; kept here so existing paths keep working.
+pub use super::checkpoint_block;
 pub mod hook_helper;
 mod launch;
 mod parser;
@@ -25,6 +26,14 @@ pub struct ClaudeCodeAdapter;
 impl ProviderAdapter for ClaudeCodeAdapter {
     fn provider(&self) -> Provider {
         Provider::ClaudeCode
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Claude Code"
+    }
+
+    fn candidate_paths(&self) -> Vec<std::path::PathBuf> {
+        probe::candidate_paths()
     }
 
     fn probe(&self, executable: &Path) -> ProbeResult {

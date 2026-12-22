@@ -13,6 +13,12 @@ str_enum! {
         System => "system",
     }
 }
+/// Tasks created before Milestone 8, and tasks that do not choose, run on Claude Code.
+impl Default for Provider {
+    fn default() -> Self {
+        Self::ClaudeCode
+    }
+}
 
 str_enum! {
     pub enum SessionOrigin {

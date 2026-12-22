@@ -78,21 +78,22 @@ fn save(
     )
 }
 
-/// The agent's final report for a session, if it included an `aaop_checkpoint` block.
+/// The agent's final report for a session, if it included an `aaop_checkpoint` block: in the
+/// final result (Claude Code) or in the last assistant message (Codex).
 fn reported_block(conn: &Connection, session_id: &str) -> AppResult<Option<Value>> {
-    let payload: Option<String> = conn
-        .query_row(
-            "SELECT payload_json FROM agent_events WHERE session_id = ?1
-               AND event_type IN ('session.completed', 'session.failed')
-             ORDER BY sequence_no DESC LIMIT 1",
-            [session_id],
-            |r| r.get(0),
-        )
-        .ok();
-    Ok(payload
-        .and_then(|p| serde_json::from_str::<Value>(&p).ok())
-        .and_then(|v| v.get("aaop_checkpoint").cloned())
-        .filter(|b| b.is_object()))
+    let mut stmt = conn.prepare(
+        "SELECT payload_json FROM agent_events WHERE session_id = ?1
+           AND event_type IN ('session.completed', 'session.failed', 'assistant.message')
+         ORDER BY sequence_no DESC LIMIT 20",
+    )?;
+    let payloads: Vec<String> = stmt
+        .query_map([session_id], |r| r.get(0))?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(payloads
+        .iter()
+        .filter_map(|p| serde_json::from_str::<Value>(p).ok())
+        .find_map(|v| v.get("aaop_checkpoint").cloned().filter(Value::is_object)))
 }
 
 /// A new version after the task's primary session ended: fresh `app` facts, this run's agent

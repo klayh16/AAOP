@@ -1,7 +1,11 @@
 //! Provider adapter boundary (TDS §7). Nothing outside `providers::<name>` knows a provider's
 //! flags or event schema.
 
+pub mod checkpoint_block;
 pub mod claude_code;
+pub mod codex;
+pub mod common;
+pub mod gemini_cli;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -122,6 +126,24 @@ pub struct ParsedLine {
 pub trait ProviderAdapter: Send + Sync {
     fn provider(&self) -> Provider;
 
+    /// Shown in the UI.
+    fn display_name(&self) -> &'static str;
+
+    /// Where to look for the executable, best first.
+    fn candidate_paths(&self) -> Vec<std::path::PathBuf>;
+
+    /// Whether AAOP chooses the provider session id before launch (`--session-id`). When it
+    /// does not, the id comes from the provider's first event.
+    fn preassigns_session_id(&self) -> bool {
+        true
+    }
+
+    /// False until the adapter has been checked against a real, authenticated run; the UI
+    /// labels such providers experimental.
+    fn verified_live(&self) -> bool {
+        true
+    }
+
     /// Runs the executable's version/help probes. Never fails: problems become availability.
     fn probe(&self, executable: &Path) -> ProbeResult;
 
@@ -138,10 +160,21 @@ pub trait ProviderAdapter: Send + Sync {
     fn parse_stderr_line(&self, line: &str) -> Option<ParsedEvent>;
 }
 
-/// Provider registry. Claude Code is the only provider in v1.
+/// Provider registry (TDS §7).
 pub fn adapter_for(provider: Provider) -> Option<&'static dyn ProviderAdapter> {
     match provider {
         Provider::ClaudeCode => Some(&claude_code::ClaudeCodeAdapter),
-        Provider::Codex | Provider::GeminiCli | Provider::System => None,
+        Provider::Codex => Some(&codex::CodexAdapter),
+        Provider::GeminiCli => Some(&gemini_cli::GeminiCliAdapter),
+        Provider::System => None,
     }
+}
+
+/// Every provider AAOP can launch, in display order.
+pub fn all_adapters() -> [&'static dyn ProviderAdapter; 3] {
+    [
+        &claude_code::ClaudeCodeAdapter,
+        &codex::CodexAdapter,
+        &gemini_cli::GeminiCliAdapter,
+    ]
 }

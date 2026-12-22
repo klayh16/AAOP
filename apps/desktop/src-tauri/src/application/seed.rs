@@ -52,6 +52,7 @@ pub fn seed_if_empty(conn: &mut Connection) -> AppResult<usize> {
                 budget_max_duration_seconds: None,
                 budget_max_cost_usd: None,
                 permission_policy: PermissionPolicy::default(),
+                provider: crate::domain::session::Provider::ClaudeCode,
             },
         )?;
     }

@@ -161,6 +161,7 @@ impl Env {
                         budget_max_duration_seconds: None,
                         budget_max_cost_usd: None,
                         permission_policy: PermissionPolicy::default(),
+                        provider: aaop_desktop_lib::domain::session::Provider::ClaudeCode,
                     },
                 )
             })

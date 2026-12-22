@@ -142,9 +142,10 @@ impl Supervisor {
         probe: &ProbeResult,
     ) -> AppResult<AgentSession> {
         if !probe.capabilities.resume_session.is_supported() {
-            return Err(AppError::ProviderUnavailable(
-                "this Claude Code version cannot resume a session from AAOP; start fresh from the checkpoint".into(),
-            ));
+            return Err(AppError::ProviderUnavailable(format!(
+                "{} cannot resume a session from AAOP in this version; start fresh from the checkpoint",
+                adapter_for(task.provider).map_or("This provider", |a| a.display_name())
+            )));
         }
         let previous =
             self.db
@@ -200,20 +201,28 @@ impl Supervisor {
                 .as_deref()
                 .map(|id| tasks::get(conn, id))
                 .transpose()?;
+            // The task's provider decides which CLI runs it (TDS §7).
+            let wanted = task.as_ref().map_or(Provider::ClaudeCode, |t| t.provider);
             let installation = match &input.installation_id {
                 Some(id) => providers::get(conn, id)?,
                 None => providers::list(conn)?
                     .into_iter()
-                    .find(|i| {
-                        i.provider == Provider::ClaudeCode
-                            && i.availability == Availability::Available
-                    })
+                    .find(|i| i.provider == wanted && i.availability == Availability::Available)
                     .ok_or_else(|| {
-                        AppError::ProviderUnavailable(
-                            "no usable Claude Code installation; run provider detection".into(),
-                        )
+                        AppError::ProviderUnavailable(format!(
+                            "no usable {} installation; run provider detection in Settings",
+                            adapter_for(wanted).map_or("provider", |a| a.display_name())
+                        ))
                     })?,
             };
+            if let Some(task) = &task
+                && installation.provider != task.provider
+            {
+                return Err(AppError::InvalidInput(format!(
+                    "the task runs on {}, not on this installation",
+                    adapter_for(task.provider).map_or("another provider", |a| a.display_name())
+                )));
+            }
             Ok((project, task, installation))
         })?;
         if let Some(task) = &task
@@ -279,7 +288,11 @@ impl Supervisor {
         // The permission bridge needs AAOP's socket, a task policy that asks for it, and a CLI
         // version where the prompt-tool contract was verified (ADR-014).
         let bridge = match &self.bridge {
-            Some(b) if policy.bridge == PermissionBridge::AaopMcp && bridge_supported(&probe) => {
+            Some(b)
+                if installation.provider == Provider::ClaudeCode
+                    && policy.bridge == PermissionBridge::AaopMcp
+                    && bridge_supported(&probe) =>
+            {
                 Some(b.clone())
             }
             _ => None,
@@ -306,6 +319,12 @@ impl Supervisor {
             self.db.with(|conn| ensure_root_free(conn, &project))?;
         }
         let mut env = launch_env();
+        // A Node-based CLI needs its own folder (where `node` sits under nvm) on PATH.
+        env.retain(|(k, _)| k != "PATH");
+        env.push((
+            "PATH".into(),
+            crate::providers::common::path_for(Path::new(&installation.executable_path)),
+        ));
         if bridge.is_some() {
             // Claude Code must keep waiting while the user decides (verified up to 11 minutes).
             env.push((
@@ -388,7 +407,11 @@ impl Supervisor {
                     id: session_id.clone(),
                     provider_installation_id: Some(installation.id.clone()),
                     provider: installation.provider,
-                    provider_session_id: Some(provider_session_id.clone()),
+                    // Pre-assigned when the CLI takes `--session-id`; otherwise it comes from
+                    // the provider's first event.
+                    provider_session_id: adapter
+                        .preassigns_session_id()
+                        .then(|| provider_session_id.clone()),
                     project_id: Some(project.id.clone()),
                     origin: SessionOrigin::Managed,
                     control_mode: ControlMode::OwnedProcess,

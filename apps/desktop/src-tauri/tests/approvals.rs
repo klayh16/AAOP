@@ -135,6 +135,7 @@ impl Env {
                             approval_timeout_seconds: timeout_seconds,
                             ..PermissionPolicy::default()
                         },
+                        provider: aaop_desktop_lib::domain::session::Provider::ClaudeCode,
                     },
                 )
             })

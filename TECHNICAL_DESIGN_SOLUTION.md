@@ -22,6 +22,24 @@
 - UI design recorded (§13.0): design system and app screens, provisionally approved; to be reviewed again against the implementation.
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
+- Milestone 8 implementation notes (§7.6–§7.8):
+  - **Providers:**
+    - Codex CLI 0.179.0 runs through `codex exec --json` (ADR-020);
+    - Gemini CLI 0.74.1 runs through `-p … --output-format stream-json --session-id <uuid> --skip-trust --approval-mode …`;
+    - both are detached like Claude Code and use the same supervisor, verification, recovery and checkpoints.
+  - **Not verified with a live run.** No Codex or Gemini account was available. The adapters follow the official docs and source schemas, plus real probe and "not logged in" output from the installed CLIs, and the UI labels them experimental. See `docs/provider-notes/codex.md` and `gemini-cli.md`.
+  - **Provider boundary:**
+    - each adapter now supplies its display name, install locations, whether it pre-assigns the session id (Claude, Gemini) or reads it from the first event (Codex), and whether it has been verified live;
+    - detection probes every provider outside the database lock;
+    - Node-based CLIs get their own folder first on PATH.
+  - **Permission mapping:**
+    - Codex sandbox: `workspace-write`, or `read-only` for `plan`;
+    - Gemini approval mode: `default`, `auto_edit` for `acceptEdits`, `plan`;
+    - bypass and yolo modes are refused;
+    - approvals and observer hooks remain Claude Code only.
+  - Resume is unsupported for both new providers until verified (ADR-012).
+  - Migration 0005 adds `tasks.provider` (default `claude_code`); a task only runs on an installation of its provider.
+  - The agent's `aaop_checkpoint` block is also read from the last assistant message (Codex).
 - Milestone 7 implementation notes (§5.12, §6.1, §12):
   - **Checkpoints:** a new version is written when a primary session ends and again when verification finishes. It holds:
     - app facts: last session outcome, changed files, verdict;
@@ -368,6 +386,7 @@ Start with one task contract, one provider, one managed session, durable state, 
 | ADR-017 | Tailwind CSS + shadcn/ui themed from the AAOP design system tokens | Accessible primitives (Radix) without a heavy component framework; the design system already defines tokens and component anatomy | `tokens.json` from the design system is the single source of colour, type, spacing and radius, mapped to CSS variables for both themes; shadcn components are copied into the repo and restyled, never used with default styling. See `docs/adr/0017-ui-stack.md` |
 | ADR-018 | The permission helper is the AAOP app binary run in helper mode | No separate sidecar to bundle, sign and keep in version step with the app; Claude Code starts it from the per-session MCP config | `aaop-desktop --aaop-permission-mcp --socket … --session … --timeout-seconds …` serves MCP on stdio and opens no window. See `docs/adr/0018-permission-helper-binary.md` |
 | ADR-019 | The observer hook helper is the AAOP app binary run with `--aaop-hook` | Same reasons as ADR-018; one binary, one protocol version | Exec-form `async` command hooks in `.claude/settings.local.json`; the helper always exits 0 and prints nothing. See `docs/adr/0019-hook-helper-binary.md` |
+| ADR-020 | Codex runs through `codex exec --json`, not the app-server | Keeps Codex sessions detached (ADR-015); a stdio JSON-RPC server dies with the app | No interactive approvals for Codex yet; sandbox `workspace-write` in the task worktree. See `docs/adr/0020-codex-exec-not-app-server.md` |
 
 ### 3.1 Technology baseline
 

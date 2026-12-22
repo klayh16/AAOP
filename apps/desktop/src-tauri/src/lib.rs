@@ -225,13 +225,7 @@ pub fn run() {
                 if let Err(e) = supervisor.recover() {
                     eprintln!("AAOP recovery failed: {e}");
                 }
-                let detected = db.with(|conn| {
-                    application::providers::detect(
-                        conn,
-                        &providers::claude_code::ClaudeCodeAdapter,
-                        None,
-                    )
-                });
+                let detected = application::providers::detect_all(&db, None, None);
                 if let Err(e) = detected {
                     eprintln!("AAOP provider detection failed: {e}");
                 }

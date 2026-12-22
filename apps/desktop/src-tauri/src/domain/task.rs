@@ -339,6 +339,7 @@ pub struct Task {
     pub stall_suggested_at: Option<String>,
     pub stall_reason: Option<String>,
     pub stall_dismissed_at: Option<String>,
+    pub provider: crate::domain::session::Provider,
 }
 
 /// Input for `task_create` (TDS §14.3).
@@ -358,6 +359,9 @@ pub struct NewTask {
     pub budget_max_cost_usd: Option<f64>,
     #[serde(default)]
     pub permission_policy: PermissionPolicy,
+    /// The agent CLI this task runs on (TDS §7).
+    #[serde(default)]
+    pub provider: crate::domain::session::Provider,
 }
 
 fn default_priority() -> TaskPriority {

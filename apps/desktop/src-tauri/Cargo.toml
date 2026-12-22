@@ -22,6 +22,16 @@ name = "aaop-fake-provider"
 path = "src/bin/aaop-fake-provider.rs"
 required-features = ["fake-provider"]
 
+[[bin]]
+name = "aaop-fake-codex"
+path = "src/bin/aaop-fake-codex.rs"
+required-features = ["fake-provider"]
+
+[[bin]]
+name = "aaop-fake-gemini"
+path = "src/bin/aaop-fake-gemini.rs"
+required-features = ["fake-provider"]
+
 [[test]]
 name = "managed_sessions"
 path = "tests/managed_sessions.rs"
@@ -35,6 +45,11 @@ required-features = ["fake-provider"]
 [[test]]
 name = "observation"
 path = "tests/observation.rs"
+
+[[test]]
+name = "providers"
+path = "tests/providers.rs"
+required-features = ["fake-provider"]
 
 [[test]]
 name = "recovery"

@@ -17,7 +17,7 @@ const COLUMNS: &str = "id, project_id, title, description, objective, constraint
     status_reason, phase, priority, budget_max_attempts, budget_max_duration_seconds,
     budget_max_cost_usd, attempts_used, base_ref, branch_name, worktree_path,
     worktree_setup_log_path, worktree_removed_at, permission_policy_json, created_at, updated_at, started_at, completed_at,
-    stall_after_seconds, stall_suggested_at, stall_reason, stall_dismissed_at";
+    stall_after_seconds, stall_suggested_at, stall_reason, stall_dismissed_at, provider";
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -54,6 +54,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
         stall_suggested_at: row.get("stall_suggested_at")?,
         stall_reason: row.get("stall_reason")?,
         stall_dismissed_at: row.get("stall_dismissed_at")?,
+        provider: row.get("provider")?,
     })
 }
 
@@ -72,8 +73,8 @@ pub fn insert(conn: &mut Connection, input: &NewTask) -> AppResult<Task> {
         "INSERT INTO tasks (id, project_id, title, description, objective, constraints_json,
             acceptance_criteria_json, delivery_requirements_json, status, phase, priority,
             budget_max_attempts, budget_max_duration_seconds, budget_max_cost_usd,
-            permission_policy_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
+            permission_policy_json, created_at, updated_at, provider)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17)",
         params![
             id,
             input.project_id,
@@ -91,6 +92,7 @@ pub fn insert(conn: &mut Connection, input: &NewTask) -> AppResult<Task> {
             input.budget_max_cost_usd,
             to_json(&input.permission_policy)?,
             now,
+            input.provider,
         ],
     )?;
     append_event(
