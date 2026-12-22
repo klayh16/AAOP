@@ -1,8 +1,9 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import * as Dialog from "@radix-ui/react-dialog";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { useApp } from "../../app/store";
 import { Button } from "../../components/aaop/Controls";
-import { EmptyState } from "../../components/aaop/EmptyState";
+import { EmptyState, QueryState } from "../../components/aaop/EmptyState";
 import { Field, PageHeader, Spacer, Title } from "../../components/aaop/Layout";
 import { StatusBadge } from "../../components/aaop/Status";
 import {
@@ -10,7 +11,9 @@ import {
   createTask,
   describeError,
   launchSession,
+  previewPrompt,
   type AcceptanceCriterion,
+  type TaskContract,
 } from "../../lib/api";
 import { EXPERIMENTAL_NOTE, MODES_BY_PROVIDER, PROVIDERS, providerName } from "../../lib/providers";
 import { usePresets, useProjects, useProviders, useWorktreeSetup } from "../../lib/queries";
@@ -35,6 +38,7 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
   const [criteria, setCriteria] = useState<AcceptanceCriterion[]>([]);
   const [modeChoice, setMode] = useState<string | null>(null);
   const [providerChoice, setProviderChoice] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const [approvalTimeout, setApprovalTimeout] = useState(600);
   const [allowed, setAllowed] = useState<string[]>([]);
   const [denied, setDenied] = useState<string[]>([]);
@@ -128,6 +132,13 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
         <Title>New task</Title>
         <StatusBadge status={launchable ? "ready" : "draft"} />
         <Spacer />
+        <Button
+          variant="ghost"
+          disabled={objective.trim() === ""}
+          onClick={() => setPreviewing(true)}
+        >
+          Preview prompt
+        </Button>
         <Button variant="ghost" disabled={save.isPending} onClick={() => save.mutate(false)}>
           {launchable ? "Save" : "Save draft"}
         </Button>
@@ -166,9 +177,13 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
                   id="t-title"
                   className="ao-field"
                   value={title}
+                  placeholder="Add a Contact section to the home page"
                   onChange={(e) => setTitle(e.target.value)}
                   autoFocus
                 />
+                <Help>
+                  Short name for the task list and the branch; also the first line of the prompt.
+                </Help>
               </Field>
               <Field label="Project" htmlFor="t-proj">
                 <select
@@ -191,18 +206,26 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
                 className="ao-field"
                 style={{ minHeight: 64, resize: "vertical" }}
                 value={objective}
+                placeholder="Add a Contact section at the bottom of the home page with an email address and a GitHub link, styled like the other sections. It must work on mobile."
                 onChange={(e) => setObjective(e.target.value)}
               />
+              <Help>
+                What you want done, written like a request to a developer. This is the heart of the
+                prompt; the agent plans the steps itself, so you do not need to.
+              </Help>
             </Field>
             <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
               <legend className="label mb-1 p-0 text-ink-muted">Constraints</legend>
+              <Help>Rules the agent must not break, one per line.</Help>
               {constraints.map((c, i) => (
                 <input
                   key={i}
                   className="ao-field"
                   aria-label={`Constraint ${i + 1}`}
                   value={c}
-                  placeholder="Do not modify unrelated files."
+                  placeholder={
+                    i === 0 ? "Do not modify unrelated files." : "Do not add dependencies."
+                  }
                   onChange={(e) =>
                     setConstraints(constraints.map((x, j) => (j === i ? e.target.value : x)))
                   }
@@ -220,6 +243,10 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
             </fieldset>
             <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
               <legend className="label mb-1 p-0 text-ink-muted">Acceptance criteria</legend>
+              <Help>
+                How to tell the task is done; the agent reads these too. For checks AAOP runs
+                itself, add verification presets to the project.
+              </Help>
               {criteria.length > 0 ? (
                 <div
                   className="grid items-center gap-2"
@@ -405,6 +432,19 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
           </aside>
         </div>
       </div>
+      {previewing ? (
+        <PromptPreview
+          contract={{
+            title: title.trim() || "Untitled task",
+            description: "",
+            objective: objective.trim(),
+            constraints: constraints.map((c) => c.trim()).filter(Boolean),
+            acceptanceCriteria: criteria.filter((c) => c.description.trim()),
+            deliveryRequirements: [],
+          }}
+          onClose={() => setPreviewing(false)}
+        />
+      ) : null}
     </>
   );
 }
@@ -522,5 +562,47 @@ function ToolList({
         }}
       />
     </Field>
+  );
+}
+
+function Help({ children }: { children: ReactNode }) {
+  return <p className="small m-0 text-ink-faint">{children}</p>;
+}
+
+/** The exact prompt the first launch sends, composed by the backend (TDS §10.3). */
+function PromptPreview({ contract, onClose }: { contract: TaskContract; onClose: () => void }) {
+  const prompt = useQuery({
+    queryKey: ["prompt-preview", contract],
+    queryFn: () => previewPrompt(contract),
+  });
+  return (
+    <Dialog.Root open onOpenChange={(o) => (o ? undefined : onClose())}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="ao-overlay" />
+        <Dialog.Content className="ao-dialog" style={{ width: "min(720px, 92vw)" }}>
+          <Dialog.Title className="heading m-0">Prompt the agent receives</Dialog.Title>
+          <Dialog.Description className="small m-0 text-ink-muted">
+            Built from the fields above when the task first launches. On a relaunch, AAOP also adds
+            the task&apos;s checkpoint (what is known so far), never the previous conversation.
+          </Dialog.Description>
+          {prompt.data ? (
+            <pre
+              className="ao-code m-0 overflow-auto whitespace-pre-wrap"
+              style={{ maxHeight: 420, wordBreak: "normal", overflowWrap: "anywhere" }}
+              aria-label="Prompt"
+            >
+              {prompt.data}
+            </pre>
+          ) : (
+            <QueryState query={prompt} what="the prompt" />
+          )}
+          <div className="flex justify-end">
+            <Dialog.Close asChild>
+              <Button>Close</Button>
+            </Dialog.Close>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

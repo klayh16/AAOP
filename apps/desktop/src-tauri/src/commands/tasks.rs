@@ -24,6 +24,16 @@ pub async fn task_create(db: State<'_, Db>, input: NewTask) -> Result<TaskListIt
         .await?)
 }
 
+/// The exact prompt a first launch of this contract sends (TDS §10.3).
+#[tauri::command]
+pub async fn task_preview_prompt(
+    contract: crate::domain::task::TaskContract,
+) -> Result<String, ApiError> {
+    Ok(crate::application::sessions::compose_prompt(
+        &contract, None,
+    ))
+}
+
 #[tauri::command]
 pub async fn task_list(
     db: State<'_, Db>,

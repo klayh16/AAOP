@@ -277,7 +277,7 @@ impl Supervisor {
             };
             let prompt = match (&task, input.prompt.trim()) {
                 (_, p) if !p.is_empty() => p.to_owned(),
-                (Some(task), _) => task_prompt(task, checkpoint.as_ref()),
+                (Some(task), _) => compose_prompt(&task.contract, checkpoint.as_ref()),
                 (None, _) => return Err(AppError::InvalidInput("the prompt is empty".into())),
             };
             (prompt, None)
@@ -995,9 +995,12 @@ fn system_request(to: TaskStatus, note: Option<&str>) -> TransitionRequest {
     }
 }
 
-/// The prompt for a task launch: the contract, stated plainly (TDS §10.3, minimal form).
-fn task_prompt(task: &Task, checkpoint: Option<&crate::domain::entities::Checkpoint>) -> String {
-    let c = &task.contract;
+/// The prompt for a task launch: the contract, stated plainly (TDS §10.3, minimal form). The
+/// task form previews exactly this text.
+pub fn compose_prompt(
+    c: &crate::domain::task::TaskContract,
+    checkpoint: Option<&crate::domain::entities::Checkpoint>,
+) -> String {
     let mut prompt = format!("Task: {}\n\nObjective:\n{}\n", c.title, c.objective);
     if !c.description.trim().is_empty() {
         prompt.push_str(&format!("\nContext:\n{}\n", c.description));
@@ -1101,4 +1104,67 @@ fn session_title(prompt: &str) -> String {
 
 fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::compose_prompt;
+    use crate::domain::entities::{Checkpoint, CheckpointEntry, CheckpointSource};
+    use crate::domain::task::{
+        AcceptanceCriterion, CriterionVerification, TaskContract, TaskPhase,
+    };
+
+    fn contract() -> TaskContract {
+        TaskContract {
+            title: "Add a Contact section".into(),
+            description: String::new(),
+            objective: "Add a Contact section to the home page.".into(),
+            constraints: vec!["Do not add dependencies".into()],
+            acceptance_criteria: vec![AcceptanceCriterion {
+                id: "AC-1".into(),
+                description: "The section shows on the home page".into(),
+                verification: CriterionVerification::Manual,
+            }],
+            delivery_requirements: vec![],
+        }
+    }
+
+    #[test]
+    fn the_prompt_states_the_contract_and_asks_for_a_checkpoint() {
+        let p = compose_prompt(&contract(), None);
+        assert!(p.starts_with(
+            "Task: Add a Contact section\n\nObjective:\nAdd a Contact section to the home page.\n"
+        ));
+        assert!(p.contains("\nConstraints:\n- Do not add dependencies\n"));
+        assert!(p.contains("\nAcceptance criteria:\n- AC-1: The section shows on the home page\n"));
+        assert!(p.contains("aaop_checkpoint"));
+        assert!(!p.contains("Where the previous attempt left off"));
+        assert!(
+            !p.contains("When you finish"),
+            "empty sections are left out"
+        );
+    }
+
+    #[test]
+    fn a_relaunch_adds_the_checkpoint() {
+        let cp = Checkpoint {
+            id: "c".into(),
+            task_id: "t".into(),
+            version: 1,
+            phase: TaskPhase::Unknown,
+            confirmed: vec![CheckpointEntry {
+                text: "layout done".into(),
+                source: CheckpointSource::User,
+            }],
+            rejected_hypotheses: vec![],
+            next_steps: vec![],
+            unverified: vec![],
+            artifact_refs: vec![],
+            contract_version: 1,
+            created_at: String::new(),
+        };
+        let p = compose_prompt(&contract(), Some(&cp));
+        assert!(p.contains("Where the previous attempt left off"));
+        assert!(p.contains("- layout done\n"));
+    }
 }

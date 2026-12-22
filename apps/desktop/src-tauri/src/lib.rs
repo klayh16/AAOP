@@ -238,6 +238,7 @@ pub fn run() {
             commands::projects::project_list,
             commands::projects::project_get,
             commands::tasks::task_create,
+            commands::tasks::task_preview_prompt,
             commands::tasks::task_list,
             commands::tasks::task_get,
             commands::tasks::task_get_events,

@@ -142,3 +142,44 @@ describe("session rows", () => {
     expect(screen.getByText("Gemini CLI")).toBeInTheDocument();
   });
 });
+
+describe("prompt preview", () => {
+  it("shows the exact prompt the backend composes from the form", async () => {
+    ipc.respond = (command) => {
+      if (command === "provider_list_installations") return Promise.resolve(installs);
+      if (command === "project_list")
+        return Promise.resolve([
+          {
+            id: "p1",
+            name: "app",
+            rootPath: "/work/app",
+            displayPath: "/work/app",
+            isGit: true,
+            gitRemoteUrl: null,
+            defaultBranch: "main",
+            createdAt: "",
+            updatedAt: "",
+            archivedAt: null,
+          },
+        ]);
+      if (command === "project_get_worktree_setup")
+        return Promise.resolve({ copyFiles: [], setupCommands: [] });
+      if (command === "task_preview_prompt")
+        return Promise.resolve("Task: Contact\n\nObjective:\nAdd it.\n");
+      return Promise.resolve([]);
+    };
+    render(wrap(<NewTaskPage projectId={undefined} />));
+    expect(await screen.findByText(/the agent plans the steps itself/)).toBeInTheDocument();
+    const preview = screen.getByRole("button", { name: "Preview prompt" });
+    expect(preview).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/^Title/), { target: { value: "Contact" } });
+    fireEvent.change(screen.getByLabelText(/^Objective/), { target: { value: "Add it." } });
+    fireEvent.click(preview);
+    expect(await screen.findByText("Prompt the agent receives")).toBeInTheDocument();
+    expect(await screen.findByText(/Objective:\s*Add it\./)).toBeInTheDocument();
+    const sent = ipc.calls.find((c) => c.command === "task_preview_prompt")?.args as {
+      contract: { title: string; objective: string };
+    };
+    expect(sent.contract).toMatchObject({ title: "Contact", objective: "Add it." });
+  });
+});

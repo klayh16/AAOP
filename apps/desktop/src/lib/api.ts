@@ -180,6 +180,11 @@ export interface Diff {
   truncated: boolean;
 }
 
+/** The exact prompt a first launch of this contract sends. */
+export function previewPrompt(contract: TaskContract): Promise<string> {
+  return invoke<string>("task_preview_prompt", { contract });
+}
+
 export function createTask(input: NewTask): Promise<TaskListItem> {
   return invoke<TaskListItem>("task_create", { input });
 }
