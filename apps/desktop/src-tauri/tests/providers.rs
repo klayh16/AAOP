@@ -148,6 +148,11 @@ impl Env {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let t = self.db.with(|conn| tasks::get(conn, id)).expect("task");
+            // Tasks are conversations (ADR-021): these tests finish after the first turn.
+            if t.status == TaskStatus::WaitingForInput {
+                self.sup.finish(id).expect("finish");
+                continue;
+            }
             if !matches!(
                 t.status,
                 TaskStatus::Queued | TaskStatus::Running | TaskStatus::Verifying

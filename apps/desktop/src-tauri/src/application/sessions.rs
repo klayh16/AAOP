@@ -611,6 +611,80 @@ impl Supervisor {
         Ok(task)
     }
 
+    /// The next turn of a task's conversation (ADR-021). With a provider that can resume, the
+    /// previous conversation continues; otherwise a new conversation starts from the task and
+    /// its checkpoint, with the request added.
+    pub fn follow_up(self: &Arc<Self>, task_id: &str, message: &str) -> AppResult<AgentSession> {
+        let message = message.trim();
+        if message.is_empty() {
+            return Err(AppError::InvalidInput(
+                "write what the agent should do next".into(),
+            ));
+        }
+        let (task, can_resume, checkpoint) = self.db.with(|conn| {
+            let task = tasks::get(conn, task_id)?;
+            let can_resume = providers::list(conn)?.into_iter().any(|i| {
+                i.provider == task.provider
+                    && i.availability == Availability::Available
+                    && i.capabilities.pointer("/capabilities/resume_session")
+                        == Some(&json!("supported"))
+            });
+            let checkpoint = crate::infrastructure::database::checkpoints::latest(conn, task_id)?;
+            Ok((task, can_resume, checkpoint))
+        })?;
+        if task.status != TaskStatus::WaitingForInput {
+            return Err(AppError::InvalidInput(
+                "a follow-up can be sent when the agent has finished its turn".into(),
+            ));
+        }
+        let project_id = task
+            .project_id
+            .clone()
+            .ok_or_else(|| AppError::InvalidInput("the task has no project".into()))?;
+        let prompt = if can_resume {
+            message.to_owned()
+        } else {
+            format!(
+                "{}\nFollow-up request from the user:\n{message}\n",
+                compose_prompt(&task.contract, checkpoint.as_ref())
+            )
+        };
+        self.launch(LaunchInput {
+            project_id,
+            task_id: Some(task.id),
+            prompt,
+            installation_id: None,
+            resume: can_resume,
+        })
+    }
+
+    /// The user ends the conversation: checks run if the project has presets (TDS §11).
+    pub fn finish(&self, task_id: &str) -> AppResult<Task> {
+        let task = self.db.with(|conn| {
+            let task = tasks::get(conn, task_id)?;
+            if task.status != TaskStatus::WaitingForInput {
+                return Err(AppError::InvalidInput(
+                    "a task can be finished when the agent is waiting for you".into(),
+                ));
+            }
+            let has_presets = match &task.project_id {
+                Some(pid) => {
+                    !crate::infrastructure::database::verification::list_commands(conn, pid)?
+                        .is_empty()
+                }
+                None => false,
+            };
+            let to = if has_presets {
+                TaskStatus::Verifying
+            } else {
+                TaskStatus::CompletedUnverified
+            };
+            tasks::transition(conn, task_id, &user_request(to, Some("finished by you")))
+        })?;
+        self.after_task_change(&task);
+        Ok(task)
+    }
+
     /// Suggests or withdraws stalls; run periodically.
     pub fn sweep_stalls(&self) -> AppResult<usize> {
         crate::application::stalls::sweep(&self.db, self.sink.as_ref())
@@ -906,19 +980,18 @@ fn finalize(
         if let Err(e) = crate::application::checkpoints::record_after_session(conn, &task, &out) {
             eprintln!("AAOP could not record a checkpoint for task {task_id}: {e}");
         }
-        // With verification presets the agent's own report is not the end: checks run first
-        // (TDS §6.1, §11.1).
-        let has_presets = match &task.project_id {
-            Some(pid) => {
-                !crate::infrastructure::database::verification::list_commands(conn, pid)?.is_empty()
-            }
-            None => false,
-        };
+        // A task is a conversation (ADR-021): a finished or stopped turn hands the task back
+        // to the user, who sends a follow-up or finishes it (and only then do checks run).
         let next = match status {
-            S::Completed if has_presets => Some(system_request(TaskStatus::Verifying, None)),
-            S::Completed => Some(system_request(TaskStatus::CompletedUnverified, None)),
+            S::Completed => Some(system_request(
+                TaskStatus::WaitingForInput,
+                Some("Turn finished; send a follow-up or finish the task."),
+            )),
             S::Failed => Some(system_request(TaskStatus::Failed, Some(&reason))),
-            S::Interrupted => Some(user_request(TaskStatus::Cancelled, Some("session stopped"))),
+            S::Interrupted => Some(system_request(
+                TaskStatus::WaitingForInput,
+                Some("Turn stopped by you; send a follow-up or finish the task."),
+            )),
             _ => None,
         };
         if let Some(request) = next

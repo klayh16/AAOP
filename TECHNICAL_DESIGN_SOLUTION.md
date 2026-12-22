@@ -22,6 +22,10 @@
 - UI design recorded (§13.0): design system and app screens, provisionally approved; to be reviewed again against the implementation.
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
+- Conversation tasks (ADR-021, after Milestone 8):
+  - A primary turn that completes or is stopped moves the task to `waiting_for_input`; a failed turn still goes `failed`. The earlier rule "completed primary session → `verifying` or `completed_unverified`" is replaced: verification runs when the user **finishes** the task.
+  - `task_follow_up(taskId, message)`: resumes the conversation (`--resume … --fork-session`) when the provider supports it; otherwise it starts a new conversation from the contract, the checkpoint and the request. It does not count against `budget_max_attempts` (`is_launch` excludes `waiting_for_input → queued`).
+  - `task_finish(taskId)`: `waiting_for_input → verifying` when the project has presets, otherwise `→ completed_unverified`.
 - Milestone 8 implementation notes (§7.6–§7.8):
   - **Providers:**
     - Codex CLI 0.179.0 runs through `codex exec --json` (ADR-020);
@@ -387,6 +391,7 @@ Start with one task contract, one provider, one managed session, durable state, 
 | ADR-018 | The permission helper is the AAOP app binary run in helper mode | No separate sidecar to bundle, sign and keep in version step with the app; Claude Code starts it from the per-session MCP config | `aaop-desktop --aaop-permission-mcp --socket … --session … --timeout-seconds …` serves MCP on stdio and opens no window. See `docs/adr/0018-permission-helper-binary.md` |
 | ADR-019 | The observer hook helper is the AAOP app binary run with `--aaop-hook` | Same reasons as ADR-018; one binary, one protocol version | Exec-form `async` command hooks in `.claude/settings.local.json`; the helper always exits 0 and prints nothing. See `docs/adr/0019-hook-helper-binary.md` |
 | ADR-020 | Codex runs through `codex exec --json`, not the app-server | Keeps Codex sessions detached (ADR-015); a stdio JSON-RPC server dies with the app | No interactive approvals for Codex yet; sandbox `workspace-write` in the task worktree. See `docs/adr/0020-codex-exec-not-app-server.md` |
+| ADR-021 | Tasks are conversations; the user finishes them | Real work takes several turns; a single headless turn should not end the task | A finished or stopped turn goes `waiting_for_input`; follow-ups resume the conversation (no extra attempt); Finish runs verification. See `docs/adr/0021-tasks-are-conversations.md` |
 
 ### 3.1 Technology baseline
 
@@ -905,6 +910,9 @@ stateDiagram-v2
   waiting_for_approval --> running: approved / denied / timed out
   running --> waiting_for_input: provider needs user input
   waiting_for_input --> running: input supplied / resumed
+  waiting_for_input --> queued: user sends a follow-up (same attempt)
+  waiting_for_input --> verifying: user finishes, presets exist
+  waiting_for_input --> completed_unverified: user finishes, no presets
   running --> blocked: dependency or app-level decision (not tool permission)
   blocked --> running: unblocked
 

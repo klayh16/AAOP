@@ -128,6 +128,9 @@ impl TaskStatus {
             (S::Running, S::Stalled) => Some(User),
             (S::WaitingForApproval, S::Running | S::Failed) => Some(System),
             (S::WaitingForInput, S::Running) => Some(System),
+            // A task is a conversation (ADR-021): after a turn the user sends a follow-up or
+            // finishes the task, which runs its checks.
+            (S::WaitingForInput, S::Queued | S::Verifying | S::CompletedUnverified) => Some(User),
 
             (S::Verifying, S::Succeeded | S::Failed | S::Blocked | S::CompletedUnverified) => {
                 Some(System)
@@ -214,8 +217,10 @@ pub fn check_transition(
 }
 
 /// Every move into `queued` is a launch and counts against `budget_max_attempts` (TDS §6.1).
-pub fn is_launch(to: TaskStatus) -> bool {
-    to == TaskStatus::Queued
+/// A launch attempt counts against `budget_max_attempts`. A follow-up in the same conversation
+/// (`waiting_for_input → queued`) continues the attempt; it is not a retry (ADR-021).
+pub fn is_launch(from: TaskStatus, to: TaskStatus) -> bool {
+    to == TaskStatus::Queued && from != TaskStatus::WaitingForInput
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -396,6 +401,9 @@ mod tests {
             (S::WaitingForApproval, S::Running),
             (S::Running, S::WaitingForInput),
             (S::WaitingForInput, S::Running),
+            (S::WaitingForInput, S::Queued),
+            (S::WaitingForInput, S::Verifying),
+            (S::WaitingForInput, S::CompletedUnverified),
             (S::Running, S::Blocked),
             (S::Blocked, S::Running),
             (S::Running, S::Verifying),

@@ -79,6 +79,46 @@ pub async fn task_mark_stalled(
     .await
 }
 
+/// The next turn of the task's conversation (ADR-021).
+#[tauri::command]
+pub async fn task_follow_up(
+    supervisor: State<'_, Arc<Supervisor>>,
+    db: State<'_, Db>,
+    task_id: String,
+    message: String,
+) -> Result<TaskListItem, ApiError> {
+    let supervisor = Arc::clone(&supervisor);
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        supervisor.follow_up(&task_id, &message)?;
+        db.with(|conn| {
+            let task = tasks::get(conn, &task_id)?;
+            queries::task_item(conn, task)
+        })
+    })
+    .await
+    .map_err(|e| ApiError::from(crate::error::AppError::Internal(e.to_string())))?
+    .map_err(ApiError::from)
+}
+
+/// The user ends the conversation; checks run if the project has presets.
+#[tauri::command]
+pub async fn task_finish(
+    supervisor: State<'_, Arc<Supervisor>>,
+    db: State<'_, Db>,
+    task_id: String,
+) -> Result<TaskListItem, ApiError> {
+    let supervisor = Arc::clone(&supervisor);
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let task = supervisor.finish(&task_id)?;
+        db.with(|conn| queries::task_item(conn, task))
+    })
+    .await
+    .map_err(|e| ApiError::from(crate::error::AppError::Internal(e.to_string())))?
+    .map_err(ApiError::from)
+}
+
 /// How long the task may be silent before a stall is suggested (TDS §6.1).
 #[tauri::command]
 pub async fn task_set_stall_after(

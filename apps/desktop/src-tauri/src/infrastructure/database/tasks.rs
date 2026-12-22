@@ -184,7 +184,7 @@ pub fn transition_in(
     )?;
 
     let mut attempts = task.attempts_used;
-    if is_launch(to) {
+    if is_launch(task.status, to) {
         if let Some(max) = task.budget_max_attempts
             && attempts >= max
         {

@@ -138,6 +138,11 @@ impl Env {
     fn settle(&self, task_id: &str) -> Task {
         self.wait(|| {
             let t = self.task_now(task_id);
+            // Tasks are conversations (ADR-021): these tests finish after the turn.
+            if t.status == TaskStatus::WaitingForInput {
+                self.sup.finish(task_id).expect("finish");
+                return None;
+            }
             (!matches!(
                 t.status,
                 TaskStatus::Queued | TaskStatus::Running | TaskStatus::Verifying

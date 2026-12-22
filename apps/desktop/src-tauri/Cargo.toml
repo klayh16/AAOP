@@ -47,6 +47,11 @@ name = "observation"
 path = "tests/observation.rs"
 
 [[test]]
+name = "conversation"
+path = "tests/conversation.rs"
+required-features = ["fake-provider"]
+
+[[test]]
 name = "providers"
 path = "tests/providers.rs"
 required-features = ["fake-provider"]

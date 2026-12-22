@@ -245,7 +245,7 @@ fn task_launch_drives_the_task() {
     let task = env.db.with(|c| tasks::get(c, &task_id)).expect("task");
     assert_eq!(
         task.status,
-        TaskStatus::CompletedUnverified,
+        TaskStatus::WaitingForInput,
         "no verification presets yet"
     );
     assert_eq!(task.attempts_used, 1);
@@ -341,7 +341,11 @@ fn interrupt_stops_the_process_group() {
         .expect("stop event");
     assert_eq!(stop.payload["method"], "graceful");
     let task = env.db.with(|c| tasks::get(c, &task_id)).expect("task");
-    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert_eq!(
+        task.status,
+        TaskStatus::WaitingForInput,
+        "a stopped turn hands the task back (ADR-021)"
+    );
 
     // A finished session cannot be stopped again.
     assert_eq!(

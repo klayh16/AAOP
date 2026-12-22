@@ -154,6 +154,11 @@ impl Env {
             if t.status == status {
                 return t;
             }
+            // Tasks are conversations (ADR-021): finish after the turn when a later state is wanted.
+            if t.status == TaskStatus::WaitingForInput {
+                self.sup.finish(id).expect("finish");
+                continue;
+            }
             assert!(
                 Instant::now() < deadline,
                 "task is {:?} ({:?})",
@@ -303,7 +308,16 @@ fn non_git_project_allows_one_session_at_a_time() {
         std::thread::sleep(Duration::from_millis(50));
     }
     env.sup.interrupt(&running.id).expect("stop");
-    env.wait_task(&first, TaskStatus::Cancelled);
+    // A stopped turn hands the task back to the user (ADR-021); the folder is free again.
+    let deadline = Instant::now() + TIMEOUT;
+    while env.get_task(&first).status != TaskStatus::WaitingForInput {
+        assert!(
+            Instant::now() < deadline,
+            "{:?}",
+            env.get_task(&first).status
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     env.launch(Some(&second), "").expect("free again");
     env.wait_task(&second, TaskStatus::CompletedUnverified);
 }

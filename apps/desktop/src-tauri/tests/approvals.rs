@@ -255,7 +255,11 @@ fn allow_reaches_the_agent_and_the_session_waits_meanwhile() {
         "tool.completed"
     );
     let task = env.db.with(|c| tasks::get(c, &task_id)).expect("task");
-    assert_eq!(task.status, TaskStatus::CompletedUnverified);
+    assert_eq!(
+        task.status,
+        TaskStatus::WaitingForInput,
+        "the turn ended; the user decides next"
+    );
     assert!(
         env.sink
             .approvals
