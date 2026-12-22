@@ -504,6 +504,10 @@ export function markStalled(taskId: string): Promise<TaskListItem> {
   return invoke<TaskListItem>("task_mark_stalled", { taskId });
 }
 
+export function setStallAfter(taskId: string, seconds: number): Promise<TaskListItem> {
+  return invoke<TaskListItem>("task_set_stall_after", { taskId, seconds });
+}
+
 export function markFailedAfterCheck(taskId: string, note: string): Promise<TaskListItem> {
   return invoke<TaskListItem>("task_mark_failed_after_check", { taskId, note });
 }

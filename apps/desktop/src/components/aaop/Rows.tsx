@@ -69,16 +69,48 @@ export function TaskRow({
 
 export const SESSION_COLUMNS = "20px minmax(0,1fr) 150px 120px 56px 48px";
 
+/** For narrow places such as the task panel: status, title, origin, duration. */
+export const COMPACT_SESSION_COLUMNS = "20px minmax(0,1fr) auto 56px";
+
 export function SessionRow({
   session,
   selected = false,
+  compact = false,
   onOpen,
 }: {
   session: SessionListItem;
   selected?: boolean;
+  compact?: boolean;
   onOpen: () => void;
 }) {
   const ended = session.endedAt;
+  if (compact) {
+    return (
+      <div
+        className="ao-row"
+        style={{ gridTemplateColumns: COMPACT_SESSION_COLUMNS }}
+        role="row"
+        tabIndex={0}
+        aria-selected={selected ? "true" : undefined}
+        title={`Claude Code · ${session.modelName ?? "model unknown"} · last activity ${ago(session.lastActivityAt ?? session.createdAt)} ago`}
+        {...activate(onOpen)}
+      >
+        <StatusBadge status={session.status} reason={session.statusReason} iconOnly plain />
+        <div className="ao-row-title">
+          {session.title ?? "Untitled session"}
+          {session.resumedFromSessionId ? (
+            <span className="ao-faint" style={{ fontWeight: 400 }}>
+              {" · resumed"}
+            </span>
+          ) : null}
+        </div>
+        <span className="ao-chip">{session.origin === "managed" ? "Managed" : "Observed"}</span>
+        <div className="ao-cell-right" title="Duration">
+          {duration(session.startedAt ?? session.createdAt, ended)}
+        </div>
+      </div>
+    );
+  }
   return (
     <div
       className="ao-row ao-session-row"

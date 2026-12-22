@@ -37,7 +37,7 @@
   - **New user edge `running → failed`:** allowed only when the primary session is `unknown` or has ended, with a required note ("closed after checking").
   - **Stall suggestions:** `task.stall_suggested` with reason `silence` (no provider event for `stall_after_seconds`, default 600) or `repeat` (the same tool call with identical input three times in a row). Suggestions are never applied; the user marks the task stalled or dismisses. A suggestion is withdrawn when activity resumes or the task leaves `running`.
   - Migration 0004 adds `agent_sessions.resumed_from_session_id` and the task stall columns.
-  - New commands: `checkpoint_list`, `checkpoint_save`, `task_dismiss_stall`, `task_mark_stalled`, `task_mark_failed_after_check`. `session_launch` takes `resume`.
+  - New commands: `checkpoint_list`, `checkpoint_save`, `task_dismiss_stall`, `task_mark_stalled`, `task_mark_failed_after_check`, `task_set_stall_after` (60–86400 s, set in minutes on the task's Overview tab). `session_launch` takes `resume`.
 - Milestone 6 implementation notes (§7.5 external observation):
   - Hooks go in `.claude/settings.local.json`, the project-local file. When it is not ignored by Git, the install adds it to `.git/info/exclude`, which is local and never committed. Install, repair and uninstall each show the exact before/after text first, and are refused if the file changed since that preview.
   - Events installed:

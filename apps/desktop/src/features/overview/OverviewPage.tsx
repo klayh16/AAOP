@@ -106,6 +106,8 @@ function Dashboard({ data }: { data: DashboardSummary }) {
   const attentionTasks = data.activeTasks.filter((t) =>
     includes(ATTENTION_TASK_STATUSES, t.status),
   );
+  // A task's own session already shows through the task row; list (and count) only the rest.
+  const attentionSessions = data.attentionSessions.filter((s) => !s.taskId);
   const reasons = attentionTasks.filter((t) => t.statusReason).slice(0, 3);
   return (
     <>
@@ -145,7 +147,7 @@ function Dashboard({ data }: { data: DashboardSummary }) {
         <section className="flex min-w-0 flex-col gap-2">
           <SectionHead
             title="Needs attention"
-            meta={attentionTasks.length + data.attentionSessions.length}
+            meta={attentionTasks.length + attentionSessions.length}
           >
             <button
               type="button"
@@ -155,7 +157,7 @@ function Dashboard({ data }: { data: DashboardSummary }) {
               Tasks
             </button>
           </SectionHead>
-          {attentionTasks.length === 0 && data.attentionSessions.length === 0 ? (
+          {attentionTasks.length === 0 && attentionSessions.length === 0 ? (
             <EmptyState
               title="Nothing needs you"
               body="Failed, blocked, stalled and unverified work shows up here."
@@ -169,15 +171,13 @@ function Dashboard({ data }: { data: DashboardSummary }) {
                   onOpen={() => navigate({ name: "tasks", taskId: t.id, tab: "attention" })}
                 />
               ))}
-              {data.attentionSessions
-                .filter((s) => !s.taskId)
-                .map((s) => (
-                  <SessionRow
-                    key={s.id}
-                    session={s}
-                    onOpen={() => navigate({ name: "sessions", sessionId: s.id, tab: "attention" })}
-                  />
-                ))}
+              {attentionSessions.map((s) => (
+                <SessionRow
+                  key={s.id}
+                  session={s}
+                  onOpen={() => navigate({ name: "sessions", sessionId: s.id, tab: "attention" })}
+                />
+              ))}
             </ListBox>
           )}
           {reasons.length > 0 ? (

@@ -14,6 +14,7 @@ import {
   describeError,
   dismissStall,
   markStalled,
+  setStallAfter,
   getTaskSetupLog,
   interruptSession,
   launchSession,
@@ -89,6 +90,7 @@ function TaskBody({ task }: { task: TaskListItem }) {
           <Tabs.Content value="overview" className="flex max-w-[760px] flex-col gap-6 p-6">
             <Contract task={task} />
             <Worktree task={task} />
+            <StallSetting task={task} />
           </Tabs.Content>
           <Tabs.Content value="sessions" className="p-6">
             <TaskSessions task={task} />
@@ -501,6 +503,7 @@ function TaskSessions({ task }: { task: TaskListItem }) {
         <SessionRow
           key={s.id}
           session={s}
+          compact
           onOpen={() => navigate({ name: "sessions", sessionId: s.id, tab: "all" })}
         />
       ))}
@@ -578,4 +581,52 @@ function Changes({ task, diff }: { task: TaskListItem; diff: ReturnType<typeof u
   }
   if (!diff.data) return <QueryState query={diff} what="changes" />;
   return <DiffView diff={diff.data} />;
+}
+
+/** How long the task may be silent before AAOP suggests a stall (TDS §6.1). */
+export function StallSetting({ task }: { task: TaskListItem }) {
+  const client = useQueryClient();
+  const current = Math.round(task.stallAfterSeconds / 60);
+  const [minutes, setMinutes] = useState(String(current));
+  const value = Number(minutes);
+  const valid = Number.isInteger(value) && value >= 1 && value <= 1440;
+  const save = useMutation({
+    mutationFn: () => setStallAfter(task.id, value * 60),
+    onSettled: () => void client.invalidateQueries(),
+  });
+  return (
+    <section aria-label="Stall suggestion" className="flex flex-col gap-2">
+      <h3 className="heading m-0">Stall suggestion</h3>
+      <div className="small flex flex-wrap items-center gap-2 text-ink-muted">
+        <label htmlFor="stall-minutes">Suggest a stall after</label>
+        <input
+          id="stall-minutes"
+          className="ao-field"
+          style={{ width: 72 }}
+          inputMode="numeric"
+          value={minutes}
+          onChange={(e) => setMinutes(e.target.value)}
+        />
+        <span>
+          minutes without provider events, or after the same tool call three times in a row.
+        </span>
+        <Button
+          size="sm"
+          disabled={!valid || value === current || save.isPending}
+          onClick={() => save.mutate()}
+        >
+          Save
+        </Button>
+      </div>
+      {!valid ? <p className="small m-0 text-failed">Between 1 and 1440 minutes.</p> : null}
+      {save.isError ? (
+        <p role="alert" className="small m-0 text-failed">
+          {describeError(save.error)}
+        </p>
+      ) : null}
+      <p className="small m-0 text-ink-faint">
+        AAOP only suggests; you decide whether the task is stalled.
+      </p>
+    </section>
+  );
 }

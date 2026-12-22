@@ -182,6 +182,32 @@ pub fn sweep(db: &Db, sink: &dyn EventSink) -> AppResult<usize> {
     Ok(changed.len())
 }
 
+pub const MIN_STALL_AFTER: i64 = 60;
+pub const MAX_STALL_AFTER: i64 = 86_400;
+
+/// Changes how long a task may be silent before a stall is suggested.
+pub fn set_stall_after(conn: &mut Connection, task_id: &str, seconds: i64) -> AppResult<Task> {
+    if !(MIN_STALL_AFTER..=MAX_STALL_AFTER).contains(&seconds) {
+        return Err(AppError::InvalidInput(
+            "the stall threshold must be between 1 minute and 24 hours".into(),
+        ));
+    }
+    let before = tasks::get(conn, task_id)?;
+    let now = now_utc();
+    conn.execute(
+        "UPDATE tasks SET stall_after_seconds = ?2, updated_at = ?3 WHERE id = ?1",
+        params![task_id, seconds, now],
+    )?;
+    tasks::append_event(
+        conn,
+        task_id,
+        "task.stall_policy_changed",
+        &json!({ "from": before.stall_after_seconds, "to": seconds }),
+        &now,
+    )?;
+    tasks::get(conn, task_id)
+}
+
 pub fn dismiss(conn: &mut Connection, task_id: &str) -> AppResult<Task> {
     let now = now_utc();
     conn.execute(
@@ -246,4 +272,27 @@ pub fn mark_failed_after_check(
             processes_stopped: true,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infrastructure::database::test_support::{db, new_task};
+
+    #[test]
+    fn the_stall_threshold_is_bounded_and_saved() {
+        let mut conn = db();
+        let task = tasks::insert(&mut conn, &new_task("t", "o")).expect("task");
+        assert_eq!(task.stall_after_seconds, 600);
+        assert!(set_stall_after(&mut conn, &task.id, 59).is_err());
+        assert!(set_stall_after(&mut conn, &task.id, 86_401).is_err());
+        let saved = set_stall_after(&mut conn, &task.id, 60).expect("set");
+        assert_eq!(saved.stall_after_seconds, 60);
+        let events = tasks::list_events(&conn, &task.id).expect("events");
+        assert!(
+            events
+                .iter()
+                .any(|e| e.event_type == "task.stall_policy_changed")
+        );
+    }
 }

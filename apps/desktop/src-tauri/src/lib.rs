@@ -262,6 +262,7 @@ pub fn run() {
             commands::recovery::task_dismiss_stall,
             commands::recovery::task_mark_stalled,
             commands::recovery::task_mark_failed_after_check,
+            commands::recovery::task_set_stall_after,
             commands::observation::observation_status,
             commands::observation::observation_preview,
             commands::observation::observation_apply,

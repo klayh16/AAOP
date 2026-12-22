@@ -79,6 +79,20 @@ pub async fn task_mark_stalled(
     .await
 }
 
+/// How long the task may be silent before a stall is suggested (TDS §6.1).
+#[tauri::command]
+pub async fn task_set_stall_after(
+    supervisor: State<'_, Arc<Supervisor>>,
+    db: State<'_, Db>,
+    task_id: String,
+    seconds: i64,
+) -> Result<TaskListItem, ApiError> {
+    decide(&supervisor, &db, move |conn| {
+        stalls::set_stall_after(conn, &task_id, seconds)
+    })
+    .await
+}
+
 /// Closes a running task whose session ended without a confirmed outcome (TDS §12.1).
 #[tauri::command]
 pub async fn task_mark_failed_after_check(
