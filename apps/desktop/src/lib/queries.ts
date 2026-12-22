@@ -8,6 +8,8 @@ import {
   getTaskDiff,
   getTaskEvents,
   getWorktreeSetup,
+  getObservationDiagnostics,
+  getObservationStatus,
   getVerification,
   listApprovals,
   listVerificationCommands,
@@ -43,6 +45,7 @@ export const keys = {
   worktreeSetup: (projectId: string) => ["worktree-setup", projectId] as const,
   approvals: (filter: ApprovalFilter = {}) => ["approvals", filter] as const,
   verification: (taskId: string) => ["verification", taskId] as const,
+  observation: (projectId: string) => ["observation", projectId] as const,
   presets: (projectId: string) => ["presets", projectId] as const,
 };
 
@@ -81,6 +84,15 @@ export const useVerification = (taskId: string, watch = false) =>
     queryFn: () => getVerification(taskId),
     ...(watch ? { refetchInterval: 5000, refetchOnMount: "always" as const } : {}),
   });
+export const useObservationStatus = (projectId: string) =>
+  useQuery({
+    queryKey: keys.observation(projectId),
+    queryFn: () => getObservationStatus(projectId),
+    // The settings file can be edited outside AAOP.
+    refetchOnMount: "always",
+  });
+export const useObservationDiagnostics = () =>
+  useQuery({ queryKey: ["observation-diagnostics"], queryFn: getObservationDiagnostics });
 export const usePresets = (projectId: string) =>
   useQuery({
     queryKey: keys.presets(projectId),

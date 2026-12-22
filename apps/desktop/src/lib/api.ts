@@ -447,6 +447,61 @@ export function bridgeAvailable(installation: ProviderInstallation | undefined):
   return installation?.capabilities.capabilities?.approval_events === "supported";
 }
 
+// --- Claude Code external observation (TDS §7.5) ---
+
+export type IntegrationAction = "install" | "uninstall";
+export type IntegrationState =
+  "not_installed" | "installed" | "needs_repair" | "unsupported" | "settings_invalid";
+
+export interface IntegrationStatus {
+  state: IntegrationState;
+  settingsPath: string;
+  problem: string | null;
+  gitIgnored: boolean | null;
+}
+
+export interface IntegrationPreview {
+  action: IntegrationAction;
+  settingsPath: string;
+  before: string | null;
+  after: string | null;
+  beforeHash: string;
+  excludePath: string | null;
+  excludeLine: string | null;
+  changes: boolean;
+}
+
+export interface ObservationDiagnostics {
+  received: number;
+  rateLimited: number;
+  outsideProjects: number;
+  rejected: number;
+  invalid: number;
+}
+
+export function getObservationStatus(projectId: string): Promise<IntegrationStatus> {
+  return invoke<IntegrationStatus>("observation_status", { projectId });
+}
+
+export function previewObservation(
+  projectId: string,
+  action: IntegrationAction,
+): Promise<IntegrationPreview> {
+  return invoke<IntegrationPreview>("observation_preview", { projectId, action });
+}
+
+export function applyObservation(
+  projectId: string,
+  action: IntegrationAction,
+  beforeHash: string,
+): Promise<IntegrationStatus> {
+  return invoke<IntegrationStatus>("observation_apply", { projectId, action, beforeHash });
+}
+
+export function getObservationDiagnostics(): Promise<ObservationDiagnostics> {
+  return invoke<ObservationDiagnostics>("observation_diagnostics");
+}
+
 // --- Verification (TDS §11) ---
 
 export type VerificationStatus =

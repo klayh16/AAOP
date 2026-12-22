@@ -4,16 +4,13 @@ A local-first desktop command center for developers who run several AI coding ag
 
 ## Status
 
-**Milestone 5 done:**
-- Each project can have verification presets (an executable and its arguments, never a shell line). They run in the task's worktree when the agent finishes.
-- Every result is bound to a fingerprint of the files it ran on:
-  - when the files change afterwards, the result is shown as stale;
-  - a check that changes files itself is recorded as `mutated_artifact`, not as evidence.
-- A task succeeds only when every required check passed on the current files. A failed check makes it failed; a missing tool or broken environment makes it blocked.
-- Checks can be re-run. Accepting a task without checks needs a written note.
-- Milestones 1–4 provide tasks and sessions, detached Claude Code sessions, per-task worktrees, the operational UI and tool approvals.
+**Milestone 6 done:**
+- Opt-in observation of Claude Code sessions you start yourself. Install observer hooks per project from the Projects page. AAOP shows the exact change to `.claude/settings.local.json` first, and uninstall removes only its own entries.
+- Observed sessions appear in Agent sessions with their prompts, tool calls and turn/session end. AAOP never claims to control them: there is no Stop or Resume.
+- The hooks are the AAOP app in observer mode (ADR-019). They run in the background, always succeed and print nothing, so Claude Code is never blocked, even when AAOP is closed.
+- Milestones 1–5 provide tasks and sessions, detached Claude Code sessions, per-task worktrees, the operational UI, tool approvals and verification bound to artifact fingerprints.
 
-Next: Milestone 6. See §19 of the design.
+Next: Milestone 7 (recovery, checkpoints and resume). See §19 of the design.
 
 For tests and demos, a debug build reads `AAOP_DATA_DIR` to use a separate data folder; release builds ignore it.
 

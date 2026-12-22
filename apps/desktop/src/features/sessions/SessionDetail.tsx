@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useApp } from "../../app/store";
 import { ActionBar, type Action } from "../../components/aaop/ActionBar";
 import { Chip, Segmented } from "../../components/aaop/Controls";
@@ -20,12 +20,15 @@ import { useApprovals, useSession, useSessionEvents } from "../../lib/queries";
 import { approvalInput, remaining, useNow } from "../../components/aaop/ApprovalCard";
 import { ACTIVE_SESSION_STATUSES, includes } from "../../lib/status";
 
-type TimelineFilter = "all" | "tools" | "messages" | "app";
+type TimelineFilter = "all" | "tools" | "messages" | "app" | "hooks";
 
-export function matchesFilter(event: AgentEvent, filter: TimelineFilter): boolean {
+export function matchesFilter(event: AgentEvent, filter: TimelineFilter, managed = true): boolean {
   switch (filter) {
     case "all":
-      return true;
+      // A managed session's hook events repeat what its own stream says; see "Hooks".
+      return event.source !== "hook" || !managed;
+    case "hooks":
+      return event.source === "hook";
     case "tools":
       return event.eventType.startsWith("tool.");
     case "messages":
@@ -102,7 +105,9 @@ function SessionBody({ session }: { session: SessionListItem }) {
     onSettled: () => void client.invalidateQueries(),
   });
   const live = includes(ACTIVE_SESSION_STATUSES, session.status);
-  const shown = (events.data ?? []).filter((e) => matchesFilter(e, filter));
+  const observed = session.origin !== "managed";
+  const shown = (events.data ?? []).filter((e) => matchesFilter(e, filter, !observed));
+  const hasHooks = (events.data ?? []).some((e) => e.source === "hook");
   const usage = session.usage as {
     estimated_cost_usd?: number | null;
     num_turns?: number | null;
@@ -154,7 +159,11 @@ function SessionBody({ session }: { session: SessionListItem }) {
         <div className="mx-6 mt-4">
           <EmptyState
             kind="stale"
-            title="AAOP could not confirm how this session ended. Its outcome is unknown until you check its log and worktree."
+            title={
+              observed
+                ? "No hook events for 10 minutes in the middle of a turn. AAOP cannot see the process, so it does not know whether the session is still working."
+                : "AAOP could not confirm how this session ended. Its outcome is unknown until you check its log and worktree."
+            }
           />
         </div>
       ) : null}
@@ -180,6 +189,7 @@ function SessionBody({ session }: { session: SessionListItem }) {
                   { value: "tools", label: "Tools" },
                   { value: "messages", label: "Messages" },
                   { value: "app", label: "App" },
+                  ...(hasHooks && !observed ? [{ value: "hooks" as const, label: "Hooks" }] : []),
                 ]}
               />
             </div>
@@ -196,16 +206,38 @@ function SessionBody({ session }: { session: SessionListItem }) {
             )}
           </section>
           <section className="flex min-w-0 flex-col gap-4">
-            <div className="flex flex-col gap-2">
-              <h2 className="heading m-0">Log</h2>
-              <LogViewer
-                sessionId={session.id}
-                stdoutPath={session.stdoutLogPath}
-                stdoutOffset={session.stdoutOffset}
-                stderrOffset={session.stderrOffset}
-                live={live}
-              />
-            </div>
+            {observed ? (
+              <Card label="Observed session" className="gap-2">
+                <h2 className="heading m-0">Observed through hooks</h2>
+                <p className="small m-0 text-ink-muted">
+                  This session was started outside AAOP. AAOP sees what Claude Code's hooks report
+                  (prompts, tool calls, turn and session end) and cannot stop, resume or send it
+                  instructions. The full conversation is in Claude Code's transcript.
+                </p>
+                <KeyValues
+                  items={[
+                    [
+                      "Transcript",
+                      <span key="t" className="mono-small break-all">
+                        {homePath(session.transcriptPath) || "—"}
+                      </span>,
+                    ],
+                    ["Last event", <span key="l">{clock(session.lastActivityAt)}</span>],
+                  ]}
+                />
+              </Card>
+            ) : (
+              <div className="flex flex-col gap-2">
+                <h2 className="heading m-0">Log</h2>
+                <LogViewer
+                  sessionId={session.id}
+                  stdoutPath={session.stdoutLogPath}
+                  stdoutOffset={session.stdoutOffset}
+                  stderrOffset={session.stderrOffset}
+                  live={live}
+                />
+              </div>
+            )}
             <Card label="Diagnostics" className="gap-2">
               <h2 className="heading m-0">Diagnostics</h2>
               <KeyValues
@@ -219,9 +251,11 @@ function SessionBody({ session }: { session: SessionListItem }) {
                   [
                     "Process",
                     <span key="pr" className="mono-small">
-                      {session.processId
-                        ? `pid ${session.processId} · pgid ${session.processGroupId ?? "—"} · started ${clock(session.processStartedAt)}`
-                        : "not recorded"}
+                      {observed
+                        ? "not owned by AAOP"
+                        : session.processId
+                          ? `pid ${session.processId} · pgid ${session.processGroupId ?? "—"} · started ${clock(session.processStartedAt)}`
+                          : "not recorded"}
                     </span>,
                   ],
                   [
@@ -230,28 +264,39 @@ function SessionBody({ session }: { session: SessionListItem }) {
                       {homePath(session.workingDirectory)}
                     </span>,
                   ],
-                  [
-                    "Log offsets",
-                    <span key="o" className="mono-small">
-                      stdout {session.stdoutOffset} · stderr {session.stderrOffset}
-                    </span>,
-                  ],
+                  ...(observed
+                    ? []
+                    : ([
+                        [
+                          "Log offsets",
+                          <span key="o" className="mono-small">
+                            stdout {session.stdoutOffset} · stderr {session.stderrOffset}
+                          </span>,
+                        ],
+                      ] as [string, ReactNode][])),
                   [
                     "Permissions",
-                    session.permissionBridge === "aaop_mcp"
-                      ? "Asks in AAOP Approvals (permission bridge)"
-                      : session.permissionBridge === "static"
-                        ? "Static policy (no prompts)"
-                        : "None",
+                    observed
+                      ? "Claude Code's own prompts; not routed through AAOP"
+                      : session.permissionBridge === "aaop_mcp"
+                        ? "Asks in AAOP Approvals (permission bridge)"
+                        : session.permissionBridge === "static"
+                          ? "Static policy (no prompts)"
+                          : "None",
                   ],
                   ["Duration", duration(session.startedAt ?? session.createdAt, session.endedAt)],
-                  ["Exit code", session.exitCode ?? (session.endedAt ? "unknown" : "—")],
-                  [
-                    "Estimated cost",
-                    usage?.estimated_cost_usd !== undefined && usage.estimated_cost_usd !== null
-                      ? `$${usage.estimated_cost_usd.toFixed(2)} provider-reported estimate`
-                      : "reported at the end of the run",
-                  ],
+                  ...(observed
+                    ? []
+                    : ([
+                        ["Exit code", session.exitCode ?? (session.endedAt ? "unknown" : "—")],
+                        [
+                          "Estimated cost",
+                          usage?.estimated_cost_usd !== undefined &&
+                          usage.estimated_cost_usd !== null
+                            ? `$${usage.estimated_cost_usd.toFixed(2)} provider-reported estimate`
+                            : "reported at the end of the run",
+                        ],
+                      ] as [string, ReactNode][])),
                   [
                     "Survives quit",
                     session.controlMode === "owned_process"

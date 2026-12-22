@@ -9,6 +9,7 @@ import { StatusBadge } from "../../components/aaop/Status";
 import { addProject, describeError, type Project } from "../../lib/api";
 import { homePath } from "../../lib/format";
 import { useProjects, useSessions, useTasks } from "../../lib/queries";
+import { ObservationCard } from "./ObservationCard";
 import { VerificationPresets } from "./VerificationPresets";
 import { WorktreeSetupCard } from "./WorktreeSetupCard";
 
@@ -147,6 +148,7 @@ function ProjectDetail({ project }: { project: Project }) {
               </p>
             </section>
           )}
+          <ObservationCard project={project} />
           <section className="col-span-full flex min-w-0 flex-col gap-2">
             <SectionHead title="Tasks" meta={tasks.data?.length ?? ""} />
             {tasks.data && tasks.data.length === 0 ? (

@@ -402,6 +402,15 @@ impl ObservationService {
                     self.create_observed(conn, &project, &provider_session, &cwd, &payload)?
                 }
             };
+            // Named after its first prompt once one is seen (SessionStart arrives first).
+            if session.origin == SessionOrigin::Observed
+                && let Some(prompt) = text(&payload, "prompt").map(|p| short(&p, 80)).filter(|p| !p.is_empty())
+            {
+                conn.execute(
+                    "UPDATE agent_sessions SET title = ?2 WHERE id = ?1 AND title LIKE 'Claude Code in %'",
+                    params![session.id, prompt],
+                )?;
+            }
             let task_id = sessions::primary_task_id(conn, &session.id)?;
             let event = match dropped_warning {
                 Some(n) => NewAgentEvent {

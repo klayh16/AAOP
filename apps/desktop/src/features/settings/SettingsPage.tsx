@@ -7,7 +7,7 @@ import { Card, Field, KeyValues, PageHeader, Title } from "../../components/aaop
 import { StatusBadge } from "../../components/aaop/Status";
 import { describeError, detectProviders } from "../../lib/api";
 import { ago, homePath } from "../../lib/format";
-import { useProviders } from "../../lib/queries";
+import { useObservationDiagnostics, useProviders } from "../../lib/queries";
 
 export function SettingsPage() {
   const providers = useProviders();
@@ -110,6 +110,7 @@ export function SettingsPage() {
               </div>
             ))}
           </Card>
+          <ObservationDiagnosticsCard />
           <Card label="Appearance">
             <h2 className="heading m-0">Appearance</h2>
             <Field label="Theme" htmlFor="theme">
@@ -129,5 +130,30 @@ export function SettingsPage() {
         </div>
       </div>
     </>
+  );
+}
+
+/** Hook events AAOP received or dropped since it started (TDS §7.5). */
+function ObservationDiagnosticsCard() {
+  const d = useObservationDiagnostics();
+  return (
+    <Card label="Observation">
+      <h2 className="heading m-0">Observed sessions</h2>
+      <p className="small m-0 text-ink-muted">
+        Hook events from Claude Code sessions started outside AAOP, since AAOP started. Turn
+        observation on per project in Projects.
+      </p>
+      <QueryState query={d} what="observation counters" />
+      {d.data ? (
+        <KeyValues
+          items={[
+            ["Received", String(d.data.received)],
+            ["Dropped: rate limit", String(d.data.rateLimited)],
+            ["Dropped: folder not in a project", String(d.data.outsideProjects)],
+            ["Dropped: too large or malformed", String(d.data.rejected + d.data.invalid)],
+          ]}
+        />
+      ) : null}
+    </Card>
   );
 }

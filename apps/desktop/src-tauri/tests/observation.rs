@@ -220,6 +220,15 @@ fn an_external_session_is_observed_but_never_controlled() {
         json!({"prompt": "add a test", "prompt_id": "p1"}),
     ));
     wait_status(&env, &session.id, SessionStatus::Running);
+    let named = env
+        .db
+        .with(|conn| sessions::get(conn, &session.id))
+        .expect("get");
+    assert_eq!(
+        named.title.as_deref(),
+        Some("add a test"),
+        "named after its first prompt"
+    );
     env.hook(&payload("PreToolUse", "ext-1", &cwd, json!({"tool_name": "Write", "tool_use_id": "t1", "prompt_id": "p1", "tool_input": {"file_path": "a.txt"}})));
     env.hook(&payload(
         "Stop",
