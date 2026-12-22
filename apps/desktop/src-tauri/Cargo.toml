@@ -52,6 +52,11 @@ path = "tests/conversation.rs"
 required-features = ["fake-provider"]
 
 [[test]]
+name = "plans"
+path = "tests/plans.rs"
+required-features = ["fake-provider"]
+
+[[test]]
 name = "providers"
 path = "tests/providers.rs"
 required-features = ["fake-provider"]

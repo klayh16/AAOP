@@ -345,6 +345,8 @@ pub struct Task {
     pub stall_reason: Option<String>,
     pub stall_dismissed_at: Option<String>,
     pub provider: crate::domain::session::Provider,
+    /// The worktree is created from this commit instead of the repository HEAD (plan steps).
+    pub start_from_ref: Option<String>,
 }
 
 /// Input for `task_create` (TDS §14.3).

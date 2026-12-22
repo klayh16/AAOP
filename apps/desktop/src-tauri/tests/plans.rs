@@ -1,0 +1,641 @@
+//! Plans (ADR-022): steps run in dependency order, in parallel up to `max_parallel`, each in its
+//! own worktree started from the plan branch; the user merges each checked step and approves
+//! each milestone. The repository's own branch is never touched.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use aaop_desktop_lib::application::plans::{PlanDetail, PlanService};
+use aaop_desktop_lib::application::projects as project_service;
+use aaop_desktop_lib::application::sessions::{EventSink, Supervisor};
+use aaop_desktop_lib::application::verification::VerificationService;
+use aaop_desktop_lib::domain::entities::{AgentEvent, VerificationCommandInput};
+use aaop_desktop_lib::domain::plan::{
+    MilestoneOutline, NewPlan, PlanOutline, PlanStatus, StepOutline, StepStatus,
+};
+use aaop_desktop_lib::domain::session::{AgentSession, Provider};
+use aaop_desktop_lib::domain::task::{Task, TaskStatus};
+use aaop_desktop_lib::infrastructure::database::{self, Db, providers, tasks, verification};
+use aaop_desktop_lib::providers::adapter_for;
+
+const FAKE: &str = env!("CARGO_BIN_EXE_aaop-fake-provider");
+const TIMEOUT: Duration = Duration::from_secs(40);
+
+struct Quiet;
+impl EventSink for Quiet {
+    fn session_updated(&self, _: &AgentSession) {}
+    fn agent_event(&self, _: &AgentEvent) {}
+    fn task_updated(&self, _: &Task) {}
+}
+
+struct Env {
+    dir: tempfile::TempDir,
+    db: Db,
+    sup: Arc<Supervisor>,
+    verifier: Arc<VerificationService>,
+    plans: Arc<PlanService>,
+    project_id: String,
+    repo: PathBuf,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn services(db: &Db, data: &Path) -> (Arc<Supervisor>, Arc<VerificationService>, Arc<PlanService>) {
+    let sup = Supervisor::new(db.clone(), Arc::new(Quiet), data);
+    let verifier = VerificationService::new(db.clone(), Arc::new(Quiet), data);
+    sup.set_verifier(verifier.clone());
+    let plans = PlanService::new(db.clone(), Arc::clone(&sup), Arc::new(Quiet), data);
+    (sup, verifier, plans)
+}
+
+/// `check`: the preset every step must pass (executable and arguments).
+fn setup(check: &[&str]) -> Env {
+    let dir = tempfile::tempdir().expect("tmp");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).expect("repo");
+    std::fs::write(repo.join("README.md"), "hi\n").expect("readme");
+    std::fs::write(repo.join("DESIGN.md"), "# Design\n").expect("design");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "fixture@example.invalid"]);
+    git(&repo, &["config", "user.name", "fixture"]);
+    git(&repo, &["config", "core.excludesFile", "/dev/null"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    let db = Db::new(database::open(&dir.path().join("aaop.db")).expect("db"));
+    let project_id = db
+        .with(|conn| project_service::add(conn, &repo.to_string_lossy()))
+        .expect("project")
+        .id;
+    let probe = adapter_for(Provider::ClaudeCode)
+        .expect("adapter")
+        .probe(Path::new(FAKE));
+    db.with(|conn| {
+        providers::upsert(
+            conn,
+            Provider::ClaudeCode,
+            FAKE,
+            probe.version.as_deref(),
+            probe.availability,
+            &serde_json::to_value(&probe).expect("json"),
+        )
+    })
+    .expect("installation");
+    if !check.is_empty() {
+        db.with(|conn| {
+            verification::save_command(
+                conn,
+                &project_id,
+                &VerificationCommandInput {
+                    id: None,
+                    name: "check".into(),
+                    executable: check[0].into(),
+                    args: check[1..].iter().map(|a| (*a).to_owned()).collect(),
+                    relative_cwd: ".".into(),
+                    timeout_seconds: 30,
+                    required: true,
+                },
+            )
+        })
+        .expect("preset");
+    }
+    let (sup, verifier, plans) = services(&db, &dir.path().join("data"));
+    Env {
+        dir,
+        db,
+        sup,
+        verifier,
+        plans,
+        project_id,
+        repo,
+    }
+}
+
+fn step(key: &str, objective: &str, deps: &[&str]) -> StepOutline {
+    StepOutline {
+        key: key.into(),
+        title: format!("Step {key}"),
+        objective: objective.into(),
+        sections: vec!["§1".into()],
+        acceptance_criteria: vec![format!("{key} is done")],
+        depends_on: deps.iter().map(|d| (*d).to_owned()).collect(),
+        ..StepOutline::default()
+    }
+}
+
+fn outline(milestones: Vec<(&str, Vec<StepOutline>)>) -> PlanOutline {
+    PlanOutline {
+        milestones: milestones
+            .into_iter()
+            .map(|(name, steps)| MilestoneOutline {
+                name: name.into(),
+                steps,
+            })
+            .collect(),
+    }
+}
+
+impl Env {
+    fn plan(&self, notes: &str, max_parallel: i64) -> String {
+        self.plans
+            .create(NewPlan {
+                project_id: self.project_id.clone(),
+                title: "Build it".into(),
+                source_path: "DESIGN.md".into(),
+                notes: notes.into(),
+                provider: Provider::ClaudeCode,
+                max_parallel,
+                max_auto_retries: 2,
+            })
+            .expect("plan")
+            .id
+    }
+
+    fn detail(&self, id: &str) -> PlanDetail {
+        self.plans.detail(id).expect("detail")
+    }
+
+    fn step_status(&self, id: &str, key: &str) -> StepStatus {
+        self.detail(id)
+            .steps
+            .iter()
+            .find(|s| s.key == key)
+            .expect("step")
+            .status
+    }
+
+    fn step_id(&self, id: &str, key: &str) -> String {
+        self.detail(id)
+            .steps
+            .into_iter()
+            .find(|s| s.key == key)
+            .expect("step")
+            .id
+    }
+
+    fn task(&self, plan: &str, key: &str) -> Task {
+        let task_id = self
+            .detail(plan)
+            .steps
+            .into_iter()
+            .find(|s| s.key == key)
+            .and_then(|s| s.task_id)
+            .expect("task");
+        self.db.with(|c| tasks::get(c, &task_id)).expect("task")
+    }
+
+    /// Runs the orchestrator until `done` holds.
+    fn until(&self, plan: &str, what: &str, done: impl Fn(&PlanDetail) -> bool) -> PlanDetail {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.plans.reconcile(plan).expect("reconcile");
+            let d = self.detail(plan);
+            let verifying = d
+                .steps
+                .iter()
+                .filter_map(|s| s.task_id.as_deref())
+                .any(|t| self.verifier.is_running(t));
+            if done(&d) && !verifying {
+                return d;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waiting for {what}: plan {:?} ({:?}), steps {:?}",
+                d.plan.status,
+                d.plan.status_reason,
+                d.steps
+                    .iter()
+                    .map(|s| (s.key.clone(), s.status, s.status_reason.clone()))
+                    .collect::<Vec<_>>()
+            );
+            std::thread::sleep(Duration::from_millis(60));
+        }
+    }
+
+    fn statuses(d: &PlanDetail, keys: &[&str], want: StepStatus) -> bool {
+        keys.iter()
+            .all(|k| d.steps.iter().any(|s| &s.key == k && s.status == want))
+    }
+}
+
+#[test]
+fn independent_steps_run_together_and_a_dependent_step_sees_both_after_the_merges() {
+    let env = setup(&["true"]);
+    let main_before = git(&env.repo, &["rev-parse", "main"]);
+    let id = env.plan("", 2);
+    let o = outline(vec![
+        (
+            "M1",
+            vec![
+                step("a", "scenario=ok write=a.txt hold=300", &[]),
+                step("b", "scenario=ok write=b.txt hold=300", &[]),
+            ],
+        ),
+        (
+            "M2",
+            vec![step("c", "scenario=ok write=c.txt", &["a", "b"])],
+        ),
+    ]);
+    let saved = env.plans.save_outline(&id, &o).expect("save");
+    assert!(saved.problems.is_empty(), "{:?}", saved.problems);
+    let started = env.plans.approve(&id).expect("approve");
+    assert_eq!(started.plan.status, PlanStatus::Active);
+    assert!(
+        Env::statuses(&started, &["a", "b"], StepStatus::Running),
+        "both independent steps start at once"
+    );
+    assert_eq!(env.step_status(&id, "c"), StepStatus::Pending);
+    let c = env.task(&id, "c");
+    assert_eq!(c.status, TaskStatus::Ready);
+    assert!(
+        env.sup
+            .launch(aaop_desktop_lib::application::sessions::LaunchInput {
+                project_id: env.project_id.clone(),
+                task_id: Some(c.id.clone()),
+                prompt: String::new(),
+                installation_id: None,
+                resume: false,
+            })
+            .is_err(),
+        "a pending step cannot be launched by hand"
+    );
+
+    let d = env.until(&id, "a and b checked", |d| {
+        Env::statuses(d, &["a", "b"], StepStatus::AwaitingMerge)
+    });
+    assert_eq!(
+        env.step_status(&id, "c"),
+        StepStatus::Pending,
+        "not before the merges"
+    );
+    let a_tree = PathBuf::from(env.task(&id, "a").worktree_path.expect("a worktree"));
+    assert!(a_tree.join("a.txt").is_file() && !a_tree.join("b.txt").exists());
+    let plan_tree = PathBuf::from(d.plan.worktree_path.clone().expect("plan worktree"));
+    let branch = d.plan.branch_name.clone().expect("branch");
+    assert!(branch.starts_with("aaop/plan-"));
+
+    env.plans
+        .merge_step(&env.step_id(&id, "a"))
+        .expect("merge a");
+    let d = env
+        .plans
+        .merge_step(&env.step_id(&id, "b"))
+        .expect("merge b");
+    assert!(Env::statuses(&d, &["a", "b"], StepStatus::Merged));
+    assert!(plan_tree.join("a.txt").is_file() && plan_tree.join("b.txt").is_file());
+    assert!(
+        a_tree.join("a.txt").is_file(),
+        "the step's worktree is untouched"
+    );
+    assert_eq!(
+        git(&a_tree, &["status", "--porcelain"]),
+        "?? a.txt",
+        "its files are still uncommitted, as the agent left them"
+    );
+
+    // The milestone waits for the user; the next one does not start by itself.
+    let d = env.until(&id, "milestone review", |d| {
+        d.plan.status == PlanStatus::MilestoneReview
+    });
+    assert_eq!(
+        d.steps.iter().find(|s| s.key == "c").expect("c").status,
+        StepStatus::Pending
+    );
+    assert!(
+        env.plans.merge_step(&env.step_id(&id, "c")).is_err(),
+        "nothing to merge yet"
+    );
+
+    env.plans.approve_milestone(&id).expect("approve M1");
+    env.until(&id, "c checked", |d| {
+        Env::statuses(d, &["c"], StepStatus::AwaitingMerge)
+    });
+    let c_tree = PathBuf::from(env.task(&id, "c").worktree_path.expect("c worktree"));
+    assert!(
+        c_tree.join("a.txt").is_file() && c_tree.join("b.txt").is_file(),
+        "c starts from the plan branch with both merges"
+    );
+    env.plans
+        .merge_step(&env.step_id(&id, "c"))
+        .expect("merge c");
+    env.until(&id, "final review", |d| {
+        d.plan.status == PlanStatus::MilestoneReview
+    });
+    let done = env.plans.approve_milestone(&id).expect("approve M2");
+    assert_eq!(done.plan.status, PlanStatus::Done);
+    assert!(plan_tree.join("c.txt").is_file());
+    assert_eq!(
+        git(&env.repo, &["rev-parse", "main"]),
+        main_before,
+        "main is never touched"
+    );
+    assert_eq!(
+        git(&env.repo, &["log", "--format=%s", &branch, "-1"]),
+        "Merge plan step c: Step c"
+    );
+}
+
+#[test]
+fn max_parallel_limits_how_many_steps_run() {
+    let env = setup(&["true"]);
+    let id = env.plan("", 1);
+    let o = outline(vec![(
+        "M1",
+        vec![
+            step("a", "scenario=ok hold=300", &[]),
+            step("b", "scenario=ok hold=300", &[]),
+        ],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    let d = env.plans.approve(&id).expect("approve");
+    let running = d
+        .steps
+        .iter()
+        .filter(|s| s.status == StepStatus::Running)
+        .count();
+    assert_eq!(running, 1);
+    env.until(&id, "both checked", |d| {
+        Env::statuses(d, &["a", "b"], StepStatus::AwaitingMerge)
+    });
+}
+
+#[test]
+fn a_draft_with_problems_cannot_be_approved() {
+    let env = setup(&[]);
+    let id = env.plan("", 2);
+    let o = outline(vec![(
+        "M1",
+        vec![step("a", "x", &["b"]), step("b", "y", &["a"])],
+    )]);
+    let d = env.plans.save_outline(&id, &o).expect("saved anyway");
+    assert_eq!(d.problems.len(), 1, "{:?}", d.problems);
+    assert!(env.plans.approve(&id).is_err());
+    assert_eq!(env.detail(&id).plan.status, PlanStatus::Draft);
+}
+
+#[test]
+fn the_planning_agent_proposes_the_outline_read_only() {
+    let env = setup(&[]);
+    let plan = outline(vec![
+        ("M1 Base", vec![step("m1-a", "first", &[])]),
+        ("M2 More", vec![step("m2-a", "second", &["m1-a"])]),
+    ]);
+    std::fs::write(
+        env.repo.join("aaop-plan.json"),
+        serde_json::to_string(&plan).expect("json"),
+    )
+    .expect("plan file");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let argv_name = format!("aaop-plan-argv-{}-{nanos}.txt", std::process::id());
+    let id = env.plan(&format!("scenario=plan argv={argv_name}"), 2);
+    let drafting = env.plans.start_drafting(&id).expect("draft");
+    assert_eq!(drafting.status, PlanStatus::Drafting);
+    let d = env.until(&id, "the proposal", |d| d.plan.status == PlanStatus::Draft);
+    assert_eq!(d.milestones.len(), 2);
+    assert_eq!(d.milestones[0].name, "M1 Base");
+    assert_eq!(d.steps.len(), 2);
+    assert_eq!(d.steps[1].depends_on, vec!["m1-a".to_owned()]);
+    assert!(d.problems.is_empty());
+    assert!(
+        d.plan
+            .status_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("Proposed")
+    );
+
+    let path = std::env::temp_dir().join(&argv_name);
+    let argv = std::fs::read_to_string(&path).expect("argv");
+    let _ = std::fs::remove_file(&path);
+    assert!(argv.contains("DESIGN.md"), "the prompt names the document");
+    let disallowed = argv
+        .lines()
+        .skip_while(|l| !l.to_lowercase().contains("disallowed"))
+        .take(6)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        disallowed.contains("Write") && disallowed.contains("Bash"),
+        "{argv}"
+    );
+}
+
+#[test]
+fn conflicting_steps_stop_at_the_merge_and_the_agent_is_asked_to_resolve() {
+    let env = setup(&["true"]);
+    let id = env.plan("", 2);
+    let o = outline(vec![(
+        "M1",
+        vec![
+            step("a", "scenario=ok write=same.txt", &[]),
+            step("b", "scenario=ok write=same.txt", &[]),
+        ],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    env.until(&id, "both checked", |d| {
+        Env::statuses(d, &["a", "b"], StepStatus::AwaitingMerge)
+    });
+    env.plans
+        .merge_step(&env.step_id(&id, "a"))
+        .expect("merge a");
+    let d = env
+        .plans
+        .merge_step(&env.step_id(&id, "b"))
+        .expect("merge b runs");
+    let b = d.steps.iter().find(|s| s.key == "b").expect("b");
+    assert_eq!(b.status, StepStatus::Conflict);
+    assert!(
+        b.status_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("same.txt")
+    );
+    let plan_tree = PathBuf::from(d.plan.worktree_path.clone().expect("tree"));
+    assert!(
+        git(&plan_tree, &["status", "--porcelain"]).is_empty(),
+        "the aborted merge leaves the plan branch clean"
+    );
+
+    let sessions_before = env.task(&id, "b").attempts_used;
+    env.plans
+        .resolve_conflict(&env.step_id(&id, "b"))
+        .expect("resolve");
+    assert_eq!(env.step_status(&id, "b"), StepStatus::Running);
+    assert!(env.task(&id, "b").attempts_used > sessions_before);
+    env.until(&id, "b back for merging", |d| {
+        Env::statuses(d, &["b"], StepStatus::AwaitingMerge)
+    });
+}
+
+#[test]
+fn failed_checks_and_unchecked_steps_need_the_user() {
+    let env = setup(&["test", "-f", "ok.txt"]);
+    let id = env.plan("", 2);
+    let o = outline(vec![(
+        "M1",
+        vec![
+            step("good", "scenario=ok write=ok.txt", &[]),
+            step("bad", "scenario=ok write=other.txt", &[]),
+        ],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    let d = env.until(&id, "results", |d| {
+        Env::statuses(d, &["good"], StepStatus::AwaitingMerge)
+            && Env::statuses(d, &["bad"], StepStatus::NeedsYou)
+    });
+    let bad = d.steps.iter().find(|s| s.key == "bad").expect("bad");
+    assert!(
+        bad.status_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("failed"),
+        "{:?}",
+        bad.status_reason
+    );
+    assert_eq!(env.task(&id, "bad").status, TaskStatus::Failed);
+
+    // Skipping the failed step lets the milestone finish.
+    env.plans
+        .merge_step(&env.step_id(&id, "good"))
+        .expect("merge");
+    env.plans.skip_step(&env.step_id(&id, "bad")).expect("skip");
+    env.until(&id, "milestone review", |d| {
+        d.plan.status == PlanStatus::MilestoneReview
+    });
+}
+
+#[test]
+fn while_paused_a_finished_turn_waits_for_the_user_and_nothing_new_starts() {
+    let env = setup(&["true"]);
+    let id = env.plan("", 1);
+    let o = outline(vec![(
+        "M1",
+        vec![
+            step("a", "scenario=ok hold=400", &[]),
+            step("b", "scenario=ok", &[]),
+        ],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    env.plans.pause(&id, true).expect("pause");
+    let d = env.until(&id, "a waits", |d| {
+        Env::statuses(d, &["a"], StepStatus::WithYou)
+    });
+    assert_eq!(
+        d.steps.iter().find(|s| s.key == "b").expect("b").status,
+        StepStatus::Pending
+    );
+    let a = env.task(&id, "a");
+    assert_eq!(a.status, TaskStatus::WaitingForInput);
+
+    // The user talks to the agent; the orchestrator keeps out even after resuming the plan.
+    env.sup
+        .follow_up(&a.id, "One more thing.")
+        .expect("follow up");
+    env.plans.pause(&id, false).expect("resume");
+    env.until(&id, "a waits again", |d| {
+        Env::statuses(d, &["a"], StepStatus::WithYou)
+            && env.task(&id, "a").status == TaskStatus::WaitingForInput
+    });
+    env.sup.finish(&a.id).expect("the user finishes");
+    env.until(&id, "a checked", |d| {
+        Env::statuses(d, &["a"], StepStatus::AwaitingMerge)
+    });
+}
+
+#[test]
+fn the_plan_carries_on_after_a_restart() {
+    let env = setup(&["true"]);
+    let id = env.plan("", 2);
+    let o = outline(vec![(
+        "M1",
+        vec![
+            step("a", "scenario=ok hold=1500", &[]),
+            step("b", "scenario=ok hold=1500", &[]),
+        ],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+
+    // AAOP restarts while both agents work: new services over the same database.
+    let (sup, verifier, plans) = services(&env.db, &env.dir.path().join("data"));
+    sup.recover().expect("recover");
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        plans.reconcile(&id).expect("reconcile");
+        let d = plans.detail(&id).expect("detail");
+        let busy = d
+            .steps
+            .iter()
+            .filter_map(|s| s.task_id.as_deref())
+            .any(|t| verifier.is_running(t));
+        if Env::statuses(&d, &["a", "b"], StepStatus::AwaitingMerge) && !busy {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{:?}",
+            d.steps.iter().map(|s| s.status).collect::<Vec<_>>()
+        );
+        std::thread::sleep(Duration::from_millis(60));
+    }
+}
+
+#[test]
+fn cancelling_stops_the_agents_and_cancels_what_is_left() {
+    let env = setup(&["true"]);
+    let id = env.plan("", 1);
+    let o = outline(vec![(
+        "M1",
+        vec![
+            step("a", "scenario=hang", &[]),
+            step("b", "scenario=ok", &[]),
+        ],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    let d = env.plans.cancel(&id).expect("cancel");
+    assert_eq!(d.plan.status, PlanStatus::Cancelled);
+    assert!(d.steps.iter().all(|s| s.status == StepStatus::Cancelled));
+    assert_eq!(env.task(&id, "a").status, TaskStatus::Cancelled);
+    // The running agent was stopped, not left behind.
+    let a = env.task(&id, "a");
+    let session_id = env
+        .db
+        .with(|c| {
+            aaop_desktop_lib::infrastructure::database::sessions::primary_session_id(c, &a.id)
+        })
+        .expect("q")
+        .expect("session");
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let s = env
+            .db
+            .with(|c| aaop_desktop_lib::infrastructure::database::sessions::get(c, &session_id))
+            .expect("session");
+        if s.status.is_terminal() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{:?}", s.status);
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    assert_eq!(env.task(&id, "b").status, TaskStatus::Cancelled);
+}

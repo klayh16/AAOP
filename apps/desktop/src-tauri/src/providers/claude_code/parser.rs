@@ -336,6 +336,7 @@ fn result(value: &Value, ctx: &Ctx<'_>) -> ParsedLine {
                 "result": truncate(text, TEXT_CHARS),
                 // Parsed before the text is shortened: the block comes last (TDS §5.12).
                 "aaop_checkpoint": super::checkpoint_block::extract(text),
+                "aaop_blocks": super::checkpoint_block::other_blocks(text),
             }),
         )],
         provider_session_id: str_at(value, "session_id").map(str::to_owned),

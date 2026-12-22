@@ -236,7 +236,7 @@ fn task_launch_drives_the_task() {
     assert!(
         matches!(
             running.status,
-            TaskStatus::Running | TaskStatus::CompletedUnverified
+            TaskStatus::Running | TaskStatus::WaitingForInput
         ),
         "{:?}",
         running.status

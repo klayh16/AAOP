@@ -22,6 +22,10 @@
 //! `write=<file>` (any scenario) first writes `<file>` in the working directory, so tests can
 //! check which worktree a session ran in. `hold=<ms>` waits before the final result.
 //!
+//! Milestone 9:
+//! - `plan`: a planning agent: reports the outline in `aaop-plan.json` (working directory) as an
+//!   `aaop_plan` block
+//!
 //! Milestone 7:
 //! - `checkpoint`: like `ok`, with an `aaop_checkpoint` block at the end of the result text
 //! - `repeat`: the same tool call three times, then hangs (a stall)
@@ -170,6 +174,13 @@ fn main() {
                 false,
                 r#"Done.\n```aaop_checkpoint\n{\"confirmed\": [\"parser handles empty input\"], \"rejected_hypotheses\": [\"the cache is stale\"], \"next_steps\": [\"add a test for unicode\"], \"open_questions\": [\"is the limit 10 or 20?\"]}\n```"#,
             );
+        }
+        "plan" => {
+            out.init();
+            let plan = std::fs::read_to_string("aaop-plan.json").unwrap_or_else(|_| "{}".into());
+            let text = format!("Here is the plan.\n```aaop_plan\n{}\n```", plan.trim());
+            let quoted = serde_json::to_string(&text).unwrap_or_default();
+            out.result_text(false, &quoted[1..quoted.len() - 1]);
         }
         "repeat" => {
             out.init();

@@ -62,10 +62,59 @@ pub fn extract(text: &str) -> Option<Value> {
     Some(Value::Object(out))
 }
 
+/// Other structured reports AAOP asks for: a plan outline (planning agent) and a review
+/// (reviewer agent), ADR-022.
+pub const PLAN_FENCE: &str = "aaop_plan";
+pub const REVIEW_FENCE: &str = "aaop_review";
+/// A larger block is ignored rather than stored.
+const MAX_BLOCK_BYTES: usize = 256 * 1024;
+
+/// The JSON object in the last fenced block tagged `fence`, unchanged.
+pub fn fenced_json(text: &str, fence: &str) -> Option<Value> {
+    let open = format!("```{fence}");
+    let start = text.rfind(&open)? + open.len();
+    let rest = &text[start..];
+    let end = rest.find("```")?;
+    let body = rest[..end].trim();
+    if body.len() > MAX_BLOCK_BYTES {
+        return None;
+    }
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// The plan and review blocks found in `text`, parsed before the text is shortened for storage.
+pub fn other_blocks(text: &str) -> Value {
+    let mut out = Map::new();
+    for fence in [PLAN_FENCE, REVIEW_FENCE] {
+        if let Some(v) = fenced_json(text, fence) {
+            out.insert(fence.into(), v);
+        }
+    }
+    if out.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn finds_plan_and_review_blocks() {
+        let text = "Plan:\n```aaop_plan\n{\"milestones\": []}\n```\n```aaop_review\nnot json\n```";
+        assert_eq!(other_blocks(text), json!({"aaop_plan": {"milestones": []}}));
+        assert_eq!(other_blocks("nothing"), Value::Null);
+        assert_eq!(
+            fenced_json("```aaop_plan\n[1]\n```", PLAN_FENCE),
+            None,
+            "objects only"
+        );
+    }
 
     #[test]
     fn reads_the_last_block_and_bounds_it() {

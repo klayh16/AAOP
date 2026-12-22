@@ -22,6 +22,11 @@
 - UI design recorded (§13.0): design system and app screens, provisionally approved; to be reviewed again against the implementation.
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
+- Milestone 9.1, plans (ADR-022): migration 0006 adds `plans`, `plan_milestones`, `plan_steps`, `plan_step_deps` and `tasks.start_from_ref`.
+  - **Orchestrator:** `PlanService::reconcile` runs in the 5 s background loop and after every plan action.
+  - **Outlines:** the planning agent's `aaop_plan` block is parsed at ingest, before the result text is shortened (`aaop_blocks` in the payload).
+  - **Snapshot commits:** they use the repository's Git identity, or "AAOP" when none is configured.
+  - **Step permissions:** step tasks use `acceptEdits`, with the bridge for everything else.
 - Conversation tasks (ADR-021, after Milestone 8):
   - A primary turn that completes or is stopped moves the task to `waiting_for_input`; a failed turn still goes `failed`. The earlier rule "completed primary session → `verifying` or `completed_unverified`" is replaced: verification runs when the user **finishes** the task.
   - `task_follow_up(taskId, message)`: resumes the conversation (`--resume … --fork-session`) when the provider supports it; otherwise it starts a new conversation from the contract, the checkpoint and the request. It does not count against `budget_max_attempts` (`is_launch` excludes `waiting_for_input → queued`).
@@ -230,6 +235,8 @@ Do not implement these as part of the first vertical slice unless the codebase a
 - Automatic merge of task worktree branches, release or deployment.
 - Cloud sync, accounts, billing or multi-tenant infrastructure.
 - Team/enterprise roles and permissions.
+
+After the MVP, ADR-022 (Milestone 9) relaxes the first and third items partly: an agent *proposes* how a design document splits into steps and the user approves it, and dependencies are edited as a list. Fully autonomous decomposition, a graph editor and automatic merging stay deferred.
 - Remote machine orchestration.
 - Automatic long-term memory extraction across unrelated projects.
 - Automatic learning that changes prompts, policies or permissions without review.
@@ -392,6 +399,7 @@ Start with one task contract, one provider, one managed session, durable state, 
 | ADR-019 | The observer hook helper is the AAOP app binary run with `--aaop-hook` | Same reasons as ADR-018; one binary, one protocol version | Exec-form `async` command hooks in `.claude/settings.local.json`; the helper always exits 0 and prints nothing. See `docs/adr/0019-hook-helper-binary.md` |
 | ADR-020 | Codex runs through `codex exec --json`, not the app-server | Keeps Codex sessions detached (ADR-015); a stdio JSON-RPC server dies with the app | No interactive approvals for Codex yet; sandbox `workspace-write` in the task worktree. See `docs/adr/0020-codex-exec-not-app-server.md` |
 | ADR-021 | Tasks are conversations; the user finishes them | Real work takes several turns; a single headless turn should not end the task | A finished or stopped turn goes `waiting_for_input`; follow-ups resume the conversation (no extra attempt); Finish runs verification. See `docs/adr/0021-tasks-are-conversations.md` |
+| ADR-022 | Plans: semi-automatic orchestration with human merge gates | A design document needs milestones, dependent and parallel steps, and later steps need earlier code | A planning agent proposes, the user approves; steps run in dependency order up to `max_parallel` from the plan branch; the user merges each checked step and approves each milestone. See `docs/adr/0022-plans-semi-automatic-orchestration.md` |
 
 ### 3.1 Technology baseline
 
@@ -1048,6 +1056,33 @@ Rules:
 ### 6.3 State projection
 
 The event ingestion/application service must update the current session/task projection and append the corresponding event in the same database transaction. The event table is append-only; projections are mutable current state.
+
+
+### 6.4 Plan and step lifecycle (ADR-022)
+
+```mermaid
+stateDiagram-v2
+  [*] --> draft: plan created
+  draft --> drafting: planning agent asked
+  drafting --> draft: outline proposed (or none)
+  draft --> active: user approves the outline
+  active --> paused: user pauses
+  paused --> active: user resumes
+  active --> milestone_review: every step of the milestone merged or skipped
+  milestone_review --> active: user approves; next milestone opens
+  milestone_review --> done: user approves the last milestone
+  draft --> cancelled
+  active --> cancelled
+  paused --> cancelled
+  milestone_review --> cancelled
+```
+
+Steps (each is a task): `pending → running → awaiting_merge → merged`. The orchestrator starts a pending step when its dependencies are `merged` or `skipped`, its milestone is open and fewer than `max_parallel` steps run. Its turns are finished by the orchestrator so verification runs.
+- If the user takes over the conversation, the step is `with_you`.
+- A failed, blocked or unverified task makes it `needs_you`.
+- A conflicted merge makes it `conflict`.
+- `skipped` and `cancelled` settle it.
+- `reviewing` is reserved for the reviewer agent (M9.2).
 
 ---
 
@@ -2032,6 +2067,15 @@ Keep command names typed and narrow. Exact names may follow the codebase convent
 - `task_get_worktree(task_id)`
 - `task_remove_worktree(task_id, force)` — requires confirmation; refuses uncommitted changes unless `force`
 
+### 14.5b Plan commands (ADR-022)
+
+- `plan_create(input)`, `plan_list()`, `plan_get(plan_id)`
+- `plan_start_drafting(plan_id)`: read-only planning agent (Claude Code); `plan_save_steps(plan_id, outline)`: while a draft
+- `plan_approve(plan_id)`: creates the plan branch and worktree and one task per step
+- `plan_merge_step(step_id)`, `plan_resolve_conflict(step_id)`, `plan_skip_step(step_id)`
+- `plan_approve_milestone(plan_id)`, `plan_set_paused(plan_id, paused)`, `plan_cancel(plan_id)`
+- Event `aaop://plan-updated` `{ schemaVersion, planId }`
+
 ### 14.6 Settings/diagnostics commands
 
 - `settings_get()`
@@ -2555,6 +2599,22 @@ Potential scope:
 - Merge/approval gates.
 
 Every new orchestration component must solve a demonstrated failure and have measurable acceptance tests.
+
+Status: started after the MVP at a semi-automatic level (ADR-022).
+- **M9.1:**
+  - plans, outlines proposed by a planning agent and approved by the user;
+  - dependency order and parallel steps;
+  - plan branch with snapshot commits;
+  - merge gate, conflict handling, milestone gate;
+  - orchestrator that survives restarts.
+- **M9.2:**
+  - reviewer agent;
+  - automatic retries within a budget;
+  - verification of the plan branch at milestone gates.
+- Still deferred:
+  - automatic merging;
+  - a graph editor;
+  - agent-to-agent messaging.
 
 ---
 

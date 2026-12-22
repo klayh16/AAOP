@@ -33,6 +33,14 @@ pub const TOPIC_AGENT_EVENT: &str = "aaop://agent-event";
 pub const TOPIC_TASK_UPDATED: &str = "aaop://task-updated";
 pub const TOPIC_APPROVAL_UPDATED: &str = "aaop://approval-updated";
 pub const TOPIC_VERIFICATION_UPDATED: &str = "aaop://verification-updated";
+pub const TOPIC_PLAN_UPDATED: &str = "aaop://plan-updated";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanUpdated<'a> {
+    schema_version: u32,
+    plan_id: &'a str,
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +109,16 @@ impl EventSink for TauriSink {
                 .body(format!("{tool} is waiting for your decision."))
                 .show();
         }
+    }
+
+    fn plan_updated(&self, plan_id: &str) {
+        let _ = self.0.emit(
+            TOPIC_PLAN_UPDATED,
+            PlanUpdated {
+                schema_version: 1,
+                plan_id,
+            },
+        );
     }
 
     fn verification_updated(&self, task_id: &str) {
@@ -196,12 +214,20 @@ pub fn run() {
             );
             supervisor.set_verifier(Arc::clone(&verifier));
             app.manage(Arc::clone(&verifier));
+            let plan_service = application::plans::PlanService::new(
+                db.clone(),
+                Arc::clone(&supervisor),
+                Arc::clone(&sink),
+                &data_dir,
+            );
+            app.manage(Arc::clone(&plan_service));
 
             // Requests nobody answered in time are expired (the helper has already denied).
             // Observed sessions silent mid-turn become unknown (TDS §6.2).
             let sweeper = Arc::clone(&approvals);
             let silence = Arc::clone(&observer);
             let stalls = Arc::clone(&supervisor);
+            let orchestrator = Arc::clone(&plan_service);
             std::thread::spawn(move || {
                 loop {
                     if let Err(e) = sweeper.expire_due() {
@@ -212,6 +238,10 @@ pub fn run() {
                     }
                     if let Err(e) = stalls.sweep_stalls() {
                         eprintln!("AAOP stall sweep failed: {e}");
+                    }
+                    // Plans carry on from what the database says (ADR-022).
+                    if let Err(e) = orchestrator.reconcile_all() {
+                        eprintln!("AAOP plan orchestration failed: {e}");
                     }
                     std::thread::sleep(std::time::Duration::from_secs(5));
                 }
@@ -260,6 +290,18 @@ pub fn run() {
             commands::recovery::task_set_stall_after,
             commands::recovery::task_follow_up,
             commands::recovery::task_finish,
+            commands::plans::plan_list,
+            commands::plans::plan_get,
+            commands::plans::plan_create,
+            commands::plans::plan_start_drafting,
+            commands::plans::plan_save_steps,
+            commands::plans::plan_approve,
+            commands::plans::plan_merge_step,
+            commands::plans::plan_resolve_conflict,
+            commands::plans::plan_skip_step,
+            commands::plans::plan_approve_milestone,
+            commands::plans::plan_set_paused,
+            commands::plans::plan_cancel,
             commands::observation::observation_status,
             commands::observation::observation_preview,
             commands::observation::observation_apply,

@@ -1,0 +1,125 @@
+//! Plan commands (ADR-022, TDS §14).
+
+use std::sync::Arc;
+
+use tauri::State;
+
+use crate::application::plans::{PlanDetail, PlanService};
+use crate::domain::plan::{NewPlan, PlanOutline};
+use crate::error::{ApiError, AppError, AppResult};
+
+/// Plan actions run git and launch agents: off the async runtime.
+async fn blocking<T: Send + 'static>(
+    plans: &State<'_, Arc<PlanService>>,
+    work: impl FnOnce(&PlanService) -> AppResult<T> + Send + 'static,
+) -> Result<T, ApiError> {
+    let plans = Arc::clone(plans);
+    tauri::async_runtime::spawn_blocking(move || work(&plans))
+        .await
+        .map_err(|e| ApiError::from(AppError::Internal(e.to_string())))?
+        .map_err(ApiError::from)
+}
+
+#[tauri::command]
+pub async fn plan_list(plans: State<'_, Arc<PlanService>>) -> Result<Vec<PlanDetail>, ApiError> {
+    blocking(&plans, PlanService::list).await
+}
+
+#[tauri::command]
+pub async fn plan_get(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.detail(&plan_id)).await
+}
+
+#[tauri::command]
+pub async fn plan_create(
+    plans: State<'_, Arc<PlanService>>,
+    input: NewPlan,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| {
+        let plan = p.create(input)?;
+        p.detail(&plan.id)
+    })
+    .await
+}
+
+/// Asks the planning agent to propose the steps.
+#[tauri::command]
+pub async fn plan_start_drafting(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| {
+        p.start_drafting(&plan_id)?;
+        p.detail(&plan_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plan_save_steps(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+    outline: PlanOutline,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.save_outline(&plan_id, &outline)).await
+}
+
+#[tauri::command]
+pub async fn plan_approve(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.approve(&plan_id)).await
+}
+
+#[tauri::command]
+pub async fn plan_merge_step(
+    plans: State<'_, Arc<PlanService>>,
+    step_id: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.merge_step(&step_id)).await
+}
+
+#[tauri::command]
+pub async fn plan_resolve_conflict(
+    plans: State<'_, Arc<PlanService>>,
+    step_id: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.resolve_conflict(&step_id)).await
+}
+
+#[tauri::command]
+pub async fn plan_skip_step(
+    plans: State<'_, Arc<PlanService>>,
+    step_id: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.skip_step(&step_id)).await
+}
+
+#[tauri::command]
+pub async fn plan_approve_milestone(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.approve_milestone(&plan_id)).await
+}
+
+#[tauri::command]
+pub async fn plan_set_paused(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+    paused: bool,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.pause(&plan_id, paused)).await
+}
+
+#[tauri::command]
+pub async fn plan_cancel(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.cancel(&plan_id)).await
+}

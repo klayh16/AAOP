@@ -1,0 +1,1062 @@
+//! Plans (ADR-022): a design document becomes milestones and steps; each step is a task.
+//!
+//! The user approves the outline, every merge into the plan branch and every milestone. In
+//! between, the orchestrator (`reconcile`) launches steps whose dependencies are merged, up to
+//! `max_parallel` at a time, finishes their turns so the checks run, and reports what needs the
+//! user. `reconcile` reads everything from the database, so it carries on after a restart.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use rusqlite::Connection;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::application::sessions::{
+    EventSink, LaunchInput, Supervisor, system_request, user_request,
+};
+use crate::application::worktrees::{short_id, slug};
+use crate::domain::plan::{
+    NewPlan, Plan, PlanMilestone, PlanOutline, PlanStatus, PlanStep, StepStatus,
+};
+use crate::domain::session::Provider;
+use crate::domain::task::{
+    AcceptanceCriterion, CriterionVerification, NewTask, PermissionBridge, PermissionPolicy,
+    TaskContract, TaskPriority, TaskStatus,
+};
+use crate::error::{AppError, AppResult};
+use crate::infrastructure::database::{Db, plans, projects, sessions, tasks};
+use crate::infrastructure::git::{self, MergeOutcome};
+use crate::providers::checkpoint_block::PLAN_FENCE;
+
+/// A plan with everything the plan screen shows.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanDetail {
+    #[serde(flatten)]
+    pub plan: Plan,
+    pub milestones: Vec<PlanMilestone>,
+    pub steps: Vec<PlanStep>,
+    /// Problems that keep a draft from being approved.
+    pub problems: Vec<String>,
+    /// The milestone whose steps may run now (the first one not approved).
+    pub current_milestone_id: Option<String>,
+}
+
+pub struct PlanService {
+    db: Db,
+    sup: Arc<Supervisor>,
+    sink: Arc<dyn EventSink>,
+    data_dir: PathBuf,
+    /// One reconcile or plan action at a time, so a step is never launched twice.
+    lock: Mutex<()>,
+}
+
+/// The planning agent may read the repository but not change it.
+fn planner_policy() -> PermissionPolicy {
+    PermissionPolicy {
+        mode: None,
+        allowed_tools: ["Read", "Grep", "Glob", "LS"].map(String::from).to_vec(),
+        disallowed_tools: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash"]
+            .map(String::from)
+            .to_vec(),
+        bridge: PermissionBridge::Static,
+        ..PermissionPolicy::default()
+    }
+}
+
+/// Step agents may edit files without asking; anything else goes to Approvals.
+fn step_policy() -> PermissionPolicy {
+    PermissionPolicy {
+        mode: Some("acceptEdits".into()),
+        ..PermissionPolicy::default()
+    }
+}
+
+/// `relative` must stay inside the project (no absolute path, no `..`).
+fn safe_relative(relative: &str) -> AppResult<PathBuf> {
+    let path = Path::new(relative.trim());
+    let ok = !relative.trim().is_empty()
+        && path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if ok {
+        Ok(path.to_path_buf())
+    } else {
+        Err(AppError::InvalidInput(
+            "the design document must be a file inside the project".into(),
+        ))
+    }
+}
+
+pub fn planner_prompt(plan: &Plan) -> String {
+    let mut prompt = format!(
+        "You are planning the implementation of a software project. Read the design document \
+`{path}` in this repository, and whatever else in the repository you need, then split the work \
+into milestones and steps. Each step will be given to one coding agent as one task.\n\n\
+Rules:\n\
+- Do not change any file. Only read.\n\
+- Keep the document's own milestones and their order when it has them.\n\
+- A step is a coherent piece of work one agent can finish and check in one task, with a clear \
+objective and acceptance criteria that can be verified.\n\
+- `depends_on` lists the keys of the steps whose code a step needs. Steps that do not depend on \
+each other run at the same time in separate copies of the repository, so let them touch \
+different files where possible. A step may only depend on steps of its own or earlier \
+milestones.\n\
+- `sections` names the headings or section numbers of the document that the step's agent must \
+read.\n",
+        path = plan.source_path
+    );
+    if !plan.notes.trim().is_empty() {
+        prompt.push_str(&format!("\nNotes from the user:\n{}\n", plan.notes.trim()));
+    }
+    prompt.push_str(&format!(
+        "\nEnd your final message with a fenced code block tagged {PLAN_FENCE} containing JSON \
+in this shape:\n```{PLAN_FENCE}\n{{\"milestones\": [{{\"name\": \"M1 Foundation\", \"steps\": \
+[{{\"key\": \"m1-db\", \"title\": \"Database schema\", \"objective\": \"...\", \"sections\": \
+[\"§9\"], \"constraints\": [], \"acceptance_criteria\": [\"...\"], \"depends_on\": []}}]}}]}}\n```\n"
+    ));
+    prompt
+}
+
+/// The plan section of a step's prompt (TDS §10.3: references, not the whole document).
+pub fn prompt_context(conn: &Connection, task_id: &str) -> AppResult<Option<String>> {
+    let Some(step) = plans::step_for_task(conn, task_id)? else {
+        return Ok(None);
+    };
+    let plan = plans::get(conn, &step.plan_id)?;
+    let milestones = plans::milestones(conn, &plan.id)?;
+    let steps = plans::steps(conn, &plan.id)?;
+    let (m_index, milestone) = milestones
+        .iter()
+        .enumerate()
+        .find(|(_, m)| m.id == step.milestone_id)
+        .ok_or_else(|| AppError::Internal("step without milestone".into()))?;
+    let in_milestone: Vec<&PlanStep> = steps
+        .iter()
+        .filter(|s| s.milestone_id == step.milestone_id)
+        .collect();
+    let s_index = in_milestone
+        .iter()
+        .position(|s| s.id == step.id)
+        .unwrap_or(0);
+    let mut out = format!(
+        "\nThis task is one step of the plan \"{}\": milestone {}/{} \"{}\", step {}/{}.\n",
+        plan.title,
+        m_index + 1,
+        milestones.len(),
+        milestone.name,
+        s_index + 1,
+        in_milestone.len()
+    );
+    out.push_str(&format!(
+        "Design document: `{}` in the repository. ",
+        plan.source_path
+    ));
+    if step.sections.is_empty() {
+        out.push_str("Read the parts that concern this step before you start.\n");
+    } else {
+        out.push_str(&format!(
+            "Read these sections before you start: {}.\n",
+            step.sections.join(", ")
+        ));
+    }
+    let merged: Vec<&str> = steps
+        .iter()
+        .filter(|s| s.status == StepStatus::Merged)
+        .map(|s| s.title.as_str())
+        .collect();
+    if let Some(branch) = &plan.branch_name {
+        out.push_str(&format!("Your copy starts from the plan branch `{branch}`"));
+        if merged.is_empty() {
+            out.push_str(".\n");
+        } else {
+            out.push_str(&format!(
+                ", which already contains: {}.\n",
+                merged.join("; ")
+            ));
+        }
+    }
+    let deps: Vec<&PlanStep> = steps
+        .iter()
+        .filter(|s| step.depends_on.contains(&s.key))
+        .collect();
+    if !deps.is_empty() {
+        out.push_str("This step builds on:\n");
+        for dep in deps {
+            out.push_str(&format!("- {}", dep.title));
+            let known = match &dep.task_id {
+                Some(id) => crate::infrastructure::database::checkpoints::latest(conn, id)?
+                    .map(|c| {
+                        c.confirmed
+                            .into_iter()
+                            .take(5)
+                            .map(|e| e.text)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            if known.is_empty() {
+                out.push('\n');
+            } else {
+                out.push_str(&format!(" (known: {})\n", known.join("; ")));
+            }
+        }
+    }
+    out.push_str(
+        "Other steps may run at the same time in their own copies: change only what this step \
+needs. Do not merge, rebase or push branches; AAOP merges your work into the plan branch after \
+the checks and the user's approval.\n",
+    );
+    Ok(Some(out))
+}
+
+/// The plan outline a planning session reported, if any.
+fn reported_outline(conn: &Connection, session_id: &str) -> AppResult<Option<PlanOutline>> {
+    let mut stmt = conn.prepare(
+        "SELECT payload_json FROM agent_events WHERE session_id = ?1
+           AND event_type IN ('session.completed', 'session.failed', 'assistant.message')
+         ORDER BY sequence_no DESC LIMIT 20",
+    )?;
+    let payloads: Vec<String> = stmt
+        .query_map([session_id], |r| r.get(0))?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(payloads
+        .iter()
+        .filter_map(|p| serde_json::from_str::<Value>(p).ok())
+        .find_map(|v| v.pointer(&format!("/aaop_blocks/{PLAN_FENCE}")).cloned())
+        .and_then(|v| serde_json::from_value::<PlanOutline>(v).ok()))
+}
+
+impl PlanService {
+    pub fn new(
+        db: Db,
+        sup: Arc<Supervisor>,
+        sink: Arc<dyn EventSink>,
+        data_dir: &Path,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            db,
+            sup,
+            sink,
+            data_dir: data_dir.to_path_buf(),
+            lock: Mutex::new(()),
+        })
+    }
+
+    fn guard(&self) -> AppResult<std::sync::MutexGuard<'_, ()>> {
+        self.lock
+            .lock()
+            .map_err(|_| AppError::Internal("plan lock poisoned".into()))
+    }
+
+    pub fn detail(&self, plan_id: &str) -> AppResult<PlanDetail> {
+        self.db.with(|conn| detail(conn, plan_id))
+    }
+
+    pub fn list(&self) -> AppResult<Vec<PlanDetail>> {
+        self.db.with(|conn| {
+            plans::list(conn)?
+                .into_iter()
+                .map(|p| detail(conn, &p.id))
+                .collect()
+        })
+    }
+
+    pub fn create(&self, input: NewPlan) -> AppResult<Plan> {
+        let relative = safe_relative(&input.source_path)?;
+        let plan = self.db.with(|conn| {
+            let project = projects::get(conn, &input.project_id)?;
+            if !project.is_git {
+                return Err(AppError::InvalidInput(
+                    "plans need a Git repository: each step runs in its own worktree".into(),
+                ));
+            }
+            if !Path::new(&project.root_path).join(&relative).is_file() {
+                return Err(AppError::InvalidInput(format!(
+                    "{} is not a file in the project",
+                    relative.display()
+                )));
+            }
+            let mut input = input.clone();
+            input.source_path = relative.to_string_lossy().into_owned();
+            plans::insert(conn, &input)
+        })?;
+        self.sink.plan_updated(&plan.id);
+        Ok(plan)
+    }
+
+    /// Asks a read-only planning agent for an outline (Claude Code only).
+    pub fn start_drafting(&self, plan_id: &str) -> AppResult<Plan> {
+        let _guard = self.guard()?;
+        let plan = self.db.with(|conn| plans::get(conn, plan_id))?;
+        if plan.status != PlanStatus::Draft {
+            return Err(AppError::InvalidInput(
+                "only a draft plan can be drafted again".into(),
+            ));
+        }
+        if plan.provider != Provider::ClaudeCode {
+            return Err(AppError::InvalidInput(
+                "the planning agent runs on Claude Code; with other agents, add the steps yourself"
+                    .into(),
+            ));
+        }
+        let session = self.sup.launch_with_policy(
+            LaunchInput {
+                project_id: plan.project_id.clone(),
+                task_id: None,
+                prompt: planner_prompt(&plan),
+                installation_id: None,
+                resume: false,
+            },
+            Some(planner_policy()),
+        )?;
+        let plan = self.db.with(|conn| {
+            plans::set_planner_session(conn, plan_id, &session.id)?;
+            plans::set_status(
+                conn,
+                plan_id,
+                PlanStatus::Drafting,
+                Some("The planning agent is reading the document."),
+            )
+        })?;
+        self.sink.plan_updated(plan_id);
+        Ok(plan)
+    }
+
+    /// Saves the user's edits to a draft. Problems are reported, not refused, so work in
+    /// progress can be kept.
+    pub fn save_outline(&self, plan_id: &str, outline: &PlanOutline) -> AppResult<PlanDetail> {
+        let _guard = self.guard()?;
+        let detail = self.db.with(|conn| {
+            let plan = plans::get(conn, plan_id)?;
+            if plan.status != PlanStatus::Draft {
+                return Err(AppError::InvalidInput(
+                    "the steps can be edited while the plan is a draft".into(),
+                ));
+            }
+            plans::replace_outline(conn, plan_id, outline)?;
+            detail(conn, plan_id)
+        })?;
+        self.sink.plan_updated(plan_id);
+        Ok(detail)
+    }
+
+    /// Creates the plan branch and worktree and one task per step, then starts the plan.
+    pub fn approve(&self, plan_id: &str) -> AppResult<PlanDetail> {
+        {
+            let _guard = self.guard()?;
+            let (plan, project, outline, steps) = self.db.with(|conn| {
+                let plan = plans::get(conn, plan_id)?;
+                let project = projects::get(conn, &plan.project_id)?;
+                let outline = plans::outline(conn, plan_id)?;
+                let steps = plans::steps(conn, plan_id)?;
+                Ok((plan, project, outline, steps))
+            })?;
+            if plan.status != PlanStatus::Draft {
+                return Err(AppError::InvalidInput(
+                    "only a draft plan can be approved".into(),
+                ));
+            }
+            let problems = outline.problems();
+            if !problems.is_empty() {
+                return Err(AppError::InvalidInput(
+                    problems
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ));
+            }
+            let root = PathBuf::from(&project.root_path);
+            let base = git::head(&root)?;
+            let name = format!("plan-{}-{}", slug(&plan.title), short_id(&plan.id));
+            let branch = format!("aaop/{name}");
+            let path = self
+                .data_dir
+                .join("worktrees")
+                .join(short_id(&project.id))
+                .join(&name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    AppError::Internal(format!("cannot create worktree folder: {e}"))
+                })?;
+            }
+            git::worktree_add(&root, &path, &branch, &base)?;
+            self.db.with(|conn| {
+                plans::set_integration(conn, plan_id, &base, &branch, &path.to_string_lossy())?;
+                for step in &steps {
+                    let task = crate::application::tasks::create(
+                        conn,
+                        NewTask {
+                            project_id: Some(plan.project_id.clone()),
+                            contract: TaskContract {
+                                title: step.title.clone(),
+                                description: String::new(),
+                                objective: step.objective.clone(),
+                                constraints: step.constraints.clone(),
+                                acceptance_criteria: step
+                                    .acceptance_criteria
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, text)| AcceptanceCriterion {
+                                        id: format!("AC{}", i + 1),
+                                        description: text.clone(),
+                                        verification: CriterionVerification::ManualOrCommand,
+                                    })
+                                    .collect(),
+                                delivery_requirements: Vec::new(),
+                            },
+                            priority: TaskPriority::Normal,
+                            budget_max_attempts: None,
+                            budget_max_duration_seconds: None,
+                            budget_max_cost_usd: None,
+                            permission_policy: step_policy(),
+                            provider: plan.provider,
+                        },
+                    )?;
+                    // The task stays ready; only the orchestrator launches it (ADR-022).
+                    plans::set_step_task(conn, &step.id, &task.id)?;
+                }
+                plans::set_status(conn, plan_id, PlanStatus::Active, None)
+            })?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.reconcile(plan_id)?;
+        self.detail(plan_id)
+    }
+
+    /// Merges a checked step into the plan branch (the user's decision, ADR-022). The step's
+    /// worktree is recorded as a snapshot commit without touching it.
+    pub fn merge_step(&self, step_id: &str) -> AppResult<PlanDetail> {
+        let plan_id = {
+            let _guard = self.guard()?;
+            let (plan, step, task) = self.db.with(|conn| {
+                let step = plans::step(conn, step_id)?;
+                let plan = plans::get(conn, &step.plan_id)?;
+                let task = step
+                    .task_id
+                    .as_deref()
+                    .map(|id| tasks::get(conn, id))
+                    .transpose()?;
+                Ok((plan, step, task))
+            })?;
+            if step.status != StepStatus::AwaitingMerge {
+                return Err(AppError::InvalidInput(
+                    "only a step whose checks passed can be merged".into(),
+                ));
+            }
+            if plan.status.is_finished() {
+                return Err(AppError::InvalidInput("the plan has ended".into()));
+            }
+            let task = task.ok_or_else(|| AppError::Internal("step without task".into()))?;
+            let (Some(worktree), None) = (&task.worktree_path, &task.worktree_removed_at) else {
+                return Err(AppError::InvalidInput(
+                    "the step's worktree is gone; nothing to merge".into(),
+                ));
+            };
+            let plan_tree = plan
+                .worktree_path
+                .clone()
+                .ok_or_else(|| AppError::Internal("plan without worktree".into()))?;
+            let snapshot = git::snapshot_commit(
+                Path::new(worktree),
+                &format!(
+                    "{}\n\nAAOP plan step {} ({})",
+                    step.title, step.key, plan.title
+                ),
+                &format!("refs/aaop/plans/{}/{}", short_id(&plan.id), slug(&step.key)),
+            )?;
+            let outcome = git::merge_no_ff(
+                Path::new(&plan_tree),
+                &snapshot,
+                &format!("Merge plan step {}: {}", step.key, step.title),
+            )?;
+            self.db.with(|conn| {
+                match &outcome {
+                    MergeOutcome::Merged(merge) => {
+                        plans::set_step_merged(conn, step_id, &snapshot, merge)?;
+                    }
+                    MergeOutcome::Conflict(files) => {
+                        plans::set_step_status(
+                            conn,
+                            step_id,
+                            StepStatus::Conflict,
+                            Some(&format!(
+                                "Conflicts with the plan branch in {}. Ask the agent to bring in \
+the plan branch and resolve them, or skip the step.",
+                                files.join(", ")
+                            )),
+                        )?;
+                    }
+                }
+                Ok(())
+            })?;
+            plan.id
+        };
+        self.sink.plan_updated(&plan_id);
+        self.reconcile(&plan_id)?;
+        self.detail(&plan_id)
+    }
+
+    /// The step's agent merges the plan branch into its own branch and resolves the conflict;
+    /// then the checks run again and the step comes back for merging.
+    pub fn resolve_conflict(&self, step_id: &str) -> AppResult<PlanDetail> {
+        let plan_id = {
+            let _guard = self.guard()?;
+            let (plan, step) = self.db.with(|conn| {
+                let step = plans::step(conn, step_id)?;
+                Ok((plans::get(conn, &step.plan_id)?, step))
+            })?;
+            if step.status != StepStatus::Conflict {
+                return Err(AppError::InvalidInput("the step has no conflict".into()));
+            }
+            let task_id = step
+                .task_id
+                .clone()
+                .ok_or_else(|| AppError::Internal("step without task".into()))?;
+            let branch = plan.branch_name.clone().unwrap_or_default();
+            self.db.with(|conn| {
+                let task = tasks::get(conn, &task_id)?;
+                if matches!(
+                    task.status,
+                    TaskStatus::Succeeded | TaskStatus::AcceptedManual
+                ) {
+                    tasks::transition(
+                        conn,
+                        &task_id,
+                        &user_request(TaskStatus::Ready, Some("conflict with the plan branch")),
+                    )?;
+                }
+                Ok(())
+            })?;
+            let message = format!(
+                "Your work could not be merged into the plan branch `{branch}`: {}\n\
+Commit your current work on your own branch, then run `git merge {branch}` in this worktree. \
+Resolve the conflicts so that both your change and the plan branch's changes are kept, check \
+that everything still works, and commit the merge. Do not push.",
+                step.status_reason.clone().unwrap_or_default()
+            );
+            let session = self.sup.continue_with(&task_id, &message)?;
+            self.db.with(|conn| {
+                plans::set_step_orchestrated(conn, step_id, &session.id)?;
+                plans::set_step_status(conn, step_id, StepStatus::Running, None)?;
+                Ok(())
+            })?;
+            plan.id
+        };
+        self.sink.plan_updated(&plan_id);
+        self.detail(&plan_id)
+    }
+
+    /// Leaves a step out. A running step must be stopped first.
+    pub fn skip_step(&self, step_id: &str) -> AppResult<PlanDetail> {
+        let plan_id = {
+            let _guard = self.guard()?;
+            self.db.with(|conn| {
+                let step = plans::step(conn, step_id)?;
+                if step.status.is_settled() {
+                    return Err(AppError::InvalidInput("the step is already settled".into()));
+                }
+                if let Some(task_id) = &step.task_id {
+                    let task = tasks::get(conn, task_id)?;
+                    if matches!(
+                        task.status,
+                        TaskStatus::Queued
+                            | TaskStatus::Running
+                            | TaskStatus::WaitingForApproval
+                            | TaskStatus::Verifying
+                    ) {
+                        return Err(AppError::InvalidInput("stop the step's agent first".into()));
+                    }
+                    if !task.status.is_terminal() {
+                        tasks::transition(
+                            conn,
+                            task_id,
+                            &user_request(TaskStatus::Cancelled, Some("plan step skipped")),
+                        )?;
+                    }
+                }
+                plans::set_step_status(conn, step_id, StepStatus::Skipped, Some("skipped by you"))?;
+                Ok(step.plan_id)
+            })?
+        };
+        self.sink.plan_updated(&plan_id);
+        self.reconcile(&plan_id)?;
+        self.detail(&plan_id)
+    }
+
+    /// Opens the next milestone, or ends the plan after the last one.
+    pub fn approve_milestone(&self, plan_id: &str) -> AppResult<PlanDetail> {
+        {
+            let _guard = self.guard()?;
+            self.db.with(|conn| {
+                let plan = plans::get(conn, plan_id)?;
+                if plan.status != PlanStatus::MilestoneReview {
+                    return Err(AppError::InvalidInput(
+                        "no milestone is waiting for approval".into(),
+                    ));
+                }
+                let milestones = plans::milestones(conn, plan_id)?;
+                let Some(current) = milestones.iter().find(|m| m.approved_at.is_none()) else {
+                    return Err(AppError::Internal("no open milestone".into()));
+                };
+                plans::approve_milestone(conn, &current.id)?;
+                let last = milestones
+                    .iter()
+                    .filter(|m| m.approved_at.is_none())
+                    .count()
+                    == 1;
+                if last {
+                    plans::set_status(
+                        conn,
+                        plan_id,
+                        PlanStatus::Done,
+                        Some("Every milestone is merged into the plan branch."),
+                    )?;
+                } else {
+                    plans::set_status(conn, plan_id, PlanStatus::Active, None)?;
+                }
+                Ok(())
+            })?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.reconcile(plan_id)?;
+        self.detail(plan_id)
+    }
+
+    pub fn pause(&self, plan_id: &str, paused: bool) -> AppResult<PlanDetail> {
+        {
+            let _guard = self.guard()?;
+            self.db.with(|conn| {
+                let to = if paused {
+                    PlanStatus::Paused
+                } else {
+                    PlanStatus::Active
+                };
+                let reason = paused.then_some(
+                    "Paused by you: no new steps start and finished turns wait for you.",
+                );
+                plans::set_status(conn, plan_id, to, reason)?;
+                Ok(())
+            })?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.reconcile(plan_id)?;
+        self.detail(plan_id)
+    }
+
+    /// Ends the plan: running step agents are stopped, unfinished steps are cancelled. The plan
+    /// branch and worktrees are kept.
+    pub fn cancel(&self, plan_id: &str) -> AppResult<PlanDetail> {
+        {
+            let _guard = self.guard()?;
+            let steps = self.db.with(|conn| plans::steps(conn, plan_id))?;
+            for step in &steps {
+                let Some(task_id) = &step.task_id else {
+                    continue;
+                };
+                let live = self.db.with(|conn| {
+                    let Some(session_id) = sessions::primary_session_id(conn, task_id)? else {
+                        return Ok(None);
+                    };
+                    let session = sessions::get(conn, &session_id)?;
+                    Ok((!session.status.is_terminal()).then_some(session.id))
+                })?;
+                if let Some(session_id) = live {
+                    self.stop_session(&session_id);
+                }
+            }
+            self.db.with(|conn| {
+                for step in plans::steps(conn, plan_id)? {
+                    if step.status.is_settled() {
+                        continue;
+                    }
+                    if let Some(task_id) = &step.task_id
+                        && !tasks::get(conn, task_id)?.status.is_terminal()
+                    {
+                        let _ = tasks::transition(
+                            conn,
+                            task_id,
+                            &user_request(TaskStatus::Cancelled, Some("plan cancelled")),
+                        );
+                    }
+                    plans::set_step_status(conn, &step.id, StepStatus::Cancelled, None)?;
+                }
+                plans::set_status(
+                    conn,
+                    plan_id,
+                    PlanStatus::Cancelled,
+                    Some("Cancelled by you."),
+                )?;
+                Ok(())
+            })?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.detail(plan_id)
+    }
+
+    /// Stops a step's agent. A session that is still starting has no process recorded yet, so
+    /// this waits for it (bounded) before stopping it.
+    fn stop_session(&self, session_id: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let status = match self.db.with(|conn| sessions::get(conn, session_id)) {
+                Ok(s) => s.status,
+                Err(_) => return,
+            };
+            use crate::domain::session::SessionStatus as S;
+            match status {
+                S::Running | S::WaitingForApproval => {
+                    if let Err(e) = self.sup.interrupt(session_id) {
+                        eprintln!("AAOP could not stop plan session {session_id}: {e}");
+                    }
+                    return;
+                }
+                s if s.is_terminal() || s == S::Interrupting => return,
+                _ if std::time::Instant::now() > deadline => {
+                    eprintln!("AAOP plan session {session_id} did not start in time to be stopped");
+                    return;
+                }
+                _ => std::thread::sleep(std::time::Duration::from_millis(100)),
+            }
+        }
+    }
+
+    /// Runs `reconcile` for every plan that may need it; called periodically.
+    pub fn reconcile_all(&self) -> AppResult<()> {
+        let ids: Vec<String> = self.db.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM plans WHERE status IN ('drafting', 'active', 'paused', 'milestone_review')",
+            )?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })?;
+        for id in ids {
+            if let Err(e) = self.reconcile(&id) {
+                eprintln!("AAOP plan {id}: {e}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Brings the plan up to date with its tasks and starts what may start (idempotent).
+    pub fn reconcile(&self, plan_id: &str) -> AppResult<()> {
+        let _guard = self.guard()?;
+        let changed = self.reconcile_locked(plan_id)?;
+        if changed {
+            self.sink.plan_updated(plan_id);
+        }
+        Ok(())
+    }
+
+    fn reconcile_locked(&self, plan_id: &str) -> AppResult<bool> {
+        let plan = self.db.with(|conn| plans::get(conn, plan_id))?;
+        match plan.status {
+            PlanStatus::Drafting => return self.ingest_draft(&plan),
+            PlanStatus::Active | PlanStatus::Paused | PlanStatus::MilestoneReview => {}
+            _ => return Ok(false),
+        }
+        let mut changed = false;
+
+        // 1. Each step follows its task.
+        let steps = self.db.with(|conn| plans::steps(conn, plan_id))?;
+        for step in &steps {
+            changed |= self.sync_step(&plan, step)?;
+        }
+
+        // 2. The current milestone: when all its steps are settled, the user approves it.
+        let (milestones, steps) = self.db.with(|conn| {
+            Ok((
+                plans::milestones(conn, plan_id)?,
+                plans::steps(conn, plan_id)?,
+            ))
+        })?;
+        let Some(current) = milestones.iter().find(|m| m.approved_at.is_none()) else {
+            return Ok(changed);
+        };
+        let settled = steps
+            .iter()
+            .filter(|s| s.milestone_id == current.id)
+            .all(|s| s.status.is_settled());
+        if settled && plan.status == PlanStatus::Active {
+            self.db.with(|conn| {
+                plans::set_status(
+                    conn,
+                    plan_id,
+                    PlanStatus::MilestoneReview,
+                    Some(&format!(
+                        "Every step of \"{}\" is merged. Approve the milestone to go on.",
+                        current.name
+                    )),
+                )
+            })?;
+            return Ok(true);
+        }
+        if plan.status != PlanStatus::Active {
+            return Ok(changed);
+        }
+
+        // 3. Start steps whose dependencies are merged, up to `max_parallel`.
+        let mut busy = steps.iter().filter(|s| s.status.occupies_slot()).count() as i64;
+        for step in steps
+            .iter()
+            .filter(|s| s.milestone_id == current.id && s.status == StepStatus::Pending)
+        {
+            if busy >= plan.max_parallel {
+                break;
+            }
+            let ready = step.depends_on.iter().all(|key| {
+                steps
+                    .iter()
+                    .find(|s| &s.key == key)
+                    .is_some_and(|s| s.status.satisfies_dependency())
+            });
+            if !ready {
+                continue;
+            }
+            self.launch_step(&plan, step)?;
+            busy += 1;
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    fn ingest_draft(&self, plan: &Plan) -> AppResult<bool> {
+        let Some(session_id) = &plan.planner_session_id else {
+            return Ok(false);
+        };
+        self.db.with(|conn| {
+            let session = sessions::get(conn, session_id)?;
+            if !session.status.is_terminal() {
+                return Ok(false);
+            }
+            match reported_outline(conn, session_id)? {
+                Some(outline) => {
+                    plans::replace_outline(conn, &plan.id, &outline)?;
+                    plans::set_status(
+                        conn,
+                        &plan.id,
+                        PlanStatus::Draft,
+                        Some("Proposed by the planning agent. Review the steps, then approve."),
+                    )?;
+                }
+                None => {
+                    plans::set_status(
+                        conn,
+                        &plan.id,
+                        PlanStatus::Draft,
+                        Some(&format!(
+                            "The planning agent returned no plan ({}). Try again, or add the steps yourself.",
+                            session.status
+                        )),
+                    )?;
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    fn launch_step(&self, plan: &Plan, step: &PlanStep) -> AppResult<()> {
+        let task_id = step
+            .task_id
+            .clone()
+            .ok_or_else(|| AppError::Internal("step without task".into()))?;
+        let prepared = self.db.with(|conn| {
+            let task = tasks::get(conn, &task_id)?;
+            // A new worktree starts from the plan branch as it is now.
+            if task.worktree_path.is_none() {
+                let head = git::head(Path::new(plan.worktree_path.as_deref().unwrap_or("")))?;
+                conn.execute(
+                    "UPDATE tasks SET start_from_ref = ?2 WHERE id = ?1",
+                    rusqlite::params![task_id, head],
+                )?;
+            }
+            if task.status == TaskStatus::Draft {
+                tasks::transition(
+                    conn,
+                    &task_id,
+                    &system_request(TaskStatus::Ready, Some("plan step opened")),
+                )?;
+            }
+            Ok(())
+        });
+        // Marked running first: `Supervisor::launch` refuses a step that is still pending.
+        self.db.with(|conn| {
+            plans::set_step_status(conn, &step.id, StepStatus::Running, None)?;
+            Ok(())
+        })?;
+        let launched = prepared.and_then(|()| {
+            self.sup.launch(LaunchInput {
+                project_id: plan.project_id.clone(),
+                task_id: Some(task_id.clone()),
+                prompt: String::new(),
+                installation_id: None,
+                resume: false,
+            })
+        });
+        self.db.with(|conn| {
+            match &launched {
+                Ok(session) => {
+                    plans::set_step_orchestrated(conn, &step.id, &session.id)?;
+                    plans::set_step_status(conn, &step.id, StepStatus::Running, None)?;
+                }
+                Err(e) => {
+                    plans::set_step_status(
+                        conn,
+                        &step.id,
+                        StepStatus::NeedsYou,
+                        Some(&format!("Could not start: {e}")),
+                    )?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Moves the step to where its task stands. Finishes turns the orchestrator started.
+    fn sync_step(&self, plan: &Plan, step: &PlanStep) -> AppResult<bool> {
+        let Some(task_id) = &step.task_id else {
+            return Ok(false);
+        };
+        if step.status.is_settled() || step.status == StepStatus::Pending {
+            return Ok(false);
+        }
+        let (task, primary) = self.db.with(|conn| {
+            Ok((
+                tasks::get(conn, task_id)?,
+                sessions::primary_session_id(conn, task_id)?,
+            ))
+        })?;
+        let ours = primary.is_some() && primary == step.orchestrated_session_id;
+        use TaskStatus as T;
+        let (status, reason): (StepStatus, Option<String>) = match task.status {
+            T::Queued | T::Running | T::WaitingForApproval | T::Verifying => {
+                if ours {
+                    (StepStatus::Running, None)
+                } else {
+                    (
+                        StepStatus::WithYou,
+                        Some("You are working with the agent in this step's task.".into()),
+                    )
+                }
+            }
+            T::WaitingForInput => {
+                if ours && plan.status == PlanStatus::Active {
+                    // The orchestrator presses Finish for turns it started; checks run next.
+                    if self.sup.finish(task_id).is_ok() {
+                        return Ok(true);
+                    }
+                }
+                (
+                    StepStatus::WithYou,
+                    Some("The agent finished a turn: send a follow-up or finish the task.".into()),
+                )
+            }
+            T::Succeeded | T::AcceptedManual => {
+                if step.status == StepStatus::Conflict {
+                    return Ok(false);
+                }
+                (
+                    StepStatus::AwaitingMerge,
+                    Some("Checks passed. Review the changes, then merge them into the plan branch.".into()),
+                )
+            }
+            T::CompletedUnverified => (
+                StepStatus::NeedsYou,
+                Some(
+                    "Finished without checks. Look at the changes and accept the task to make it mergeable."
+                        .into(),
+                ),
+            ),
+            T::Failed | T::Blocked | T::Stalled | T::BudgetExhausted => (
+                StepStatus::NeedsYou,
+                Some(format!(
+                    "The task is {}{}",
+                    task.status.as_str().replace('_', " "),
+                    task.status_reason
+                        .as_deref()
+                        .map(|r| format!(": {r}"))
+                        .unwrap_or_default()
+                )),
+            ),
+            T::Cancelled => (StepStatus::Cancelled, Some("The task was cancelled.".into())),
+            T::Draft | T::Ready => return Ok(false),
+        };
+        self.db
+            .with(|conn| plans::set_step_status(conn, &step.id, status, reason.as_deref()))
+    }
+}
+
+fn detail(conn: &Connection, plan_id: &str) -> AppResult<PlanDetail> {
+    let plan = plans::get(conn, plan_id)?;
+    let milestones = plans::milestones(conn, plan_id)?;
+    let steps = plans::steps(conn, plan_id)?;
+    let problems = if plan.status == PlanStatus::Draft {
+        plans::outline(conn, plan_id)?
+            .problems()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let current_milestone_id = milestones
+        .iter()
+        .find(|m| m.approved_at.is_none())
+        .map(|m| m.id.clone());
+    Ok(PlanDetail {
+        plan,
+        milestones,
+        steps,
+        problems,
+        current_milestone_id,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_paths_stay_inside_the_project() {
+        assert!(safe_relative("docs/TDS.md").is_ok());
+        assert!(safe_relative("./TDS.md").is_ok());
+        assert!(safe_relative("/etc/passwd").is_err());
+        assert!(safe_relative("../other/TDS.md").is_err());
+        assert!(safe_relative("  ").is_err());
+    }
+
+    #[test]
+    fn the_planner_reads_only_and_reports_a_plan_block() {
+        let policy = planner_policy();
+        assert!(policy.disallowed_tools.contains(&"Write".to_owned()));
+        assert!(policy.disallowed_tools.contains(&"Bash".to_owned()));
+        assert_eq!(policy.bridge, PermissionBridge::Static);
+        let plan = Plan {
+            id: "p".into(),
+            project_id: "x".into(),
+            title: "App".into(),
+            source_path: "TDS.md".into(),
+            notes: "Keep milestones small.".into(),
+            provider: Provider::ClaudeCode,
+            status: PlanStatus::Draft,
+            status_reason: None,
+            max_parallel: 2,
+            max_auto_retries: 2,
+            planner_session_id: None,
+            base_commit: None,
+            branch_name: None,
+            worktree_path: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let prompt = planner_prompt(&plan);
+        assert!(prompt.contains("`TDS.md`"));
+        assert!(prompt.contains("Do not change any file"));
+        assert!(prompt.contains("Keep milestones small."));
+        assert!(prompt.contains("```aaop_plan"));
+    }
+}

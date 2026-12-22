@@ -44,6 +44,8 @@ pub trait EventSink: Send + Sync + 'static {
     fn approval_updated(&self, _approval: &Approval, _new_request: bool) {}
     /// Verification runs of this task changed.
     fn verification_updated(&self, _task_id: &str) {}
+    /// A plan, its milestones or its steps changed (ADR-022).
+    fn plan_updated(&self, _plan_id: &str) {}
 }
 
 /// Where the permission helper connects, and the binary that runs it (ADR-016, ADR-018).
@@ -194,6 +196,16 @@ impl Supervisor {
 
     /// Persists the session, then spawns the provider detached (TDS §8.1, §15.7).
     pub fn launch(self: &Arc<Self>, input: LaunchInput) -> AppResult<AgentSession> {
+        self.launch_with_policy(input, None)
+    }
+
+    /// Like `launch`; `policy` replaces the task's permission policy (the planning and review
+    /// agents of a plan run read-only, ADR-022).
+    pub fn launch_with_policy(
+        self: &Arc<Self>,
+        input: LaunchInput,
+        policy: Option<crate::domain::task::PermissionPolicy>,
+    ) -> AppResult<AgentSession> {
         let (project, task, installation) = self.db.with(|conn| {
             let project = projects::get(conn, &input.project_id)?;
             let task = input
@@ -225,6 +237,19 @@ impl Supervisor {
             }
             Ok((project, task, installation))
         })?;
+        if let Some(task) = &task {
+            let waiting = self.db.with(|conn| {
+                Ok(
+                    crate::infrastructure::database::plans::step_for_task(conn, &task.id)?
+                        .is_some_and(|s| s.status == crate::domain::plan::StepStatus::Pending),
+                )
+            })?;
+            if waiting {
+                return Err(AppError::InvalidInput(
+                    "this plan step starts when its plan reaches it".into(),
+                ));
+            }
+        }
         if let Some(task) = &task
             && task.project_id.as_deref() != Some(project.id.as_str())
         {
@@ -248,10 +273,11 @@ impl Supervisor {
                 )
             })?;
 
-        let policy = task
-            .as_ref()
-            .map(|t| t.permission_policy.clone())
-            .unwrap_or_default();
+        let policy = policy.unwrap_or_else(|| {
+            task.as_ref()
+                .map(|t| t.permission_policy.clone())
+                .unwrap_or_default()
+        });
         let (prompt, resume_from) = if input.resume {
             let task = task.as_ref().ok_or_else(|| {
                 AppError::InvalidInput("only a task's session can be resumed".into())
@@ -277,7 +303,9 @@ impl Supervisor {
             };
             let prompt = match (&task, input.prompt.trim()) {
                 (_, p) if !p.is_empty() => p.to_owned(),
-                (Some(task), _) => compose_prompt(&task.contract, checkpoint.as_ref()),
+                (Some(task), _) => self
+                    .db
+                    .with(|conn| task_prompt(conn, task, checkpoint.as_ref()))?,
                 (None, _) => return Err(AppError::InvalidInput("the prompt is empty".into())),
             };
             (prompt, None)
@@ -621,22 +649,28 @@ impl Supervisor {
                 "write what the agent should do next".into(),
             ));
         }
-        let (task, can_resume, checkpoint) = self.db.with(|conn| {
-            let task = tasks::get(conn, task_id)?;
-            let can_resume = providers::list(conn)?.into_iter().any(|i| {
-                i.provider == task.provider
-                    && i.availability == Availability::Available
-                    && i.capabilities.pointer("/capabilities/resume_session")
-                        == Some(&json!("supported"))
-            });
-            let checkpoint = crate::infrastructure::database::checkpoints::latest(conn, task_id)?;
-            Ok((task, can_resume, checkpoint))
-        })?;
-        if task.status != TaskStatus::WaitingForInput {
+        let status = self.db.with(|conn| Ok(tasks::get(conn, task_id)?.status))?;
+        if status != TaskStatus::WaitingForInput {
             return Err(AppError::InvalidInput(
                 "a follow-up can be sent when the agent has finished its turn".into(),
             ));
         }
+        self.continue_with(task_id, message)
+    }
+
+    /// Starts the next turn of a task that is not running: resumes its conversation when the
+    /// provider can, otherwise starts over from the contract and checkpoint with `message` added.
+    pub fn continue_with(
+        self: &Arc<Self>,
+        task_id: &str,
+        message: &str,
+    ) -> AppResult<AgentSession> {
+        let (task, can_resume, checkpoint) = self.db.with(|conn| {
+            let task = tasks::get(conn, task_id)?;
+            let can_resume = can_resume(conn, &task)?;
+            let checkpoint = crate::infrastructure::database::checkpoints::latest(conn, task_id)?;
+            Ok((task, can_resume, checkpoint))
+        })?;
         let project_id = task
             .project_id
             .clone()
@@ -646,7 +680,8 @@ impl Supervisor {
         } else {
             format!(
                 "{}\nFollow-up request from the user:\n{message}\n",
-                compose_prompt(&task.contract, checkpoint.as_ref())
+                self.db
+                    .with(|conn| task_prompt(conn, &task, checkpoint.as_ref()))?
             )
         };
         self.launch(LaunchInput {
@@ -1050,7 +1085,16 @@ fn app_event(
     }
 }
 
-fn user_request(to: TaskStatus, note: Option<&str>) -> TransitionRequest {
+/// Whether the task's provider can continue a previous conversation (`--resume`).
+pub fn can_resume(conn: &Connection, task: &Task) -> AppResult<bool> {
+    Ok(providers::list(conn)?.into_iter().any(|i| {
+        i.provider == task.provider
+            && i.availability == Availability::Available
+            && i.capabilities.pointer("/capabilities/resume_session") == Some(&json!("supported"))
+    }))
+}
+
+pub(crate) fn user_request(to: TaskStatus, note: Option<&str>) -> TransitionRequest {
     TransitionRequest {
         to,
         actor: Actor::User,
@@ -1059,7 +1103,7 @@ fn user_request(to: TaskStatus, note: Option<&str>) -> TransitionRequest {
     }
 }
 
-fn system_request(to: TaskStatus, note: Option<&str>) -> TransitionRequest {
+pub(crate) fn system_request(to: TaskStatus, note: Option<&str>) -> TransitionRequest {
     TransitionRequest {
         to,
         actor: Actor::System,
@@ -1068,11 +1112,34 @@ fn system_request(to: TaskStatus, note: Option<&str>) -> TransitionRequest {
     }
 }
 
+/// The prompt for a fresh session of `task`: its contract, its checkpoint and, for a plan step,
+/// where the step sits in the plan (ADR-022).
+pub fn task_prompt(
+    conn: &rusqlite::Connection,
+    task: &Task,
+    checkpoint: Option<&crate::domain::entities::Checkpoint>,
+) -> AppResult<String> {
+    let plan = crate::application::plans::prompt_context(conn, &task.id)?;
+    Ok(compose_prompt_with(
+        &task.contract,
+        checkpoint,
+        plan.as_deref(),
+    ))
+}
+
 /// The prompt for a task launch: the contract, stated plainly (TDS §10.3, minimal form). The
 /// task form previews exactly this text.
 pub fn compose_prompt(
     c: &crate::domain::task::TaskContract,
     checkpoint: Option<&crate::domain::entities::Checkpoint>,
+) -> String {
+    compose_prompt_with(c, checkpoint, None)
+}
+
+fn compose_prompt_with(
+    c: &crate::domain::task::TaskContract,
+    checkpoint: Option<&crate::domain::entities::Checkpoint>,
+    plan_context: Option<&str>,
 ) -> String {
     let mut prompt = format!("Task: {}\n\nObjective:\n{}\n", c.title, c.objective);
     if !c.description.trim().is_empty() {
@@ -1100,6 +1167,9 @@ pub fn compose_prompt(
         c.delivery_requirements.clone(),
         &mut prompt,
     );
+    if let Some(plan_context) = plan_context {
+        prompt.push_str(plan_context);
+    }
     // A relaunch starts from what is known, never from the previous transcript (TDS §10.3).
     if let Some(checkpoint) = checkpoint {
         prompt.push_str(&crate::application::checkpoints::prompt_section(checkpoint));

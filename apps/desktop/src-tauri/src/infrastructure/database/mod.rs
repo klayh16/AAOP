@@ -4,6 +4,7 @@ pub mod approvals;
 pub mod checkpoints;
 pub mod events;
 pub mod ingest;
+pub mod plans;
 pub mod projects;
 pub mod providers;
 pub mod queries;
@@ -28,6 +29,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/0003_approvals.sql"),
     include_str!("../../../migrations/0004_recovery.sql"),
     include_str!("../../../migrations/0005_task_provider.sql"),
+    include_str!("../../../migrations/0006_plans.sql"),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

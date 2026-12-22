@@ -4,6 +4,7 @@
 pub mod app;
 pub mod approvals;
 pub mod observation;
+pub mod plans;
 pub mod projects;
 pub mod providers;
 pub mod recovery;

@@ -1,0 +1,425 @@
+//! Plan repository (ADR-022): plans, their milestones, steps and step dependencies.
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use super::{json_column, optional_json_column, to_json};
+use crate::domain::plan::{
+    MilestoneOutline, NewPlan, Plan, PlanMilestone, PlanOutline, PlanStatus, PlanStep, StepOutline,
+    StepStatus,
+};
+use crate::domain::{new_id, now_utc};
+use crate::error::{AppError, AppResult};
+
+const PLAN_COLUMNS: &str = "id, project_id, title, source_path, notes, provider, status,
+    status_reason, max_parallel, max_auto_retries, planner_session_id, base_commit, branch_name,
+    worktree_path, created_at, updated_at";
+
+fn plan_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
+    Ok(Plan {
+        id: row.get("id")?,
+        project_id: row.get("project_id")?,
+        title: row.get("title")?,
+        source_path: row.get("source_path")?,
+        notes: row.get("notes")?,
+        provider: row.get("provider")?,
+        status: row.get("status")?,
+        status_reason: row.get("status_reason")?,
+        max_parallel: row.get("max_parallel")?,
+        max_auto_retries: row.get("max_auto_retries")?,
+        planner_session_id: row.get("planner_session_id")?,
+        base_commit: row.get("base_commit")?,
+        branch_name: row.get("branch_name")?,
+        worktree_path: row.get("worktree_path")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
+const STEP_COLUMNS: &str = "id, plan_id, milestone_id, position, key, title, objective,
+    sections_json, constraints_json, acceptance_json, task_id, status, status_reason,
+    auto_retries_used, orchestrated_session_id, snapshot_commit, merge_commit, review_json,
+    updated_at";
+
+fn step_row(row: &Row<'_>) -> rusqlite::Result<PlanStep> {
+    Ok(PlanStep {
+        id: row.get("id")?,
+        plan_id: row.get("plan_id")?,
+        milestone_id: row.get("milestone_id")?,
+        position: row.get("position")?,
+        key: row.get("key")?,
+        title: row.get("title")?,
+        objective: row.get("objective")?,
+        sections: json_column(row, "sections_json")?,
+        constraints: json_column(row, "constraints_json")?,
+        acceptance_criteria: json_column(row, "acceptance_json")?,
+        depends_on: Vec::new(),
+        task_id: row.get("task_id")?,
+        status: row.get("status")?,
+        status_reason: row.get("status_reason")?,
+        auto_retries_used: row.get("auto_retries_used")?,
+        orchestrated_session_id: row.get("orchestrated_session_id")?,
+        snapshot_commit: row.get("snapshot_commit")?,
+        merge_commit: row.get("merge_commit")?,
+        review: optional_json_column(row, "review_json")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
+pub fn insert(conn: &Connection, input: &NewPlan) -> AppResult<Plan> {
+    if input.title.trim().is_empty() {
+        return Err(AppError::InvalidInput("the plan needs a title".into()));
+    }
+    if input.source_path.trim().is_empty() {
+        return Err(AppError::InvalidInput("choose the design document".into()));
+    }
+    if !(1..=8).contains(&input.max_parallel) {
+        return Err(AppError::InvalidInput("run 1 to 8 steps at a time".into()));
+    }
+    if !(0..=10).contains(&input.max_auto_retries) {
+        return Err(AppError::InvalidInput(
+            "allow 0 to 10 automatic retries".into(),
+        ));
+    }
+    let id = new_id();
+    let now = now_utc();
+    conn.execute(
+        "INSERT INTO plans (id, project_id, title, source_path, notes, provider, status,
+            max_parallel, max_auto_retries, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'draft', ?7, ?8, ?9, ?9)",
+        params![
+            id,
+            input.project_id,
+            input.title.trim(),
+            input.source_path.trim(),
+            input.notes,
+            input.provider,
+            input.max_parallel,
+            input.max_auto_retries,
+            now
+        ],
+    )?;
+    get(conn, &id)
+}
+
+pub fn get(conn: &Connection, id: &str) -> AppResult<Plan> {
+    conn.query_row(
+        &format!("SELECT {PLAN_COLUMNS} FROM plans WHERE id = ?1"),
+        [id],
+        plan_row,
+    )
+    .optional()?
+    .ok_or_else(|| AppError::NotFound {
+        entity: "plan",
+        id: id.to_owned(),
+    })
+}
+
+pub fn list(conn: &Connection) -> AppResult<Vec<Plan>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PLAN_COLUMNS} FROM plans ORDER BY created_at DESC"
+    ))?;
+    let rows = stmt.query_map([], plan_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Plans the orchestrator looks after.
+pub fn running(conn: &Connection) -> AppResult<Vec<Plan>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PLAN_COLUMNS} FROM plans WHERE status IN ('drafting', 'active', 'milestone_review')
+         ORDER BY created_at"
+    ))?;
+    let rows = stmt.query_map([], plan_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn set_status(
+    conn: &Connection,
+    id: &str,
+    to: PlanStatus,
+    reason: Option<&str>,
+) -> AppResult<Plan> {
+    let plan = get(conn, id)?;
+    if plan.status == to {
+        return Ok(plan);
+    }
+    if !plan.status.can_become(to) {
+        return Err(AppError::InvalidInput(format!(
+            "a {} plan cannot become {}",
+            plan.status, to
+        )));
+    }
+    conn.execute(
+        "UPDATE plans SET status = ?2, status_reason = ?3, updated_at = ?4 WHERE id = ?1",
+        params![id, to, reason, now_utc()],
+    )?;
+    get(conn, id)
+}
+
+pub fn set_planner_session(conn: &Connection, id: &str, session_id: &str) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plans SET planner_session_id = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, session_id, now_utc()],
+    )?;
+    Ok(())
+}
+
+pub fn set_integration(
+    conn: &Connection,
+    id: &str,
+    base_commit: &str,
+    branch: &str,
+    worktree: &str,
+) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plans SET base_commit = ?2, branch_name = ?3, worktree_path = ?4, updated_at = ?5
+         WHERE id = ?1",
+        params![id, base_commit, branch, worktree, now_utc()],
+    )?;
+    Ok(())
+}
+
+pub fn milestones(conn: &Connection, plan_id: &str) -> AppResult<Vec<PlanMilestone>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, plan_id, position, name, approved_at FROM plan_milestones
+         WHERE plan_id = ?1 ORDER BY position",
+    )?;
+    let rows = stmt.query_map([plan_id], |row| {
+        Ok(PlanMilestone {
+            id: row.get(0)?,
+            plan_id: row.get(1)?,
+            position: row.get(2)?,
+            name: row.get(3)?,
+            approved_at: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn approve_milestone(conn: &Connection, milestone_id: &str) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plan_milestones SET approved_at = ?2 WHERE id = ?1 AND approved_at IS NULL",
+        params![milestone_id, now_utc()],
+    )?;
+    Ok(())
+}
+
+/// Steps in milestone and position order, with their dependency keys.
+pub fn steps(conn: &Connection, plan_id: &str) -> AppResult<Vec<PlanStep>> {
+    let columns = STEP_COLUMNS
+        .split(',')
+        .map(|c| format!("s.{}", c.trim()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {columns} FROM plan_steps s JOIN plan_milestones m ON m.id = s.milestone_id
+         WHERE s.plan_id = ?1 ORDER BY m.position, s.position"
+    ))?;
+    let mut steps: Vec<PlanStep> = stmt
+        .query_map([plan_id], step_row)?
+        .collect::<Result<_, _>>()?;
+    let mut deps = conn.prepare(
+        "SELECT d.depends_on_step_id, p.key FROM plan_step_deps d
+         JOIN plan_steps p ON p.id = d.depends_on_step_id WHERE d.step_id = ?1 ORDER BY p.position",
+    )?;
+    for step in &mut steps {
+        step.depends_on = deps
+            .query_map([&step.id], |row| row.get::<_, String>(1))?
+            .collect::<Result<_, _>>()?;
+    }
+    Ok(steps)
+}
+
+pub fn step(conn: &Connection, step_id: &str) -> AppResult<PlanStep> {
+    let mut step = conn
+        .query_row(
+            &format!("SELECT {STEP_COLUMNS} FROM plan_steps WHERE id = ?1"),
+            [step_id],
+            step_row,
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound {
+            entity: "plan step",
+            id: step_id.to_owned(),
+        })?;
+    let mut deps = conn.prepare(
+        "SELECT p.key FROM plan_step_deps d JOIN plan_steps p ON p.id = d.depends_on_step_id
+         WHERE d.step_id = ?1 ORDER BY p.position",
+    )?;
+    step.depends_on = deps
+        .query_map([step_id], |row| row.get::<_, String>(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(step)
+}
+
+pub fn step_for_task(conn: &Connection, task_id: &str) -> AppResult<Option<PlanStep>> {
+    let id: Option<String> = conn
+        .query_row(
+            "SELECT id FROM plan_steps WHERE task_id = ?1",
+            [task_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    id.map(|id| step(conn, &id)).transpose()
+}
+
+/// The outline as stored (what the user edits while the plan is a draft).
+pub fn outline(conn: &Connection, plan_id: &str) -> AppResult<PlanOutline> {
+    let steps = steps(conn, plan_id)?;
+    Ok(PlanOutline {
+        milestones: milestones(conn, plan_id)?
+            .into_iter()
+            .map(|m| MilestoneOutline {
+                steps: steps
+                    .iter()
+                    .filter(|s| s.milestone_id == m.id)
+                    .map(|s| StepOutline {
+                        key: s.key.clone(),
+                        title: s.title.clone(),
+                        objective: s.objective.clone(),
+                        sections: s.sections.clone(),
+                        constraints: s.constraints.clone(),
+                        acceptance_criteria: s.acceptance_criteria.clone(),
+                        depends_on: s.depends_on.clone(),
+                    })
+                    .collect(),
+                name: m.name,
+            })
+            .collect(),
+    })
+}
+
+/// Replaces the outline of a plan that has not started. Dependencies on unknown keys are
+/// dropped here; `PlanOutline::problems` reports them before approval.
+pub fn replace_outline(
+    conn: &mut Connection,
+    plan_id: &str,
+    outline: &PlanOutline,
+) -> AppResult<()> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM plan_milestones WHERE plan_id = ?1", [plan_id])?;
+    let now = now_utc();
+    let mut ids = std::collections::HashMap::new();
+    for (m, milestone) in outline.milestones.iter().enumerate() {
+        let milestone_id = new_id();
+        tx.execute(
+            "INSERT INTO plan_milestones (id, plan_id, position, name) VALUES (?1, ?2, ?3, ?4)",
+            params![milestone_id, plan_id, m as i64, milestone.name.trim()],
+        )?;
+        for (s, step) in milestone.steps.iter().enumerate() {
+            let key = step.key.trim();
+            if key.is_empty() || ids.contains_key(key) {
+                continue;
+            }
+            let id = new_id();
+            tx.execute(
+                "INSERT INTO plan_steps (id, plan_id, milestone_id, position, key, title, objective,
+                    sections_json, constraints_json, acceptance_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id,
+                    plan_id,
+                    milestone_id,
+                    s as i64,
+                    key,
+                    step.title.trim(),
+                    step.objective.trim(),
+                    to_json(&step.sections)?,
+                    to_json(&step.constraints)?,
+                    to_json(&step.acceptance_criteria)?,
+                    now
+                ],
+            )?;
+            ids.insert(key.to_owned(), id);
+        }
+    }
+    for milestone in &outline.milestones {
+        for step in &milestone.steps {
+            let Some(id) = ids.get(step.key.trim()) else {
+                continue;
+            };
+            for dep in &step.depends_on {
+                if let Some(dep_id) = ids.get(dep.trim())
+                    && dep_id != id
+                {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO plan_step_deps (step_id, depends_on_step_id)
+                         VALUES (?1, ?2)",
+                        params![id, dep_id],
+                    )?;
+                }
+            }
+        }
+    }
+    tx.execute(
+        "UPDATE plans SET updated_at = ?2 WHERE id = ?1",
+        params![plan_id, now],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn set_step_task(conn: &Connection, step_id: &str, task_id: &str) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plan_steps SET task_id = ?2, updated_at = ?3 WHERE id = ?1",
+        params![step_id, task_id, now_utc()],
+    )?;
+    Ok(())
+}
+
+pub fn set_step_status(
+    conn: &Connection,
+    step_id: &str,
+    status: StepStatus,
+    reason: Option<&str>,
+) -> AppResult<bool> {
+    let changed = conn.execute(
+        "UPDATE plan_steps SET status = ?2, status_reason = ?3, updated_at = ?4
+         WHERE id = ?1 AND (status != ?2 OR COALESCE(status_reason, '') != COALESCE(?3, ''))",
+        params![step_id, status, reason, now_utc()],
+    )?;
+    Ok(changed > 0)
+}
+
+pub fn set_step_orchestrated(conn: &Connection, step_id: &str, session_id: &str) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plan_steps SET orchestrated_session_id = ?2, updated_at = ?3 WHERE id = ?1",
+        params![step_id, session_id, now_utc()],
+    )?;
+    Ok(())
+}
+
+pub fn add_step_retry(conn: &Connection, step_id: &str) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plan_steps SET auto_retries_used = auto_retries_used + 1, updated_at = ?2
+         WHERE id = ?1",
+        params![step_id, now_utc()],
+    )?;
+    Ok(())
+}
+
+pub fn set_step_merged(
+    conn: &Connection,
+    step_id: &str,
+    snapshot: &str,
+    merge: &str,
+) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plan_steps SET status = 'merged', status_reason = NULL, snapshot_commit = ?2,
+            merge_commit = ?3, updated_at = ?4 WHERE id = ?1",
+        params![step_id, snapshot, merge, now_utc()],
+    )?;
+    Ok(())
+}
+
+pub fn set_step_review(
+    conn: &Connection,
+    step_id: &str,
+    review: Option<&serde_json::Value>,
+) -> AppResult<()> {
+    let text = review.map(to_json).transpose()?;
+    conn.execute(
+        "UPDATE plan_steps SET review_json = ?2, updated_at = ?3 WHERE id = ?1",
+        params![step_id, text, now_utc()],
+    )?;
+    Ok(())
+}

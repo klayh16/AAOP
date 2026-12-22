@@ -108,6 +108,7 @@ fn item_event(kind: &str, item: &Value) -> Option<ParsedEvent> {
                     "text": truncate(text, TEXT_CHARS),
                     // The final message may carry the agent's checkpoint report (TDS §5.12).
                     "aaop_checkpoint": crate::providers::checkpoint_block::extract(text),
+                    "aaop_blocks": crate::providers::checkpoint_block::other_blocks(text),
                 }),
             )
         }

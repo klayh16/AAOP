@@ -80,7 +80,7 @@ pub fn slug(title: &str) -> String {
 }
 
 /// The last 6 hex digits of an id (UUIDv7 starts with the timestamp, so the tail varies more).
-fn short_id(id: &str) -> String {
+pub(crate) fn short_id(id: &str) -> String {
     let hex: String = id.chars().filter(char::is_ascii_hexdigit).collect();
     hex[hex.len().saturating_sub(6)..].to_owned()
 }
@@ -114,7 +114,10 @@ pub fn prepare_for_launch(
     let worktree = match (&task.worktree_path, &task.worktree_removed_at) {
         (Some(path), None) if Path::new(path).is_dir() => PathBuf::from(path),
         _ => {
-            let base = git::head(&root)?;
+            let base = match &task.start_from_ref {
+                Some(commit) => commit.clone(),
+                None => git::head(&root)?,
+            };
             let name = format!("{}-{}", slug(&task.contract.title), short_id(&task.id));
             let branch = format!("aaop/{name}");
             let path = data_dir

@@ -30,24 +30,44 @@ pub fn executable() -> PathBuf {
 }
 
 fn run(cwd: &Path, args: &[&str], timeout: Duration) -> AppResult<CommandOutput> {
+    run_env(cwd, args, timeout, &[])
+}
+
+fn run_env(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    extra_env: &[(OsString, OsString)],
+) -> AppResult<CommandOutput> {
     let mut argv: Vec<OsString> = vec!["-c".into(), "core.quotepath=off".into()];
     argv.extend(args.iter().map(OsString::from));
+    // Never prompt for credentials; never take optional locks that could block the user.
+    let mut env: Vec<(OsString, OsString)> = vec![
+        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+        ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
+    ];
+    env.extend(extra_env.iter().cloned());
     run_command(&CommandSpec {
         executable: &executable(),
         args: &argv,
         cwd: Some(cwd),
-        // Never prompt for credentials; never take optional locks that could block the user.
-        env_overrides: &[
-            ("GIT_TERMINAL_PROMPT".into(), "0".into()),
-            ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
-        ],
+        env_overrides: &env,
         timeout,
         capture_stderr: true,
     })
 }
 
 fn run_ok(cwd: &Path, args: &[&str], timeout: Duration) -> AppResult<String> {
-    let out = run(cwd, args, timeout)?;
+    run_ok_env(cwd, args, timeout, &[])
+}
+
+fn run_ok_env(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    extra_env: &[(OsString, OsString)],
+) -> AppResult<String> {
+    let out = run_env(cwd, args, timeout, extra_env)?;
     if out.timed_out {
         return Err(AppError::Git(format!("git {} timed out", args.join(" "))));
     }
@@ -344,6 +364,232 @@ mod tests {
         assert_eq!(
             head(dir.path()).expect_err("not a repo").code(),
             "git_error"
+        );
+    }
+}
+
+/// Author and committer for commits AAOP makes (plan snapshots and merges): the repository's own
+/// identity when one is configured, otherwise "AAOP".
+fn commit_identity(dir: &Path) -> AppResult<Vec<(OsString, OsString)>> {
+    let email = run(dir, &["config", "user.email"], QUICK)?;
+    if email.success && !email.stdout.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(vec![
+        ("GIT_AUTHOR_NAME".into(), "AAOP".into()),
+        ("GIT_AUTHOR_EMAIL".into(), "aaop@localhost".into()),
+        ("GIT_COMMITTER_NAME".into(), "AAOP".into()),
+        ("GIT_COMMITTER_EMAIL".into(), "aaop@localhost".into()),
+    ])
+}
+
+/// Records the worktree's current files (tracked changes and untracked, non-ignored files) as a
+/// commit on top of its HEAD, without touching its HEAD, index or files, so verification
+/// evidence bound to the worktree stays valid (ADR-022). The commit is kept alive by `ref_name`.
+/// Returns HEAD itself when nothing changed.
+pub fn snapshot_commit(worktree: &Path, message: &str, ref_name: &str) -> AppResult<String> {
+    let head = head(worktree)?;
+    let index = std::env::temp_dir().join(format!("aaop-index-{}", uuid::Uuid::new_v4()));
+    let env = [("GIT_INDEX_FILE".into(), index.clone().into_os_string())];
+    let result = (|| -> AppResult<String> {
+        run_ok_env(worktree, &["read-tree", "HEAD"], QUICK, &env)?;
+        run_ok_env(worktree, &["add", "-A", "--", "."], CHECKOUT, &env)?;
+        let tree = run_ok_env(worktree, &["write-tree"], QUICK, &env)?
+            .trim()
+            .to_owned();
+        let head_tree = run_ok(worktree, &["rev-parse", "HEAD^{tree}"], QUICK)?
+            .trim()
+            .to_owned();
+        if tree == head_tree {
+            return Ok(head.clone());
+        }
+        let identity = commit_identity(worktree)?;
+        Ok(run_ok_env(
+            worktree,
+            &["commit-tree", &tree, "-p", &head, "-m", message],
+            QUICK,
+            &identity,
+        )?
+        .trim()
+        .to_owned())
+    })();
+    let _ = std::fs::remove_file(&index);
+    let commit = result?;
+    run_ok(worktree, &["update-ref", ref_name, &commit], QUICK)?;
+    Ok(commit)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeOutcome {
+    Merged(String),
+    /// The merge was aborted; these files conflicted.
+    Conflict(Vec<String>),
+}
+
+/// Merges `commit` into the checked-out branch of `worktree` with a merge commit. On a conflict
+/// the merge is aborted, so the branch is unchanged.
+pub fn merge_no_ff(worktree: &Path, commit: &str, message: &str) -> AppResult<MergeOutcome> {
+    let identity = commit_identity(worktree)?;
+    let out = run_env(
+        worktree,
+        &["merge", "--no-ff", "--no-edit", "-m", message, commit],
+        CHECKOUT,
+        &identity,
+    )?;
+    if out.timed_out {
+        let _ = run(worktree, &["merge", "--abort"], QUICK);
+        return Err(AppError::Git("git merge timed out".into()));
+    }
+    if out.success {
+        return Ok(MergeOutcome::Merged(head(worktree)?));
+    }
+    let conflicted: Vec<String> =
+        run(worktree, &["diff", "--name-only", "--diff-filter=U"], QUICK)?
+            .stdout
+            .lines()
+            .map(str::to_owned)
+            .collect();
+    let aborted = run(worktree, &["merge", "--abort"], QUICK)?;
+    if conflicted.is_empty() {
+        return Err(AppError::Git(format!(
+            "git merge failed: {}",
+            out.stderr.trim()
+        )));
+    }
+    if !aborted.success {
+        return Err(AppError::Git(format!(
+            "could not abort the conflicted merge: {}",
+            aborted.stderr.trim()
+        )));
+    }
+    Ok(MergeOutcome::Conflict(conflicted))
+}
+
+#[cfg(test)]
+mod plan_git_tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tmp");
+        let p = dir.path();
+        git(p, &["init", "-q", "-b", "main"]);
+        git(p, &["config", "user.email", "fixture@example.invalid"]);
+        git(p, &["config", "user.name", "fixture"]);
+        git(p, &["config", "core.excludesFile", "/dev/null"]);
+        std::fs::write(p.join("README.md"), "hi\n").expect("readme");
+        std::fs::write(p.join(".gitignore"), "ignored.txt\n").expect("ignore");
+        git(p, &["add", "."]);
+        git(p, &["commit", "-q", "-m", "init"]);
+        dir
+    }
+
+    #[test]
+    fn a_snapshot_records_the_files_without_touching_the_worktree() {
+        let dir = repo();
+        let p = dir.path();
+        std::fs::write(p.join("README.md"), "changed\n").expect("edit");
+        std::fs::write(p.join("new.txt"), "new\n").expect("new");
+        std::fs::write(p.join("ignored.txt"), "secret\n").expect("ignored");
+        let head_before = head(p).expect("head");
+        let status_before = status(p).expect("status");
+        let fingerprint_before =
+            crate::infrastructure::fingerprint::of_git_worktree(p).expect("fp");
+
+        let snap = snapshot_commit(p, "snapshot", "refs/aaop/test/snap").expect("snapshot");
+        assert_ne!(snap, head_before);
+        assert_eq!(head(p).expect("head"), head_before, "HEAD unchanged");
+        assert_eq!(
+            status(p).expect("status"),
+            status_before,
+            "index and files unchanged"
+        );
+        assert_eq!(
+            crate::infrastructure::fingerprint::of_git_worktree(p)
+                .expect("fp")
+                .value,
+            fingerprint_before.value,
+            "verification evidence stays valid"
+        );
+        assert_eq!(git(p, &["show", &format!("{snap}:new.txt")]), "new");
+        assert_eq!(git(p, &["show", &format!("{snap}:README.md")]), "changed");
+        assert!(
+            Command::new("git")
+                .args(["cat-file", "-e", &format!("{snap}:ignored.txt")])
+                .current_dir(p)
+                .status()
+                .map(|s| !s.success())
+                .unwrap_or(false),
+            "ignored files stay out"
+        );
+        assert_eq!(git(p, &["rev-parse", "refs/aaop/test/snap"]), snap);
+
+        // Nothing changed: the snapshot is HEAD itself.
+        let clean = repo();
+        let h = head(clean.path()).expect("head");
+        assert_eq!(
+            snapshot_commit(clean.path(), "s", "refs/aaop/test/clean").expect("snap"),
+            h
+        );
+    }
+
+    #[test]
+    fn merges_cleanly_or_aborts_a_conflict() {
+        let dir = repo();
+        let p = dir.path();
+        let base = head(p).expect("head");
+        git(p, &["branch", "plan"]);
+        // Worktrees live outside the repository (in AAOP's data folder).
+        let outside = tempfile::tempdir().expect("tmp");
+        let wt = outside.path().join("wt");
+        git(
+            p,
+            &["worktree", "add", "-q", wt.to_str().expect("utf8"), "plan"],
+        );
+        std::fs::write(p.join("a.txt"), "a\n").expect("a");
+        let a = snapshot_commit(p, "a", "refs/aaop/test/a").expect("a");
+        let outcome = merge_no_ff(&wt, &a, "merge a").expect("merge");
+        assert!(matches!(outcome, MergeOutcome::Merged(_)));
+        assert_eq!(std::fs::read_to_string(wt.join("a.txt")).expect("a"), "a\n");
+
+        // Two snapshots changing README differently from the same base conflict.
+        std::fs::remove_file(p.join("a.txt")).expect("rm");
+        std::fs::write(p.join("README.md"), "one\n").expect("one");
+        let one = snapshot_commit(p, "one", "refs/aaop/test/one").expect("one");
+        std::fs::write(p.join("README.md"), "two\n").expect("two");
+        let two = snapshot_commit(p, "two", "refs/aaop/test/two").expect("two");
+        assert!(matches!(
+            merge_no_ff(&wt, &one, "merge one").expect("m"),
+            MergeOutcome::Merged(_)
+        ));
+        let before = head(&wt).expect("head");
+        assert_eq!(
+            merge_no_ff(&wt, &two, "merge two").expect("m"),
+            MergeOutcome::Conflict(vec!["README.md".into()])
+        );
+        assert_eq!(head(&wt).expect("head"), before, "the branch is unchanged");
+        assert!(
+            status(&wt).expect("status").is_empty(),
+            "nothing left half-merged"
+        );
+        assert_eq!(
+            git(p, &["rev-parse", "main"]),
+            base,
+            "main is never touched"
         );
     }
 }
