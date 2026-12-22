@@ -33,6 +33,7 @@ export const STATUS: Record<string, StatusInfo> = {
   starting: s("running", "spin", "Starting"),
   // A past event, not a live state: never spins.
   started: s("running", "empty", "Started"),
+  approval_requested: s("approval", "empty", "Approval requested"),
   running: s("running", "half", "Running"),
   verifying: s("running", "half", "Verifying"),
   idle: s("neutral", "empty", "Idle"),

@@ -110,7 +110,7 @@ export function ActivityPage() {
               body="Events appear here as sessions run. Try clearing the filters."
             />
           ) : null}
-          {events.length > 0 ? <TimelineBox events={events} showRaw /> : null}
+          {events.length > 0 ? <TimelineBox events={events} showRaw newestFirst /> : null}
           {feed.hasNextPage ? (
             <div>
               <Button

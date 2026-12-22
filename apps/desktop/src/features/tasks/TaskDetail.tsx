@@ -485,7 +485,7 @@ function TaskActivity({ task }: { task: TaskListItem }) {
           agent.data.length === 0 ? (
             <p className="small m-0 text-ink-faint">No agent events yet.</p>
           ) : (
-            <TimelineBox events={agent.data} showRaw />
+            <TimelineBox events={agent.data} showRaw newestFirst />
           )
         ) : (
           <QueryState query={agent} what="agent events" />

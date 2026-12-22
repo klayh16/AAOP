@@ -18,11 +18,12 @@ export function eventStatus(event: Pick<AgentEvent, "eventType" | "source">): st
     case "tool.completed":
       return "passed";
     case "tool.started":
-      return "running";
+      return "started";
     case "session.interrupted":
       return "interrupted";
     case "session.waiting_for_approval":
-      return "waiting_for_approval";
+      // The request, not the live wait: the approval's own badge shows whether it is pending.
+      return "approval_requested";
     case "provider.warning":
       return "stalled";
     case "recovery.reconciled":
@@ -59,16 +60,41 @@ export function TimelineItem({ event, showRaw = false }: { event: AgentEvent; sh
   );
 }
 
+function eventTime(e: Pick<AgentEvent, "occurredAt" | "receivedAt">): number {
+  const t = Date.parse(e.occurredAt ?? e.receivedAt);
+  return Number.isNaN(t) ? 0 : t;
+}
+
+/**
+ * Orders events by when they happened. AAOP records them in arrival order, which can differ:
+ * a permission request arrives over the socket at once, while the provider's stdout line for
+ * the same moment is read on the next poll.
+ */
+export function sortEvents<T extends Pick<AgentEvent, "occurredAt" | "receivedAt" | "sequenceNo">>(
+  events: readonly T[],
+  newestFirst = false,
+): T[] {
+  const sorted = [...events].sort(
+    (a, b) =>
+      eventTime(a) - eventTime(b) ||
+      (a.sequenceNo ?? 0) - (b.sequenceNo ?? 0) ||
+      Date.parse(a.receivedAt) - Date.parse(b.receivedAt),
+  );
+  return newestFirst ? sorted.reverse() : sorted;
+}
+
 export function TimelineBox({
   events,
   showRaw = false,
+  newestFirst = false,
 }: {
   events: AgentEvent[];
   showRaw?: boolean;
+  newestFirst?: boolean;
 }) {
   return (
     <div className="rounded-lg border border-line bg-bg-100 px-4 py-2">
-      {events.map((e) => (
+      {sortEvents(events, newestFirst).map((e) => (
         <TimelineItem key={e.id} event={e} showRaw={showRaw} />
       ))}
     </div>

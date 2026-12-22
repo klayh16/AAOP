@@ -4,7 +4,7 @@ import { STATUS, statusInfo } from "../../lib/status";
 import { ActionBar } from "./ActionBar";
 import { LogLines } from "./LogViewer";
 import { StatusBadge } from "./Status";
-import { eventStatus } from "./Timeline";
+import { eventStatus, sortEvents } from "./Timeline";
 
 afterEach(() => cleanup());
 
@@ -132,9 +132,27 @@ describe("timeline glyphs", () => {
       "message.assistant",
     ];
     for (const eventType of types) {
-      expect(statusInfo(eventStatus({ eventType, source: "stdout" })).glyph, eventType).not.toBe(
-        "spin",
-      );
+      const glyph = statusInfo(eventStatus({ eventType, source: "stdout" })).glyph;
+      expect(["spin", "half", "alert"], eventType).not.toContain(glyph);
     }
+  });
+});
+
+describe("timeline order", () => {
+  const ev = (id: string, occurredAt: string | null, receivedAt: string, sequenceNo: number) => ({
+    id,
+    occurredAt,
+    receivedAt,
+    sequenceNo,
+  });
+  const events = [
+    ev("approval", "2026-12-21T15:49:00.100Z", "2026-12-21T15:49:00.100Z", 3),
+    ev("tool", "2026-12-21T15:48:59.900Z", "2026-12-21T15:49:00.300Z", 4),
+    ev("start", null, "2026-12-21T15:48:56.000Z", 1),
+  ];
+  it("orders by when events happened, not when AAOP read them", () => {
+    expect(sortEvents(events).map((e) => e.id)).toEqual(["start", "tool", "approval"]);
+    expect(sortEvents(events, true).map((e) => e.id)).toEqual(["approval", "tool", "start"]);
+    expect(events[0]?.id).toBe("approval");
   });
 });

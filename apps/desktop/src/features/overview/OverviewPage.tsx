@@ -199,7 +199,7 @@ function Dashboard({ data }: { data: DashboardSummary }) {
           {data.recentEvents.length === 0 ? (
             <EmptyState title="No activity yet" />
           ) : (
-            <TimelineBox events={data.recentEvents.slice(0, 8)} />
+            <TimelineBox events={data.recentEvents.slice(0, 8)} newestFirst />
           )}
         </section>
       </div>
