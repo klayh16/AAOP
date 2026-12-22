@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ResizablePane } from "../../components/aaop/ResizablePane";
 import { useApp } from "../../app/store";
 import { Button } from "../../components/aaop/Controls";
 import { EmptyState, QueryState } from "../../components/aaop/EmptyState";
@@ -41,9 +42,12 @@ export function PlansPage({ planId }: { planId: string | undefined }) {
   const selected = planId ?? all[0]?.id;
   return (
     <div className="flex min-h-0 flex-1">
-      <section
-        aria-label="Plan list"
-        className="flex min-w-0 flex-[0_1_420px] flex-col border-r border-line bg-bg-100"
+      <ResizablePane
+        storageKey="plans"
+        defaultWidth={380}
+        max={720}
+        label="Plan list"
+        className="border-r border-line bg-bg-100"
       >
         <header className="flex h-12 flex-none items-center gap-2 border-b border-line px-4">
           <Title>Plans</Title>
@@ -69,8 +73,8 @@ export function PlansPage({ planId }: { planId: string | undefined }) {
             <PlanRow key={p.id} plan={p} selected={p.id === selected} />
           ))}
         </div>
-      </section>
-      <section aria-label="Plan" className="min-w-0 flex-1 overflow-auto">
+      </ResizablePane>
+      <section aria-label="Plan" className="flex min-h-0 min-w-0 flex-1 flex-col">
         {selected ? <PlanDetail planId={selected} /> : null}
       </section>
       <NewPlanDialog open={creating} onOpenChange={setCreating} />

@@ -75,6 +75,7 @@ function plan(overrides: Partial<Plan> = {}): Plan {
     steps: [],
     problems: [],
     currentMilestoneId: "m1",
+    messages: [],
     ...overrides,
   };
 }
@@ -159,28 +160,46 @@ describe("plans", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("dialog not allowed");
   });
 
-  it("edits a draft: approval waits for saved steps without problems", async () => {
+  it("reads a draft as cards and saves a step edited on its own", async () => {
     const draft = plan({
       status: "draft",
       branchName: null,
-      steps: [step("a"), step("b", { dependsOn: ["zz"] })],
+      steps: [step("a", { acceptanceCriteria: ["a works"] }), step("b", { dependsOn: ["zz"] })],
       problems: ['step "b" depends on "zz", which does not exist'],
+      messages: [
+        {
+          id: "x1",
+          planId: "plan1",
+          role: "agent",
+          text: "Here is a first cut.",
+          note: "Proposed 2 milestone(s), 2 step(s)",
+          sessionId: "s1",
+          createdAt: "2026-12-22T00:00:00.000Z",
+        },
+      ],
     });
-    ipc.respond = (command, args) => {
+    ipc.respond = (command) => {
       if (command === "plan_get") return Promise.resolve(draft);
       if (command === "plan_save_steps") return Promise.resolve({ ...draft, problems: [] });
-      void args;
       return Promise.resolve([]);
     };
     render(wrap(<PlanDetail planId="plan1" />));
     expect(await screen.findByText(/depends on "zz"/)).toBeInTheDocument();
-    const approve = screen.getByRole("button", { name: "Approve plan" });
-    expect(approve).toBeDisabled();
-    const b = screen.getByRole("group", { name: "Step b" });
-    fireEvent.change(within(b).getByLabelText(/Depends on/), { target: { value: "a" } });
-    const save = screen.getByRole("button", { name: "Save steps" });
-    expect(save).toBeEnabled();
-    fireEvent.click(save);
+    expect(screen.getByRole("button", { name: "Approve plan" })).toBeDisabled();
+    expect(screen.getByText("Proposed 2 milestone(s), 2 step(s)")).toBeInTheDocument();
+
+    // A card opens to show the criteria.
+    const a = screen.getByRole("article", { name: "Step a" });
+    expect(within(a).queryByText("a works")).toBeNull();
+    fireEvent.click(within(a).getByRole("button", { expanded: false }));
+    expect(within(a).getByText("a works")).toBeInTheDocument();
+
+    // Edit one step and save it: the whole outline is saved at once.
+    const b = screen.getByRole("article", { name: "Step b" });
+    fireEvent.click(within(b).getByRole("button", { name: "Edit" }));
+    const editor = screen.getByRole("article", { name: "Editing b" });
+    fireEvent.change(within(editor).getByLabelText(/Depends on/), { target: { value: "a" } });
+    fireEvent.click(within(editor).getByRole("button", { name: "Save step" }));
     await vi.waitFor(() => {
       const call = ipc.calls.find((c) => c.command === "plan_save_steps");
       expect(call?.args).toMatchObject({
@@ -193,6 +212,46 @@ describe("plans", () => {
         },
       });
     });
+  });
+
+  it("sends a message to the planning agent and locks the steps while it works", async () => {
+    let current = plan({ status: "draft", branchName: null, steps: [step("a")] });
+    ipc.respond = (command) => {
+      if (command === "plan_get") return Promise.resolve(current);
+      if (command === "plan_discuss") {
+        current = {
+          ...current,
+          status: "drafting",
+          plannerSessionId: "s2",
+          messages: [
+            {
+              id: "u1",
+              planId: "plan1",
+              role: "user",
+              text: "Merge a and b",
+              note: null,
+              sessionId: null,
+              createdAt: "2026-12-22T00:00:01.000Z",
+            },
+          ],
+        };
+        return Promise.resolve(current);
+      }
+      return Promise.resolve([]);
+    };
+    render(wrap(<PlanDetail planId="plan1" />));
+    const box = await screen.findByLabelText("Message to the planning agent");
+    fireEvent.change(box, { target: { value: "Merge a and b" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_discuss")?.args).toEqual({
+        planId: "plan1",
+        message: "Merge a and b",
+      }),
+    );
+    expect(await screen.findByText("The planning agent is working…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve plan" })).toBeDisabled();
   });
 
   it("asks the user to merge checked steps and to approve a milestone", async () => {

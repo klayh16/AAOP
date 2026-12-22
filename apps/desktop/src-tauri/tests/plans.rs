@@ -421,7 +421,7 @@ fn the_planning_agent_proposes_the_outline_read_only() {
             .status_reason
             .as_deref()
             .unwrap_or("")
-            .contains("Proposed")
+            .contains("Review the steps")
     );
 
     let path = std::env::temp_dir().join(&argv_name);
@@ -817,4 +817,155 @@ fn a_plan_can_start_a_brand_new_project() {
         .expect("merge");
     let tree = PathBuf::from(d.plan.worktree_path.clone().expect("tree"));
     assert!(tree.join("a.txt").is_file() && tree.join("docs/plan/BRIEF.md").is_file());
+}
+
+#[test]
+fn discussing_the_draft_continues_the_planning_conversation() {
+    let env = setup(&[]);
+    let first = outline(vec![(
+        "M1",
+        vec![step("a", "first", &[]), step("b", "second", &[])],
+    )]);
+    std::fs::write(
+        env.repo.join("aaop-plan.json"),
+        serde_json::to_string(&first).expect("json"),
+    )
+    .expect("plan file");
+    git(&env.repo, &["add", "aaop-plan.json"]);
+    git(&env.repo, &["commit", "-q", "-m", "plan fixture"]);
+    let id = env.plan("scenario=plan", 2);
+    env.plans.start_drafting(&id).expect("draft");
+    let d = env.until(&id, "the proposal", |d| d.plan.status == PlanStatus::Draft);
+    assert_eq!(
+        d.messages.len(),
+        1,
+        "the first proposal is in the discussion"
+    );
+    assert_eq!(
+        d.messages[0].note.as_deref(),
+        Some("Proposed 1 milestone(s), 2 step(s)")
+    );
+    let first_session = d.plan.planner_session_id.clone().expect("planner");
+
+    // The agent merges the two steps (its next plan block, from the plan worktree).
+    let tree = PathBuf::from(d.plan.worktree_path.clone().expect("tree"));
+    let merged = outline(vec![(
+        "M1",
+        vec![step("ab", "both", &[]), step("c", "docs", &["ab"])],
+    )]);
+    std::fs::write(
+        tree.join("aaop-plan.json"),
+        serde_json::to_string(&merged).expect("json"),
+    )
+    .expect("revision");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let argv_name = format!("aaop-discuss-argv-{}-{nanos}.txt", std::process::id());
+    let sent = env
+        .plans
+        .discuss(
+            &id,
+            &format!("Merge a and b. scenario=plan argv={argv_name}"),
+        )
+        .expect("discuss");
+    assert_eq!(sent.plan.status, PlanStatus::Drafting);
+    assert!(
+        env.plans.discuss(&id, "again").is_err(),
+        "one message at a time"
+    );
+    let d = env.until(&id, "the revision", |d| d.plan.status == PlanStatus::Draft);
+    let keys: Vec<&str> = d.steps.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(keys, ["ab", "c"]);
+    assert_eq!(d.messages.len(), 3);
+    assert_eq!(d.messages[1].role, "user");
+    assert_eq!(
+        d.messages[1].text,
+        format!("Merge a and b. scenario=plan argv={argv_name}")
+    );
+    assert_eq!(
+        d.messages[2].note.as_deref(),
+        Some("Updated the plan: +2 steps, −2 removed")
+    );
+    assert_eq!(
+        d.messages[2].text, "Here is the plan.",
+        "the plan block is not repeated"
+    );
+    let path = std::env::temp_dir().join(&argv_name);
+    let argv = std::fs::read_to_string(&path).expect("argv");
+    let _ = std::fs::remove_file(&path);
+    let lines: Vec<&str> = argv.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == "--resume")
+        .expect("--resume");
+    let previous = env
+        .db
+        .with(|c| aaop_desktop_lib::infrastructure::database::sessions::get(c, &first_session))
+        .expect("session");
+    assert_eq!(Some(lines[at + 1]), previous.provider_session_id.as_deref());
+    assert!(
+        argv.contains("\"key\": \"a\""),
+        "the current outline goes with the message"
+    );
+
+    // A question: an answer, and the outline stays.
+    env.plans
+        .discuss(&id, "Why is c last? scenario=ok")
+        .expect("ask");
+    let d = env.until(&id, "the answer", |d| d.plan.status == PlanStatus::Draft);
+    assert_eq!(d.messages.len(), 5);
+    assert_eq!(d.messages[4].note, None);
+    assert_eq!(d.steps.len(), 2);
+
+    // Once approved, the plan is no longer discussed.
+    env.plans.approve(&id).expect("approve");
+    assert!(env.plans.discuss(&id, "more").is_err());
+}
+
+#[test]
+fn without_a_conversation_to_continue_the_agent_starts_over_with_the_outline() {
+    let env = setup(&[]);
+    let first = outline(vec![("M1", vec![step("a", "first", &[])])]);
+    std::fs::write(
+        env.repo.join("aaop-plan.json"),
+        serde_json::to_string(&first).expect("json"),
+    )
+    .expect("plan file");
+    git(&env.repo, &["add", "aaop-plan.json"]);
+    git(&env.repo, &["commit", "-q", "-m", "plan fixture"]);
+    let id = env.plan("scenario=plan", 2);
+    env.plans.start_drafting(&id).expect("draft");
+    let d = env.until(&id, "the proposal", |d| d.plan.status == PlanStatus::Draft);
+    // The earlier conversation cannot be continued (no provider session recorded).
+    let planner = d.plan.planner_session_id.clone().expect("planner");
+    env.db
+        .with(|c| {
+            c.execute(
+                "UPDATE agent_sessions SET provider_session_id = NULL WHERE id = ?1",
+                [&planner],
+            )?;
+            Ok(())
+        })
+        .expect("forget");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let argv_name = format!("aaop-fresh-argv-{}-{nanos}.txt", std::process::id());
+    env.plans
+        .discuss(&id, &format!("Add a step. scenario=plan argv={argv_name}"))
+        .expect("discuss");
+    env.until(&id, "the revision", |d| d.plan.status == PlanStatus::Draft);
+    let path = std::env::temp_dir().join(&argv_name);
+    let argv = std::fs::read_to_string(&path).expect("argv");
+    let _ = std::fs::remove_file(&path);
+    assert!(!argv.lines().any(|l| l == "--resume"));
+    assert!(
+        argv.contains("You are planning the implementation"),
+        "the documents again"
+    );
+    assert!(argv.contains("Add a step."), "with the request");
+    assert!(argv.contains("\"key\": \"a\""), "and the current outline");
 }

@@ -58,6 +58,16 @@ pub async fn plan_start_drafting(
     .await
 }
 
+/// A message to the planning agent about the draft (ADR-022).
+#[tauri::command]
+pub async fn plan_discuss(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+    message: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.discuss(&plan_id, &message)).await
+}
+
 #[tauri::command]
 pub async fn plan_save_steps(
     plans: State<'_, Arc<PlanService>>,

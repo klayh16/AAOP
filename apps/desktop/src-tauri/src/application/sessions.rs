@@ -77,6 +77,17 @@ pub struct LaunchInput {
     pub resume: bool,
 }
 
+/// What a plan's planning agent changes about a launch (ADR-022).
+#[derive(Debug, Clone, Default)]
+pub struct LaunchOptions {
+    /// Replaces the task's permission policy.
+    pub policy: Option<crate::domain::task::PermissionPolicy>,
+    /// Replaces the project root for a session without a task.
+    pub working_dir: Option<PathBuf>,
+    /// For a session without a task: continue this earlier session's conversation.
+    pub resume_session_id: Option<String>,
+}
+
 struct Watch {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
@@ -196,18 +207,20 @@ impl Supervisor {
 
     /// Persists the session, then spawns the provider detached (TDS §8.1, §15.7).
     pub fn launch(self: &Arc<Self>, input: LaunchInput) -> AppResult<AgentSession> {
-        self.launch_with_policy(input, None, None)
+        self.launch_with(input, LaunchOptions::default())
     }
 
-    /// Like `launch`; `policy` replaces the task's permission policy and `working_dir` the
-    /// project root for a session without a task (a plan's read-only planning agent runs in the
-    /// plan worktree, ADR-022).
-    pub fn launch_with_policy(
+    /// Like `launch`, with the options a plan's planning agent needs (ADR-022).
+    pub fn launch_with(
         self: &Arc<Self>,
         input: LaunchInput,
-        policy: Option<crate::domain::task::PermissionPolicy>,
-        working_dir: Option<PathBuf>,
+        options: LaunchOptions,
     ) -> AppResult<AgentSession> {
+        let LaunchOptions {
+            policy,
+            working_dir,
+            resume_session_id,
+        } = options;
         let (project, task, installation) = self.db.with(|conn| {
             let project = projects::get(conn, &input.project_id)?;
             let task = input
@@ -280,7 +293,29 @@ impl Supervisor {
                 .map(|t| t.permission_policy.clone())
                 .unwrap_or_default()
         });
-        let (prompt, resume_from) = if input.resume {
+        let (prompt, resume_from) = if let Some(previous_id) = &resume_session_id {
+            // A session without a task continues its own conversation (a plan discussion).
+            if task.is_some() {
+                return Err(AppError::Internal(
+                    "a task resumes its primary session".into(),
+                ));
+            }
+            if !probe.capabilities.resume_session.is_supported() {
+                return Err(AppError::ProviderUnavailable(
+                    "this provider cannot resume a session from AAOP".into(),
+                ));
+            }
+            let previous = self.db.with(|conn| sessions::get(conn, previous_id))?;
+            if previous.provider_session_id.is_none()
+                || previous.origin != SessionOrigin::Managed
+                || !previous.status.is_terminal()
+            {
+                return Err(AppError::InvalidInput(
+                    "the previous conversation cannot be continued".into(),
+                ));
+            }
+            (input.prompt.clone(), Some(previous))
+        } else if input.resume {
             let task = task.as_ref().ok_or_else(|| {
                 AppError::InvalidInput("only a task's session can be resumed".into())
             })?;

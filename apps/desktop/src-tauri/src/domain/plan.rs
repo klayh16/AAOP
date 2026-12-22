@@ -149,6 +149,86 @@ pub struct PlanStep {
     pub updated_at: String,
 }
 
+/// One message of the discussion with the planning agent while the plan is a draft.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanMessage {
+    pub id: String,
+    pub plan_id: String,
+    /// `user` or `agent`.
+    pub role: String,
+    pub text: String,
+    /// For an agent reply: what it changed in the outline, if anything.
+    pub note: Option<String>,
+    pub session_id: Option<String>,
+    pub created_at: String,
+}
+
+/// What changed between two outlines, by step key.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OutlineChanges {
+    pub added: usize,
+    pub removed: usize,
+    pub changed: usize,
+    pub milestones_changed: bool,
+}
+
+impl OutlineChanges {
+    pub fn between(old: &PlanOutline, new: &PlanOutline) -> Self {
+        let index = |o: &PlanOutline| {
+            o.milestones
+                .iter()
+                .flat_map(|m| {
+                    m.steps
+                        .iter()
+                        .map(move |s| (s.key.trim().to_owned(), (m.name.clone(), s.clone())))
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let (a, b) = (index(old), index(new));
+        let added = b.keys().filter(|k| !a.contains_key(*k)).count();
+        let removed = a.keys().filter(|k| !b.contains_key(*k)).count();
+        let changed = a
+            .iter()
+            .filter(|(k, v)| b.get(*k).is_some_and(|w| w != *v))
+            .count();
+        let names = |o: &PlanOutline| {
+            o.milestones
+                .iter()
+                .map(|m| m.name.clone())
+                .collect::<Vec<_>>()
+        };
+        Self {
+            added,
+            removed,
+            changed,
+            milestones_changed: names(old) != names(new),
+        }
+    }
+
+    /// "+2 steps, −1, 3 changed", or None when nothing changed.
+    pub fn summary(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.added > 0 {
+            parts.push(format!(
+                "+{} step{}",
+                self.added,
+                if self.added == 1 { "" } else { "s" }
+            ));
+        }
+        if self.removed > 0 {
+            parts.push(format!("−{} removed", self.removed));
+        }
+        if self.changed > 0 {
+            parts.push(format!("{} changed", self.changed));
+        }
+        if self.milestones_changed {
+            parts.push("milestones changed".into());
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+}
+
 /// Input for creating a plan (`plan_create`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -409,6 +489,27 @@ mod tests {
             vec![OutlineProblem::IncompleteStep("x".into())]
         );
         assert_eq!(outline(vec![]).problems(), vec![OutlineProblem::Empty]);
+    }
+
+    #[test]
+    fn outline_changes_count_steps_by_key() {
+        let old = outline(vec![
+            vec![step("a", &[]), step("b", &[])],
+            vec![step("c", &["a"])],
+        ]);
+        let mut new = outline(vec![
+            vec![step("a", &[]), step("d", &[])],
+            vec![step("c", &["a", "d"])],
+        ]);
+        let changes = OutlineChanges::between(&old, &new);
+        assert_eq!((changes.added, changes.removed, changes.changed), (1, 1, 1));
+        assert_eq!(
+            changes.summary().as_deref(),
+            Some("+1 step, −1 removed, 1 changed")
+        );
+        assert_eq!(OutlineChanges::between(&old, &old).summary(), None);
+        new.milestones[0].name = "Renamed".into();
+        assert!(OutlineChanges::between(&old, &new).milestones_changed);
     }
 
     #[test]

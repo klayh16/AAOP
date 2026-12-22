@@ -18,7 +18,7 @@ A local-first desktop command center for developers who run several AI coding ag
 **Plans (Milestone 9.1, ADR-022):**
 - **Plans** turn documents (imported from anywhere, several at once), a description, or both, into milestones and steps. Each step runs as a task in its own worktree.
 - The documents and the description are committed to `docs/plan/` on the plan branch, so every step can read them. A plan can also start a brand-new project: AAOP creates the folder and an empty Git repository.
-- A read-only planning agent proposes the steps, or you write them; you edit the list and approve it.
+- A read-only planning agent proposes the steps, or you write them. Review them as cards, edit any step, and discuss changes with the planning agent beside the draft (it continues the same conversation and sees your edits) until you approve.
 - Steps start when the steps they depend on are merged, up to N at a time, from the plan branch `aaop/plan-…`.
 - AAOP finishes each turn so the checks run. You merge each checked step into the plan branch and approve each milestone.
 - A conflict stops at the merge; you can ask the step's agent to resolve it.

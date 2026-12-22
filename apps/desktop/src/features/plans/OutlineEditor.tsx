@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button } from "../../components/aaop/Controls";
-import type { PlanOutline, StepOutline } from "../../lib/api";
+import type { StepOutline } from "../../lib/api";
 
 const words = (text: string) =>
   text
@@ -41,7 +41,8 @@ function ListField({
   return multiline ? (
     <textarea
       className={className ?? "ao-field"}
-      style={{ minHeight: 48, resize: "vertical" }}
+      style={{ resize: "vertical" }}
+      rows={Math.min(16, Math.max(3, text.split("\n").length + Math.floor(text.length / 90)))}
       value={text}
       onChange={(e) => update(e.target.value)}
     />
@@ -54,177 +55,118 @@ function ListField({
   );
 }
 
-function nextKey(outline: PlanOutline, milestone: number): string {
-  const used = new Set(outline.milestones.flatMap((m) => m.steps.map((s) => s.key)));
-  for (let n = 1; ; n++) {
-    const key = `m${milestone + 1}-${n}`;
-    if (!used.has(key)) return key;
-  }
+/** A textarea that grows with its content (up to a limit), so long text is read without scrolling. */
+function GrowingText({
+  label,
+  value,
+  onChange,
+  min = 3,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  min?: number;
+}) {
+  const rows = Math.min(
+    24,
+    Math.max(min, value.split("\n").length + Math.floor(value.length / 90)),
+  );
+  return (
+    <textarea
+      aria-label={label}
+      className="ao-field"
+      style={{ resize: "vertical" }}
+      rows={rows}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  );
 }
 
-/** The plan's milestones and steps as a list (no graph editor, ADR-022). */
-export function OutlineEditor({
-  outline,
-  onChange,
+/** The form for one step (opened by its card's Edit). */
+export function StepEditor({
+  initial,
+  onSave,
+  onCancel,
 }: {
-  outline: PlanOutline;
-  onChange: (outline: PlanOutline) => void;
+  initial: StepOutline;
+  onSave: (step: StepOutline) => void;
+  onCancel: () => void;
 }) {
-  const setMilestone = (m: number, patch: Partial<PlanOutline["milestones"][number]>) =>
-    onChange({
-      milestones: outline.milestones.map((x, i) => (i === m ? { ...x, ...patch } : x)),
-    });
-  const setStep = (m: number, s: number, patch: Partial<StepOutline>) =>
-    setMilestone(m, {
-      steps: (outline.milestones[m]?.steps ?? []).map((x, i) => (i === s ? { ...x, ...patch } : x)),
-    });
-  const addStep = (m: number) =>
-    setMilestone(m, {
-      steps: [
-        ...(outline.milestones[m]?.steps ?? []),
-        {
-          key: nextKey(outline, m),
-          title: "",
-          objective: "",
-          sections: [],
-          constraints: [],
-          acceptanceCriteria: [],
-          dependsOn: [],
-        },
-      ],
-    });
-  const removeStep = (m: number, s: number) =>
-    setMilestone(m, { steps: (outline.milestones[m]?.steps ?? []).filter((_, i) => i !== s) });
-  const moveStep = (m: number, s: number, by: -1 | 1) => {
-    const steps = [...(outline.milestones[m]?.steps ?? [])];
-    const to = s + by;
-    if (to < 0 || to >= steps.length) return;
-    [steps[s], steps[to]] = [steps[to] as StepOutline, steps[s] as StepOutline];
-    setMilestone(m, { steps });
-  };
-
+  const [step, setStep] = useState(initial);
+  const set = (patch: Partial<StepOutline>) => setStep((s) => ({ ...s, ...patch }));
   return (
-    <div className="flex flex-col gap-4">
-      {outline.milestones.map((milestone, m) => (
-        <section
-          key={m}
-          className="ao-card"
-          aria-label={`Milestone ${m + 1}`}
-          style={{ gap: "var(--space-3)" }}
-        >
-          <div className="flex items-center gap-2">
-            <span className="label text-ink-faint">Milestone {m + 1}</span>
-            <input
-              aria-label={`Milestone ${m + 1} name`}
-              className="ao-field flex-1"
-              value={milestone.name}
-              onChange={(e) => setMilestone(m, { name: e.target.value })}
-            />
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => onChange({ milestones: outline.milestones.filter((_, i) => i !== m) })}
-            >
-              Remove
-            </Button>
-          </div>
-          {milestone.steps.map((step, s) => (
-            <div
-              key={s}
-              className="flex flex-col gap-2 rounded-md border border-line p-3"
-              aria-label={`Step ${step.key || s + 1}`}
-              role="group"
-            >
-              <div className="grid grid-cols-[120px_minmax(0,1fr)_auto_auto_auto] items-center gap-2">
-                <input
-                  aria-label="Key"
-                  className="ao-field mono min-w-0"
-                  value={step.key}
-                  onChange={(e) => setStep(m, s, { key: e.target.value })}
-                />
-                <input
-                  aria-label="Title"
-                  className="ao-field min-w-0"
-                  placeholder="Title"
-                  value={step.title}
-                  onChange={(e) => setStep(m, s, { title: e.target.value })}
-                />
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Move up"
-                  onClick={() => moveStep(m, s, -1)}
-                >
-                  ↑
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Move down"
-                  onClick={() => moveStep(m, s, 1)}
-                >
-                  ↓
-                </Button>
-                <Button variant="ghost" size="sm" onClick={() => removeStep(m, s)}>
-                  Remove
-                </Button>
-              </div>
-              <textarea
-                aria-label="Objective"
-                className="ao-field"
-                style={{ minHeight: 56, resize: "vertical" }}
-                placeholder="What the agent should build in this step"
-                value={step.objective}
-                onChange={(e) => setStep(m, s, { objective: e.target.value })}
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <label className="flex flex-col gap-1">
-                  <span className="label text-ink-muted">Depends on · keys, comma-separated</span>
-                  <ListField
-                    className="ao-field mono"
-                    value={step.dependsOn}
-                    onChange={(dependsOn) => setStep(m, s, { dependsOn })}
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="label text-ink-muted">Sections to read · comma-separated</span>
-                  <ListField
-                    value={step.sections}
-                    onChange={(sections) => setStep(m, s, { sections })}
-                  />
-                </label>
-              </div>
-              <label className="flex flex-col gap-1">
-                <span className="label text-ink-muted">Acceptance criteria · one per line</span>
-                <ListField
-                  multiline
-                  value={step.acceptanceCriteria}
-                  onChange={(acceptanceCriteria) => setStep(m, s, { acceptanceCriteria })}
-                />
-              </label>
-            </div>
-          ))}
-          <div>
-            <Button size="sm" onClick={() => addStep(m)}>
-              Add step
-            </Button>
-          </div>
-        </section>
-      ))}
-      <div>
-        <Button
-          onClick={() =>
-            onChange({
-              milestones: [
-                ...outline.milestones,
-                { name: `Milestone ${outline.milestones.length + 1}`, steps: [] },
-              ],
-            })
-          }
-        >
-          Add milestone
+    <article
+      className="flex flex-col gap-3 rounded-lg border-2 border-line-strong bg-bg-000 p-4"
+      aria-label={`Editing ${initial.key || "new step"}`}
+    >
+      <div className="grid grid-cols-[140px_minmax(0,1fr)] gap-2">
+        <label className="flex flex-col gap-1">
+          <span className="label text-ink-muted">Key</span>
+          <input
+            aria-label="Key"
+            className="ao-field mono min-w-0"
+            value={step.key}
+            onChange={(e) => set({ key: e.target.value })}
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="label text-ink-muted">Title</span>
+          <input
+            aria-label="Title"
+            className="ao-field min-w-0"
+            value={step.title}
+            onChange={(e) => set({ title: e.target.value })}
+          />
+        </label>
+      </div>
+      <label className="flex flex-col gap-1">
+        <span className="label text-ink-muted">Objective · what the agent builds in this step</span>
+        <GrowingText
+          label="Objective"
+          value={step.objective}
+          min={5}
+          onChange={(objective) => set({ objective })}
+        />
+      </label>
+      <label className="flex flex-col gap-1">
+        <span className="label text-ink-muted">Acceptance criteria · one per line</span>
+        <ListField
+          multiline
+          value={step.acceptanceCriteria}
+          onChange={(acceptanceCriteria) => set({ acceptanceCriteria })}
+        />
+      </label>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="flex flex-col gap-1">
+          <span className="label text-ink-muted">Depends on · keys, comma-separated</span>
+          <ListField
+            className="ao-field mono"
+            value={step.dependsOn}
+            onChange={(dependsOn) => set({ dependsOn })}
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="label text-ink-muted">Read first · documents or sections</span>
+          <ListField value={step.sections} onChange={(sections) => set({ sections })} />
+        </label>
+      </div>
+      <label className="flex flex-col gap-1">
+        <span className="label text-ink-muted">Constraints · one per line</span>
+        <ListField
+          multiline
+          value={step.constraints}
+          onChange={(constraints) => set({ constraints })}
+        />
+      </label>
+      <div className="flex justify-end gap-2">
+        <Button variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button variant="primary" onClick={() => onSave(step)}>
+          Save step
         </Button>
       </div>
-    </div>
+    </article>
   );
 }

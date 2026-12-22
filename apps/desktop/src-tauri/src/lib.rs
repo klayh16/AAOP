@@ -296,6 +296,7 @@ pub fn run() {
             commands::plans::plan_create,
             commands::plans::plan_start_drafting,
             commands::plans::plan_save_steps,
+            commands::plans::plan_discuss,
             commands::plans::plan_approve,
             commands::plans::plan_merge_step,
             commands::plans::plan_resolve_conflict,

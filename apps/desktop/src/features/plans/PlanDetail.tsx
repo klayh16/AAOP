@@ -1,9 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useApp } from "../../app/store";
 import { ConfirmDialog } from "../../components/aaop/ConfirmDialog";
-import { Button } from "../../components/aaop/Controls";
-import { EmptyState, QueryState } from "../../components/aaop/EmptyState";
+import { Button, Segmented } from "../../components/aaop/Controls";
+import { QueryState } from "../../components/aaop/EmptyState";
 import { SectionHead } from "../../components/aaop/Layout";
 import { StatusBadge } from "../../components/aaop/Status";
 import {
@@ -11,6 +11,7 @@ import {
   approvePlanMilestone,
   cancelPlan,
   describeError,
+  discussPlan,
   mergePlanStep,
   outlineOf,
   resolvePlanConflict,
@@ -24,7 +25,8 @@ import {
 } from "../../lib/api";
 import { usePlan, useProjects, useTaskDiff } from "../../lib/queries";
 import { DiffView } from "../tasks/DiffView";
-import { OutlineEditor } from "./OutlineEditor";
+import { ResizablePane } from "../../components/aaop/ResizablePane";
+import { PlanOutlineView } from "./PlanOutlineView";
 
 /** What the plan is built from, for display: document names, or "your description". */
 export function sourcesLabel(plan: Plan): string {
@@ -33,6 +35,26 @@ export function sourcesLabel(plan: Plan): string {
     .filter(Boolean)
     .map((d) => (d.endsWith("/BRIEF.md") ? "your description" : (d.split("/").pop() ?? d)));
   return names.join(", ");
+}
+
+/** Bold (`**x**`) and code (`` `x` ``) in an agent's reply; everything else stays plain text. */
+export function Inline({ text }: { text: string }) {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).filter(Boolean);
+  return (
+    <>
+      {parts.map((part, i) =>
+        part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
+          <strong key={i}>{part.slice(2, -2)}</strong>
+        ) : part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
+          <code key={i} className="mono-small">
+            {part.slice(1, -1)}
+          </code>
+        ) : (
+          <span key={i}>{part}</span>
+        ),
+      )}
+    </>
+  );
 }
 
 /** Steps that wait for the user, in the order they are shown in "Needs you". */
@@ -139,49 +161,213 @@ function NeedsYouCard({ plan, step }: { plan: Plan; step: PlanStep }) {
   );
 }
 
-function DraftEditor({ plan }: { plan: Plan }) {
-  const [outline, setOutline] = useState<PlanOutline>(() => outlineOf(plan));
-  const [dirty, setDirty] = useState(false);
-  const save = useAction(() => savePlanSteps(plan.id, outline));
-  const approve = useAction(() => approvePlan(plan.id));
-  const draft = useAction(() => startPlanDrafting(plan.id));
-  // A new proposal replaces the editor's copy unless the user has unsaved edits.
-  const [seen, setSeen] = useState(plan.updatedAt);
-  if (seen !== plan.updatedAt) {
-    setSeen(plan.updatedAt);
-    if (!dirty) setOutline(outlineOf(plan));
-  }
-  const stepCount = plan.steps.length;
-  const error = save.error ?? approve.error ?? draft.error;
+function Discussion({ plan }: { plan: Plan }) {
+  const navigate = useApp((s) => s.navigate);
+  const [text, setText] = useState("");
+  const send = useAction((message: string) => discussPlan(plan.id, message));
+  const start = useAction(() => startPlanDrafting(plan.id));
+  const [confirmStart, setConfirmStart] = useState(false);
+  const end = useRef<HTMLDivElement>(null);
+  const busy = plan.status === "drafting";
+  const fresh = plan.steps.length === 0 && plan.messages.length === 0;
+  useEffect(() => {
+    end.current?.scrollIntoView?.({ block: "end" });
+  }, [plan.messages.length, busy]);
+  const submit = () => {
+    const message = text.trim();
+    if (!message || busy) return;
+    send.mutate(message, { onSuccess: () => setText("") });
+  };
+  const error = send.error ?? start.error;
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <header className="flex h-12 flex-none items-center gap-2 border-b border-line px-4">
+        <h3 className="heading m-0">Discuss with the planning agent</h3>
+        <div className="flex-1" />
+        {fresh ? null : (
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmStart(true)}>
+            Start over
+          </Button>
+        )}
+      </header>
+      <div
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4"
+        aria-label="Discussion"
+        role="log"
+      >
+        {fresh && !busy ? (
+          <div className="flex flex-col gap-2">
+            <p className="body m-0 text-ink-muted">
+              The planning agent reads {sourcesLabel(plan)} without changing anything and proposes
+              milestones and steps. Then you can ask it for changes here, or edit the steps
+              yourself.
+            </p>
+            <div>
+              <Button
+                variant="primary"
+                disabled={start.isPending}
+                onClick={() => start.mutate(undefined)}
+              >
+                Ask the planning agent
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        {plan.messages.map((m) => (
+          <div
+            key={m.id}
+            className={
+              m.role === "user"
+                ? "ml-6 self-end rounded-lg bg-bg-200 px-3 py-2"
+                : "mr-2 flex flex-col gap-1 rounded-lg border border-line bg-bg-000 px-3 py-2"
+            }
+          >
+            <span className="label text-ink-faint">
+              {m.role === "user" ? "You" : "Planning agent"}
+            </span>
+            {m.text ? (
+              <p className="body m-0 whitespace-pre-wrap break-words">
+                <Inline text={m.text} />
+              </p>
+            ) : null}
+            {m.note ? <span className="small font-medium text-ink-muted">{m.note}</span> : null}
+          </div>
+        ))}
+        {busy ? (
+          <div className="flex items-center gap-2" role="status">
+            <StatusBadge status="drafting" label="The planning agent is working…" />
+            {plan.plannerSessionId ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  plan.plannerSessionId
+                    ? navigate({ name: "sessions", sessionId: plan.plannerSessionId })
+                    : undefined
+                }
+              >
+                Watch it
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        <div ref={end} />
+      </div>
+      {error ? (
+        <p role="alert" className="small m-0 px-4 text-failed">
+          {describeError(error)}
+        </p>
+      ) : null}
+      {fresh && !busy ? null : (
+        <div className="flex flex-none flex-col gap-2 border-t border-line p-3">
+          <textarea
+            aria-label="Message to the planning agent"
+            className="ao-field"
+            rows={3}
+            style={{ resize: "vertical" }}
+            placeholder={
+              busy
+                ? "Wait for the answer…"
+                : "Merge m1-db and m1-domain, and add a step for end-to-end tests."
+            }
+            value={text}
+            disabled={busy}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.metaKey && e.key === "Enter") {
+                e.preventDefault();
+                submit();
+              }
+            }}
+          />
+          <div className="flex items-center gap-2">
+            <span className="small text-ink-faint">It sees your edits to the steps.</span>
+            <div className="flex-1" />
+            <Button
+              variant="primary"
+              kbd="⌘↵"
+              disabled={busy || !text.trim() || send.isPending}
+              onClick={submit}
+            >
+              Send
+            </Button>
+          </div>
+        </div>
+      )}
+      <ConfirmDialog
+        open={confirmStart}
+        onOpenChange={setConfirmStart}
+        title="Start the plan over?"
+        body="The planning agent reads the documents again and proposes new steps, which replace the current ones, including your edits."
+        confirmLabel="Start over"
+        danger
+        busy={start.isPending}
+        onConfirm={() => {
+          setConfirmStart(false);
+          start.mutate(undefined);
+        }}
+      />
+    </div>
+  );
+}
+
+/** Below this width the draft shows Steps and Discussion as tabs instead of side by side. */
+export const SIDE_BY_SIDE_WIDTH = 760;
+
+function useWidth<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [width, setWidth] = useState<number | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setWidth(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
+function DraftView({ plan }: { plan: Plan }) {
+  const [local, setLocal] = useState<PlanOutline | null>(null);
+  const save = useAction((outline: PlanOutline) => savePlanSteps(plan.id, outline));
+  const approve = useAction(() => approvePlan(plan.id));
+  const [ref, width] = useWidth<HTMLDivElement>();
+  const [tab, setTab] = useState<"steps" | "discussion">("steps");
+  const busy = plan.status === "drafting";
+  const outline = local ?? outlineOf(plan);
+  const stepCount = outline.milestones.reduce((n, m) => n + m.steps.length, 0);
+  const error = save.error ?? approve.error;
+  const narrow = width !== null && width < SIDE_BY_SIDE_WIDTH;
+  const steps = (
+    <div className="flex min-w-[320px] flex-1 flex-col gap-4 overflow-auto px-6 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <Button disabled={draft.isPending || dirty} onClick={() => draft.mutate(undefined)}>
-          {stepCount ? "Ask the planning agent again" : "Ask the planning agent"}
-        </Button>
-        <span className="small text-ink-faint">
-          It reads {sourcesLabel(plan)} without changing anything and proposes the steps.
+        <span className="small text-ink-muted">
+          {busy
+            ? "The steps are locked while the planning agent works."
+            : "Open a step to read it in full; edits are saved at once."}
         </span>
         <div className="flex-1" />
-        <Button
-          disabled={!dirty || save.isPending}
-          onClick={() => save.mutate(undefined, { onSuccess: () => setDirty(false) })}
-        >
-          {save.isPending ? "Saving…" : "Save steps"}
-        </Button>
+        {save.isPending ? <span className="small text-ink-faint">Saving…</span> : null}
         <Button
           variant="primary"
-          disabled={dirty || stepCount === 0 || plan.problems.length > 0 || approve.isPending}
+          disabled={
+            busy ||
+            stepCount === 0 ||
+            plan.problems.length > 0 ||
+            save.isPending ||
+            approve.isPending
+          }
           onClick={() => approve.mutate(undefined)}
-          title={dirty ? "Save the steps first" : undefined}
         >
           {approve.isPending ? "Starting…" : "Approve plan"}
         </Button>
       </div>
       {plan.problems.length > 0 ? (
         <ul className="small m-0 pl-5 text-attention" aria-label="Problems">
-          {plan.problems.map((p) => (
-            <li key={p}>{p}</li>
+          {plan.problems.map((problem) => (
+            <li key={problem}>{problem}</li>
           ))}
         </ul>
       ) : null}
@@ -190,13 +376,56 @@ function DraftEditor({ plan }: { plan: Plan }) {
           {describeError(error)}
         </p>
       ) : null}
-      <OutlineEditor
+      <PlanOutlineView
         outline={outline}
+        readOnly={busy}
         onChange={(next) => {
-          setOutline(next);
-          setDirty(true);
+          setLocal(next);
+          save.mutate(next, { onSettled: () => setLocal(null) });
         }}
       />
+    </div>
+  );
+  const discussion = <Discussion plan={plan} />;
+  // One element keeps the width observer whichever layout is shown.
+  return (
+    <div ref={ref} className="flex min-h-0 flex-1 flex-col">
+      {narrow ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex-none border-b border-line px-6 py-2">
+            <Segmented
+              label="Draft view"
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: "steps", label: `Steps · ${stepCount}` },
+                { value: "discussion", label: `Discussion · ${plan.messages.length}` },
+              ]}
+            />
+          </div>
+          {tab === "steps" ? (
+            steps
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col bg-bg-100">{discussion}</div>
+          )}
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1">
+          {steps}
+          <ResizablePane
+            storageKey="plan-discussion"
+            defaultWidth={380}
+            min={300}
+            max={680}
+            maxShare={0.55}
+            edge="left"
+            label="Discussion with the planning agent"
+            className="border-l border-line bg-bg-100"
+          >
+            {discussion}
+          </ResizablePane>
+        </div>
+      )}
     </div>
   );
 }
@@ -236,7 +465,6 @@ function StepList({ plan }: { plan: Plan }) {
 export function PlanDetail({ planId }: { planId: string }) {
   const plan = usePlan(planId);
   const projects = useProjects();
-  const navigate = useApp((s) => s.navigate);
   const approveMilestone = useAction(() => approvePlanMilestone(planId));
   const pause = useAction((paused: boolean) => setPlanPaused(planId, paused));
   const cancel = useAction(() => cancelPlan(planId));
@@ -249,9 +477,10 @@ export function PlanDetail({ planId }: { planId: string }) {
   const current = p.milestones.find((m) => m.id === p.currentMilestoneId);
   const merged = p.steps.filter((s) => s.status === "merged").length;
   const error = approveMilestone.error ?? pause.error ?? cancel.error;
+  const drafting = p.status === "draft" || p.status === "drafting";
   return (
-    <div className="flex flex-col gap-5 p-6">
-      <header className="flex flex-col gap-1">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <header className="flex flex-none flex-col gap-1 border-b border-line px-6 py-4">
         <div className="flex items-center gap-2">
           <StatusBadge status={p.status} reason={p.statusReason ?? undefined} />
           <h2 className="title m-0 truncate">{p.title}</h2>
@@ -285,67 +514,49 @@ export function PlanDetail({ planId }: { planId: string }) {
         ) : null}
       </header>
 
-      {p.status === "drafting" ? (
-        <EmptyState
-          kind="stale"
-          title={`The planning agent is reading ${sourcesLabel(p)}. The proposal appears here when it is done.`}
-          action={
-            p.plannerSessionId ? (
-              <Button
-                size="sm"
-                onClick={() =>
-                  p.plannerSessionId
-                    ? navigate({ name: "sessions", sessionId: p.plannerSessionId })
-                    : undefined
-                }
-              >
-                Watch it
-              </Button>
-            ) : null
-          }
-        />
-      ) : null}
-
-      {p.status === "draft" ? <DraftEditor plan={p} /> : null}
-
-      {running && (waiting.length > 0 || p.status === "milestone_review") ? (
-        <section className="ao-card" aria-label="Needs you" style={{ gap: "var(--space-3)" }}>
-          <SectionHead
-            title="Needs you"
-            meta={waiting.length ? `${waiting.length} step(s)` : undefined}
-          />
-          {p.status === "milestone_review" && current ? (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-line p-3">
-              <StatusBadge status="milestone_review" />
-              <span className="body">
-                Every step of "{current.name}" is merged into the plan branch.
-              </span>
-              <div className="flex-1" />
-              <Button
-                variant="primary"
-                disabled={approveMilestone.isPending}
-                onClick={() => approveMilestone.mutate(undefined)}
-              >
-                {p.milestones.filter((m) => !m.approvedAt).length > 1
-                  ? "Approve milestone"
-                  : "Approve and finish the plan"}
-              </Button>
-            </div>
+      {drafting ? <DraftView plan={p} /> : null}
+      {drafting ? null : (
+        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-auto p-6">
+          {running && (waiting.length > 0 || p.status === "milestone_review") ? (
+            <section className="ao-card" aria-label="Needs you" style={{ gap: "var(--space-3)" }}>
+              <SectionHead
+                title="Needs you"
+                meta={waiting.length ? `${waiting.length} step(s)` : undefined}
+              />
+              {p.status === "milestone_review" && current ? (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-line p-3">
+                  <StatusBadge status="milestone_review" />
+                  <span className="body">
+                    Every step of "{current.name}" is merged into the plan branch.
+                  </span>
+                  <div className="flex-1" />
+                  <Button
+                    variant="primary"
+                    disabled={approveMilestone.isPending}
+                    onClick={() => approveMilestone.mutate(undefined)}
+                  >
+                    {p.milestones.filter((m) => !m.approvedAt).length > 1
+                      ? "Approve milestone"
+                      : "Approve and finish the plan"}
+                  </Button>
+                </div>
+              ) : null}
+              {waiting.map((s) => (
+                <NeedsYouCard key={s.id} plan={p} step={s} />
+              ))}
+            </section>
           ) : null}
-          {waiting.map((s) => (
-            <NeedsYouCard key={s.id} plan={p} step={s} />
-          ))}
-        </section>
-      ) : null}
 
-      {p.status === "done" && p.branchName ? (
-        <p className="body m-0">
-          Everything is on <span className="mono">{p.branchName}</span>. Merging it into your main
-          branch is up to you.
-        </p>
-      ) : null}
+          {p.status === "done" && p.branchName ? (
+            <p className="body m-0">
+              Everything is on <span className="mono">{p.branchName}</span>. Merging it into your
+              main branch is up to you.
+            </p>
+          ) : null}
 
-      {p.status !== "draft" ? <StepList plan={p} /> : null}
+          <StepList plan={p} />
+        </div>
+      )}
 
       <ConfirmDialog
         open={confirmCancel}

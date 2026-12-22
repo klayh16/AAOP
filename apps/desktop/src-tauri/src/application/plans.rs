@@ -13,11 +13,11 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::application::sessions::{
-    EventSink, LaunchInput, Supervisor, system_request, user_request,
+    EventSink, LaunchInput, LaunchOptions, Supervisor, system_request, user_request,
 };
 use crate::application::worktrees::{short_id, slug};
 use crate::domain::plan::{
-    NewPlan, Plan, PlanMilestone, PlanOutline, PlanStatus, PlanStep, StepStatus,
+    NewPlan, OutlineChanges, Plan, PlanMilestone, PlanOutline, PlanStatus, PlanStep, StepStatus,
 };
 use crate::domain::session::Provider;
 use crate::domain::task::{
@@ -41,6 +41,8 @@ pub struct PlanDetail {
     pub problems: Vec<String>,
     /// The milestone whose steps may run now (the first one not approved).
     pub current_milestone_id: Option<String>,
+    /// The discussion with the planning agent (ADR-022).
+    pub messages: Vec<crate::domain::plan::PlanMessage>,
 }
 
 pub struct PlanService {
@@ -151,6 +153,19 @@ fn document_list(plan: &Plan) -> String {
         .map(|d| format!("`{d}`"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// A turn of the discussion: the user's message and the outline as it is now (with any edits).
+pub fn discussion_prompt(message: &str, outline: &PlanOutline) -> AppResult<String> {
+    let json = serde_json::to_string_pretty(outline)
+        .map_err(|e| AppError::Internal(format!("serialize the outline: {e}")))?;
+    Ok(format!(
+        "The user's message about the plan:\n{message}\n\nThe plan as it is now (the user may have \
+edited it since your last answer):\n```json\n{json}\n```\n\nDo not change any file. If the user \
+asks for changes, make them and end your final message with the complete updated plan in a \
+fenced code block tagged {PLAN_FENCE}, in the same JSON shape. If the user only asks a question, \
+answer it briefly and do not include a plan block.\n"
+    ))
 }
 
 pub fn planner_prompt(plan: &Plan) -> String {
@@ -293,6 +308,44 @@ the checks and the user's approval.\n",
 }
 
 /// The plan outline a planning session reported, if any.
+/// The planning agent's reply without its plan block (what the discussion shows).
+fn reported_reply(conn: &Connection, session_id: &str) -> AppResult<String> {
+    let mut stmt = conn.prepare(
+        "SELECT event_type, payload_json FROM agent_events WHERE session_id = ?1
+           AND event_type IN ('session.completed', 'session.failed', 'assistant.message')
+         ORDER BY sequence_no DESC LIMIT 20",
+    )?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map([session_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .filter_map(Result::ok)
+        .collect();
+    let text = rows
+        .iter()
+        .filter_map(|(kind, p)| {
+            let v = serde_json::from_str::<Value>(p).ok()?;
+            let key = if kind == "assistant.message" {
+                "text"
+            } else {
+                "result"
+            };
+            v.get(key).and_then(Value::as_str).map(str::to_owned)
+        })
+        .find(|t| !t.trim().is_empty())
+        .unwrap_or_default();
+    Ok(without_plan_block(&text))
+}
+
+/// `text` without its fenced `aaop_plan` block (a cut-off block is dropped too).
+pub fn without_plan_block(text: &str) -> String {
+    let open = format!("```{PLAN_FENCE}");
+    let Some(start) = text.find(&open) else {
+        return text.trim().to_owned();
+    };
+    let rest = &text[start + open.len()..];
+    let tail = rest.find("```").map_or("", |end| &rest[end + 3..]);
+    format!("{}{}", &text[..start], tail).trim().to_owned()
+}
+
 fn reported_outline(conn: &Connection, session_id: &str) -> AppResult<Option<PlanOutline>> {
     let mut stmt = conn.prepare(
         "SELECT payload_json FROM agent_events WHERE session_id = ?1
@@ -430,7 +483,7 @@ impl PlanService {
                     .into(),
             ));
         }
-        let session = self.sup.launch_with_policy(
+        let session = self.sup.launch_with(
             LaunchInput {
                 project_id: plan.project_id.clone(),
                 task_id: None,
@@ -438,8 +491,11 @@ impl PlanService {
                 installation_id: None,
                 resume: false,
             },
-            Some(planner_policy()),
-            plan.worktree_path.as_ref().map(PathBuf::from),
+            LaunchOptions {
+                policy: Some(planner_policy()),
+                working_dir: plan.worktree_path.as_ref().map(PathBuf::from),
+                resume_session_id: None,
+            },
         )?;
         let plan = self.db.with(|conn| {
             plans::set_planner_session(conn, plan_id, &session.id)?;
@@ -452,6 +508,84 @@ impl PlanService {
         })?;
         self.sink.plan_updated(plan_id);
         Ok(plan)
+    }
+
+    /// Sends the user's message to the planning agent (ADR-022). The agent continues its
+    /// conversation when the provider can resume, otherwise starts over from the documents with
+    /// the current outline. A reply with a plan block replaces the draft; an answer alone keeps
+    /// it.
+    pub fn discuss(&self, plan_id: &str, message: &str) -> AppResult<PlanDetail> {
+        let message = message.trim();
+        if message.is_empty() {
+            return Err(AppError::InvalidInput(
+                "write a message for the planning agent".into(),
+            ));
+        }
+        {
+            let _guard = self.guard()?;
+            let (plan, outline) = self
+                .db
+                .with(|conn| Ok((plans::get(conn, plan_id)?, plans::outline(conn, plan_id)?)))?;
+            if plan.status != PlanStatus::Draft {
+                return Err(AppError::InvalidInput(
+                    if plan.status == PlanStatus::Drafting {
+                        "the planning agent is still answering".into()
+                    } else {
+                        "the plan can be discussed while it is a draft".into()
+                    },
+                ));
+            }
+            if plan.provider != Provider::ClaudeCode {
+                return Err(AppError::InvalidInput(
+                    "the planning agent runs on Claude Code; with other agents, edit the steps yourself"
+                        .into(),
+                ));
+            }
+            let request = discussion_prompt(message, &outline)?;
+            let base = LaunchOptions {
+                policy: Some(planner_policy()),
+                working_dir: plan.worktree_path.as_ref().map(PathBuf::from),
+                resume_session_id: None,
+            };
+            let input = |prompt: String| LaunchInput {
+                project_id: plan.project_id.clone(),
+                task_id: None,
+                prompt,
+                installation_id: None,
+                resume: false,
+            };
+            let resumed = plan.planner_session_id.as_ref().and_then(|previous| {
+                self.sup
+                    .launch_with(
+                        input(request.clone()),
+                        LaunchOptions {
+                            resume_session_id: Some(previous.clone()),
+                            ..base.clone()
+                        },
+                    )
+                    .ok()
+            });
+            let session = match resumed {
+                Some(session) => session,
+                // No conversation to continue: the documents, the outline and the request.
+                None => self
+                    .sup
+                    .launch_with(input(format!("{}\n{request}", planner_prompt(&plan))), base)?,
+            };
+            self.db.with(|conn| {
+                plans::add_message(conn, plan_id, "user", message, None, None)?;
+                plans::set_planner_session(conn, plan_id, &session.id)?;
+                plans::set_status(
+                    conn,
+                    plan_id,
+                    PlanStatus::Drafting,
+                    Some("The planning agent is answering."),
+                )?;
+                Ok(())
+            })?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.detail(plan_id)
     }
 
     /// Saves the user's edits to a draft. Problems are reported, not refused, so work in
@@ -954,24 +1088,60 @@ that everything still works, and commit the merge. Do not push.",
             if !session.status.is_terminal() {
                 return Ok(false);
             }
+            let reply = reported_reply(conn, session_id)?;
+            let before = plans::outline(conn, &plan.id)?;
+            let first = before.milestones.iter().all(|m| m.steps.is_empty());
             match reported_outline(conn, session_id)? {
                 Some(outline) => {
+                    let note = if first {
+                        let steps: usize = outline.milestones.iter().map(|m| m.steps.len()).sum();
+                        format!(
+                            "Proposed {} milestone(s), {steps} step(s)",
+                            outline.milestones.len()
+                        )
+                    } else {
+                        OutlineChanges::between(&before, &outline)
+                            .summary()
+                            .map_or_else(|| "No change to the plan".into(), |s| format!("Updated the plan: {s}"))
+                    };
                     plans::replace_outline(conn, &plan.id, &outline)?;
+                    plans::add_message(
+                        conn,
+                        &plan.id,
+                        "agent",
+                        &reply,
+                        Some(&note),
+                        Some(session_id),
+                    )?;
                     plans::set_status(
                         conn,
                         &plan.id,
                         PlanStatus::Draft,
-                        Some("Proposed by the planning agent. Review the steps, then approve."),
+                        Some("Review the steps, discuss changes with the planning agent, then approve."),
+                    )?;
+                }
+                None if session.status == crate::domain::session::SessionStatus::Completed && !first => {
+                    // An answer to a question: the outline stays as it is.
+                    plans::add_message(conn, &plan.id, "agent", &reply, None, Some(session_id))?;
+                    plans::set_status(
+                        conn,
+                        &plan.id,
+                        PlanStatus::Draft,
+                        Some("Review the steps, discuss changes with the planning agent, then approve."),
                     )?;
                 }
                 None => {
+                    let note = format!(
+                        "The planning agent returned no plan ({}).",
+                        session.status
+                    );
+                    plans::add_message(conn, &plan.id, "agent", &reply, Some(&note), Some(session_id))?;
                     plans::set_status(
                         conn,
                         &plan.id,
                         PlanStatus::Draft,
                         Some(&format!(
-                            "The planning agent returned no plan ({}). Try again, or add the steps yourself.",
-                            session.status
+                            "{note} Try again, or add the steps yourself."
                         )),
                     )?;
                 }
@@ -1128,12 +1298,14 @@ fn detail(conn: &Connection, plan_id: &str) -> AppResult<PlanDetail> {
         .iter()
         .find(|m| m.approved_at.is_none())
         .map(|m| m.id.clone());
+    let messages = plans::messages(conn, plan_id)?;
     Ok(PlanDetail {
         plan,
         milestones,
         steps,
         problems,
         current_milestone_id,
+        messages,
     })
 }
 
@@ -1163,6 +1335,20 @@ mod tests {
                 "notes"
             ]
         );
+    }
+
+    #[test]
+    fn a_reply_is_shown_without_its_plan_block() {
+        assert_eq!(
+            without_plan_block("Merged them.\n```aaop_plan\n{\"milestones\": []}\n```\nDone."),
+            "Merged them.\n\nDone."
+        );
+        assert_eq!(without_plan_block("Only an answer."), "Only an answer.");
+        assert_eq!(without_plan_block("Cut ```aaop_plan {\"mile"), "Cut");
+        let prompt = discussion_prompt("Merge a and b", &PlanOutline::default()).expect("prompt");
+        assert!(prompt.contains("Merge a and b"));
+        assert!(prompt.contains("\"milestones\": []"));
+        assert!(prompt.contains("tagged aaop_plan"));
     }
 
     #[test]

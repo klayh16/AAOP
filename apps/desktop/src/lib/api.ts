@@ -880,6 +880,24 @@ export interface PlanDetail extends Plan {
   /** Problems that keep a draft from being approved. */
   problems: string[];
   currentMilestoneId: string | null;
+  /** The discussion with the planning agent while the plan is a draft. */
+  messages: PlanMessage[];
+}
+
+export interface PlanMessage {
+  id: string;
+  planId: string;
+  role: "user" | "agent";
+  text: string;
+  /** For an agent reply: what it changed in the outline. */
+  note: string | null;
+  sessionId: string | null;
+  createdAt: string;
+}
+
+/** A message to the planning agent about the draft (ADR-022). */
+export function discussPlan(planId: string, message: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_discuss", { planId, message });
 }
 
 export interface StepOutline {

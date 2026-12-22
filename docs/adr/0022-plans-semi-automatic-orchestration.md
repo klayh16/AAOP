@@ -49,6 +49,16 @@ A reviewer's verdict is advice; verification evidence remains the proof (§11).
 - **Planning agent:** it runs read-only in the plan worktree, so the project folder stays free.
 - **New project:** a plan can start one. `project_create(parent_dir, name)` creates the folder, runs `git init -b main`, makes an empty first commit and adds the project. It never reuses a folder that already exists.
 
+### Discussing the draft (added after M9.1)
+
+- While a plan is a draft, the user discusses it with the planning agent (`plan_discuss`).
+- **Each message continues the planning conversation** (`--resume … --fork-session`), so the documents are not read again. It carries the current outline as JSON, so the agent sees the user's own edits. If the conversation cannot be continued, a new planning session starts from the documents, the outline and the message.
+- **The reply:**
+  - with an `aaop_plan` block, it replaces the draft, and the discussion notes what changed (steps added, removed, changed);
+  - without one, it is an answer and the outline stays.
+- **One message at a time:** while the agent works the plan is `drafting` and its steps are locked.
+- **Storage:** messages are kept in `plan_messages` (migration 0008).
+
 ## Consequences
 
 - A design document becomes a series of checked, reviewable merges on one branch, with the user deciding at each merge and each milestone.

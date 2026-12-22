@@ -1,3 +1,4 @@
+import { ResizablePane } from "../../components/aaop/ResizablePane";
 import { useApp, type TaskListTab } from "../../app/store";
 import { Button, Segmented } from "../../components/aaop/Controls";
 import { EmptyState, QueryState } from "../../components/aaop/EmptyState";
@@ -34,9 +35,12 @@ export function TasksPage({ taskId, tab }: { taskId: string | undefined; tab: Ta
 
   return (
     <div className="flex min-h-0 flex-1">
-      <section
-        aria-label="Task list"
-        className="flex min-w-0 flex-[0_1_600px] flex-col border-r border-line bg-bg-100"
+      <ResizablePane
+        storageKey="tasks"
+        defaultWidth={600}
+        max={960}
+        label="Task list"
+        className="border-r border-line bg-bg-100"
       >
         <header className="flex h-12 flex-none items-center gap-2 border-b border-line px-4">
           <Title>Tasks</Title>
@@ -88,7 +92,7 @@ export function TasksPage({ taskId, tab }: { taskId: string | undefined; tab: Ta
             </div>
           )}
         </div>
-      </section>
+      </ResizablePane>
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {selected ? (
           <TaskDetail key={selected} taskId={selected} />

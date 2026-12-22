@@ -4,8 +4,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{json_column, optional_json_column, to_json};
 use crate::domain::plan::{
-    MilestoneOutline, NewPlan, Plan, PlanMilestone, PlanOutline, PlanStatus, PlanStep, StepOutline,
-    StepStatus,
+    MilestoneOutline, NewPlan, Plan, PlanMessage, PlanMilestone, PlanOutline, PlanStatus, PlanStep,
+    StepOutline, StepStatus,
 };
 use crate::domain::{new_id, now_utc};
 use crate::error::{AppError, AppResult};
@@ -433,4 +433,43 @@ pub fn set_step_review(
         params![step_id, text, now_utc()],
     )?;
     Ok(())
+}
+
+pub fn add_message(
+    conn: &Connection,
+    plan_id: &str,
+    role: &str,
+    text: &str,
+    note: Option<&str>,
+    session_id: Option<&str>,
+) -> AppResult<PlanMessage> {
+    let id = new_id();
+    conn.execute(
+        "INSERT INTO plan_messages (id, plan_id, role, text, note, session_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![id, plan_id, role, text, note, session_id, now_utc()],
+    )?;
+    messages(conn, plan_id)?
+        .into_iter()
+        .find(|m| m.id == id)
+        .ok_or_else(|| AppError::Internal("message not stored".into()))
+}
+
+pub fn messages(conn: &Connection, plan_id: &str) -> AppResult<Vec<PlanMessage>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, plan_id, role, text, note, session_id, created_at FROM plan_messages
+         WHERE plan_id = ?1 ORDER BY created_at, rowid",
+    )?;
+    let rows = stmt.query_map([plan_id], |row| {
+        Ok(PlanMessage {
+            id: row.get(0)?,
+            plan_id: row.get(1)?,
+            role: row.get(2)?,
+            text: row.get(3)?,
+            note: row.get(4)?,
+            session_id: row.get(5)?,
+            created_at: row.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
