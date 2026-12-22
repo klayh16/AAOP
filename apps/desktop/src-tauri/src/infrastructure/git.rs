@@ -419,6 +419,30 @@ pub fn snapshot_commit(worktree: &Path, message: &str, ref_name: &str) -> AppRes
     Ok(commit)
 }
 
+/// Creates a repository in `dir` on branch `main` with an empty first commit, so worktrees
+/// can branch from it (a new project, ADR-022).
+pub fn init_repo(dir: &Path) -> AppResult<String> {
+    run_ok(dir, &["init", "-q", "-b", "main"], QUICK)?;
+    let identity = commit_identity(dir)?;
+    run_ok_env(
+        dir,
+        &["commit", "-q", "--allow-empty", "-m", "Initial commit"],
+        QUICK,
+        &identity,
+    )?;
+    head(dir)
+}
+
+/// Stages `paths` (relative to `worktree`) and commits them on the checked-out branch.
+pub fn commit_paths(worktree: &Path, paths: &[&str], message: &str) -> AppResult<String> {
+    let mut add = vec!["add", "--"];
+    add.extend_from_slice(paths);
+    run_ok(worktree, &add, QUICK)?;
+    let identity = commit_identity(worktree)?;
+    run_ok_env(worktree, &["commit", "-q", "-m", message], QUICK, &identity)?;
+    head(worktree)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeOutcome {
     Merged(String),

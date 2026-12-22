@@ -265,6 +265,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::app::app_get_runtime_status,
             commands::projects::project_add,
+            commands::projects::project_create,
             commands::projects::project_list,
             commands::projects::project_get,
             commands::tasks::task_create,

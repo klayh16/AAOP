@@ -38,6 +38,11 @@ export function addProject(path: string): Promise<Project> {
   return invoke<Project>("project_add", { path });
 }
 
+/** Creates `parentDir/name` as a new Git repository and adds it (ADR-022). */
+export function createProject(parentDir: string, name: string): Promise<Project> {
+  return invoke<Project>("project_create", { parentDir, name });
+}
+
 export function listProjects(includeArchived = false): Promise<Project[]> {
   return invoke<Project[]>("project_list", { includeArchived });
 }
@@ -821,7 +826,10 @@ export interface Plan {
   projectId: string;
   title: string;
   sourcePath: string;
-  notes: string;
+  /** What the user described directly (also docs/plan/BRIEF.md). */
+  brief: string;
+  /** The plan's documents on the plan branch (docs/plan/...). */
+  documents: string[];
   provider: ProviderInstallation["provider"];
   status: PlanStatus;
   statusReason: string | null;
@@ -891,8 +899,10 @@ export interface PlanOutline {
 export interface NewPlan {
   projectId: string;
   title: string;
-  sourcePath: string;
-  notes?: string;
+  /** Files to import, anywhere on disk; copied to docs/plan/ on the plan branch. */
+  documents?: string[];
+  /** What to build, described directly. Documents, a brief or both. */
+  brief?: string;
   provider?: ProviderInstallation["provider"];
   maxParallel?: number;
   maxAutoRetries?: number;

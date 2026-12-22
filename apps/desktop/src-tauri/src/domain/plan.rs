@@ -94,10 +94,12 @@ pub struct Plan {
     pub id: String,
     pub project_id: String,
     pub title: String,
-    /// Path of the design document, relative to the project root.
+    /// The first document (kept for older plans); `documents` lists them all.
     pub source_path: String,
-    /// Extra instructions for the planning agent.
-    pub notes: String,
+    /// What the user described directly (also in `docs/plan/BRIEF.md`).
+    pub brief: String,
+    /// The plan's documents on the plan branch, relative to the repository (`docs/plan/...`).
+    pub documents: Vec<String>,
     pub provider: Provider,
     pub status: PlanStatus,
     pub status_reason: Option<String>,
@@ -153,9 +155,12 @@ pub struct PlanStep {
 pub struct NewPlan {
     pub project_id: String,
     pub title: String,
-    pub source_path: String,
+    /// Files to import, anywhere on disk. They are copied to `docs/plan/` on the plan branch.
     #[serde(default)]
-    pub notes: String,
+    pub documents: Vec<String>,
+    /// What to build, described directly. A plan needs documents, a brief or both.
+    #[serde(default, alias = "notes")]
+    pub brief: String,
     #[serde(default)]
     pub provider: Provider,
     #[serde(default = "default_parallel")]

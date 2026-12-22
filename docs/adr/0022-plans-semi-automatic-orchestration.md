@@ -42,6 +42,13 @@ M9.2 adds:
 
 A reviewer's verdict is advice; verification evidence remains the proof (§11).
 
+### Documents and new projects (added after M9.1)
+
+- **What a plan needs:** documents, a description (`brief`), or both. Documents are imported from anywhere on disk (several files, up to 10 MB each, 30 MB in all).
+- **Creating the plan:** AAOP creates the plan branch and worktree from HEAD. It copies the documents to `docs/plan/`, writes the description to `docs/plan/BRIEF.md` and commits them on the plan branch. Every step and every provider can then read them in its worktree, and they travel with the code when the user merges the plan branch. Main is not touched.
+- **Planning agent:** it runs read-only in the plan worktree, so the project folder stays free.
+- **New project:** a plan can start one. `project_create(parent_dir, name)` creates the folder, runs `git init -b main`, makes an empty first commit and adds the project. It never reuses a folder that already exists.
+
 ## Consequences
 
 - A design document becomes a series of checked, reviewable merges on one branch, with the user deciding at each merge and each milestone.

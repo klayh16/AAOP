@@ -77,11 +77,14 @@ export function SessionRow({
   session,
   selected = false,
   compact = false,
+  turn,
   onOpen,
 }: {
   session: SessionListItem;
   selected?: boolean;
   compact?: boolean;
+  /** The turn of the task's conversation this session was (ADR-021). */
+  turn?: number | undefined;
   onOpen: () => void;
 }) {
   const ended = session.endedAt;
@@ -98,6 +101,9 @@ export function SessionRow({
       >
         <StatusBadge status={session.status} reason={session.statusReason} iconOnly plain />
         <div className="ao-row-title">
+          {turn !== undefined ? (
+            <span className="ao-faint" style={{ fontWeight: 400 }}>{`Turn ${turn} · `}</span>
+          ) : null}
           {session.title ?? "Untitled session"}
           {session.resumedFromSessionId ? (
             <span className="ao-faint" style={{ fontWeight: 400 }}>

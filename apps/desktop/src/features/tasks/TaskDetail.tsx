@@ -506,12 +506,17 @@ function TaskSessions({ task }: { task: TaskListItem }) {
       />
     );
   }
+  // Turns in the order they started (ADR-021); the list itself shows the newest first.
+  const order = [...sessions.data]
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map((s) => s.id);
   return (
     <ListBox label="Task sessions">
       {sessions.data.map((s) => (
         <SessionRow
           key={s.id}
           session={s}
+          turn={order.indexOf(s.id) + 1}
           compact
           onOpen={() => navigate({ name: "sessions", sessionId: s.id, tab: "all" })}
         />

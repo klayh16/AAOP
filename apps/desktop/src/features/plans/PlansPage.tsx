@@ -57,7 +57,7 @@ export function PlansPage({ planId }: { planId: string | undefined }) {
           {plans.data && all.length === 0 ? (
             <EmptyState
               title="No plans yet"
-              body="A plan turns a design document into milestones and steps that agents build one task at a time, with you approving each merge."
+              body="A plan turns your documents or a description into milestones and steps that agents build one task at a time, with you approving each merge. It can start a brand-new project too."
               action={
                 <Button variant="primary" onClick={() => setCreating(true)}>
                   New plan

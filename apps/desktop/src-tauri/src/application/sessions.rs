@@ -196,15 +196,17 @@ impl Supervisor {
 
     /// Persists the session, then spawns the provider detached (TDS §8.1, §15.7).
     pub fn launch(self: &Arc<Self>, input: LaunchInput) -> AppResult<AgentSession> {
-        self.launch_with_policy(input, None)
+        self.launch_with_policy(input, None, None)
     }
 
-    /// Like `launch`; `policy` replaces the task's permission policy (the planning and review
-    /// agents of a plan run read-only, ADR-022).
+    /// Like `launch`; `policy` replaces the task's permission policy and `working_dir` the
+    /// project root for a session without a task (a plan's read-only planning agent runs in the
+    /// plan worktree, ADR-022).
     pub fn launch_with_policy(
         self: &Arc<Self>,
         input: LaunchInput,
         policy: Option<crate::domain::task::PermissionPolicy>,
+        working_dir: Option<PathBuf>,
     ) -> AppResult<AgentSession> {
         let (project, task, installation) = self.db.with(|conn| {
             let project = projects::get(conn, &input.project_id)?;
@@ -342,7 +344,12 @@ impl Supervisor {
 
         // Where the agent runs: the task's own worktree in a Git project (ADR-013), otherwise
         // the project root, which only one session may use at a time.
-        let in_place = !(task.is_some() && project.is_git);
+        if working_dir.is_some() && task.is_some() {
+            return Err(AppError::Internal(
+                "a task session runs in the task's worktree".into(),
+            ));
+        }
+        let in_place = !(task.is_some() && project.is_git) && working_dir.is_none();
         if in_place {
             self.db.with(|conn| ensure_root_free(conn, &project))?;
         }
@@ -362,7 +369,7 @@ impl Supervisor {
         }
 
         // 1. Queue the task (a launch attempt), then prepare its worktree before any spawn.
-        let mut cwd = PathBuf::from(&project.root_path);
+        let mut cwd = working_dir.unwrap_or_else(|| PathBuf::from(&project.root_path));
         if let Some(task) = &task {
             let queued = self.db.with(|conn| {
                 tasks::transition(conn, &task.id, &user_request(TaskStatus::Queued, None))

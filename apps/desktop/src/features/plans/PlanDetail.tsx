@@ -26,6 +26,15 @@ import { usePlan, useProjects, useTaskDiff } from "../../lib/queries";
 import { DiffView } from "../tasks/DiffView";
 import { OutlineEditor } from "./OutlineEditor";
 
+/** What the plan is built from, for display: document names, or "your description". */
+export function sourcesLabel(plan: Plan): string {
+  const docs = plan.documents.length ? plan.documents : [plan.sourcePath];
+  const names = docs
+    .filter(Boolean)
+    .map((d) => (d.endsWith("/BRIEF.md") ? "your description" : (d.split("/").pop() ?? d)));
+  return names.join(", ");
+}
+
 /** Steps that wait for the user, in the order they are shown in "Needs you". */
 export function stepsNeedingYou(plan: Plan): PlanStep[] {
   const order = ["awaiting_merge", "conflict", "needs_you", "with_you"];
@@ -151,7 +160,7 @@ function DraftEditor({ plan }: { plan: Plan }) {
           {stepCount ? "Ask the planning agent again" : "Ask the planning agent"}
         </Button>
         <span className="small text-ink-faint">
-          It reads {plan.sourcePath} without changing anything and proposes the steps.
+          It reads {sourcesLabel(plan)} without changing anything and proposes the steps.
         </span>
         <div className="flex-1" />
         <Button
@@ -260,7 +269,7 @@ export function PlanDetail({ planId }: { planId: string }) {
         </div>
         <div className="small flex flex-wrap gap-x-4 text-ink-muted">
           <span>{project?.name ?? "Project"}</span>
-          <span className="mono">{p.sourcePath}</span>
+          <span title={p.documents.join(", ")}>From {sourcesLabel(p)}</span>
           {p.branchName ? <span className="mono">{p.branchName}</span> : null}
           {running || p.status === "done" ? (
             <span>
@@ -279,7 +288,7 @@ export function PlanDetail({ planId }: { planId: string }) {
       {p.status === "drafting" ? (
         <EmptyState
           kind="stale"
-          title={`The planning agent is reading ${p.sourcePath}. The proposal appears here when it is done.`}
+          title={`The planning agent is reading ${sourcesLabel(p)}. The proposal appears here when it is done.`}
           action={
             p.plannerSessionId ? (
               <Button

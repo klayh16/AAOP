@@ -22,6 +22,7 @@
 - UI design recorded (§13.0): design system and app screens, provisionally approved; to be reviewed again against the implementation.
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
+- Plan documents (ADR-022): migration 0007 adds `plans.documents_json` (paths under `docs/plan/` on the plan branch). The plan branch and worktree are created with the plan, and the planning agent runs in that worktree.
 - Milestone 9.1, plans (ADR-022): migration 0006 adds `plans`, `plan_milestones`, `plan_steps`, `plan_step_deps` and `tasks.start_from_ref`.
   - **Orchestrator:** `PlanService::reconcile` runs in the 5 s background loop and after every plan action.
   - **Outlines:** the planning agent's `aaop_plan` block is parsed at ingest, before the result text is shortened (`aaop_blocks` in the payload).
@@ -2069,7 +2070,8 @@ Keep command names typed and narrow. Exact names may follow the codebase convent
 
 ### 14.5b Plan commands (ADR-022)
 
-- `plan_create(input)`, `plan_list()`, `plan_get(plan_id)`
+- `plan_create(input)`, `plan_list()`, `plan_get(plan_id)`: `input.documents` are file paths anywhere on disk and `input.brief` is a description; at least one is required. Both are committed to `docs/plan/` on the plan branch when the plan is created.
+- `project_create(parent_dir, name)`: a new folder with an empty Git repository, added as a project
 - `plan_start_drafting(plan_id)`: read-only planning agent (Claude Code); `plan_save_steps(plan_id, outline)`: while a draft
 - `plan_approve(plan_id)`: creates the plan branch and worktree and one task per step
 - `plan_merge_step(step_id)`, `plan_resolve_conflict(step_id)`, `plan_skip_step(step_id)`

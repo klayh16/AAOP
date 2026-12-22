@@ -14,6 +14,23 @@ pub async fn project_add(db: State<'_, Db>, path: String) -> Result<Project, Api
         .await?)
 }
 
+/// Creates a new folder with an empty Git repository and adds it (ADR-022).
+#[tauri::command]
+pub async fn project_create(
+    db: State<'_, Db>,
+    parent_dir: String,
+    name: String,
+) -> Result<Project, ApiError> {
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        application::projects::create_folder(&parent_dir, &name)
+    })
+    .await
+    .map_err(|e| ApiError::from(crate::error::AppError::Internal(e.to_string())))??;
+    Ok(db
+        .call(move |conn| application::projects::add(conn, &path))
+        .await?)
+}
+
 #[tauri::command]
 pub async fn project_list(
     db: State<'_, Db>,

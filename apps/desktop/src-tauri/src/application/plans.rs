@@ -5,7 +5,7 @@
 //! `max_parallel` at a time, finishes their turns so the checks run, and reports what needs the
 //! user. `reconcile` reads everything from the database, so it carries on after a restart.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
@@ -73,42 +73,122 @@ fn step_policy() -> PermissionPolicy {
     }
 }
 
-/// `relative` must stay inside the project (no absolute path, no `..`).
-fn safe_relative(relative: &str) -> AppResult<PathBuf> {
-    let path = Path::new(relative.trim());
-    let ok = !relative.trim().is_empty()
-        && path
-            .components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    if ok {
-        Ok(path.to_path_buf())
-    } else {
-        Err(AppError::InvalidInput(
-            "the design document must be a file inside the project".into(),
-        ))
+/// Where a plan's documents live on its branch.
+pub const DOCS_DIR: &str = "docs/plan";
+const BRIEF_FILE: &str = "BRIEF.md";
+const MAX_DOCUMENT_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_DOCUMENTS_BYTES: u64 = 30 * 1024 * 1024;
+
+/// The files to import: each must be a readable regular file; sizes are bounded.
+fn check_documents(paths: &[String]) -> AppResult<Vec<PathBuf>> {
+    let mut total = 0;
+    let mut out = Vec::new();
+    for path in paths {
+        let path = PathBuf::from(path.trim());
+        let meta = std::fs::metadata(&path).map_err(|e| {
+            AppError::InvalidInput(format!("{} cannot be read: {e}", path.display()))
+        })?;
+        if !meta.is_file() {
+            return Err(AppError::InvalidInput(format!(
+                "{} is not a file",
+                path.display()
+            )));
+        }
+        if meta.len() > MAX_DOCUMENT_BYTES {
+            return Err(AppError::InvalidInput(format!(
+                "{} is larger than 10 MB",
+                path.display()
+            )));
+        }
+        total += meta.len();
+        out.push(path);
     }
+    if total > MAX_DOCUMENTS_BYTES {
+        return Err(AppError::InvalidInput(
+            "the documents are larger than 30 MB together".into(),
+        ));
+    }
+    Ok(out)
+}
+
+/// A file name in `docs/plan/` for each source; repeated names get `-2`, `-3`… and BRIEF.md is
+/// kept for the brief.
+fn document_names(sources: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let mut used = std::collections::HashSet::from([BRIEF_FILE.to_lowercase()]);
+    sources
+        .iter()
+        .map(|source| {
+            let name = source
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty() && !n.starts_with('.'))
+                .unwrap_or_else(|| "document".into());
+            let (stem, ext) = match name.rsplit_once('.') {
+                Some((s, e)) if !s.is_empty() => (s.to_owned(), format!(".{e}")),
+                _ => (name.clone(), String::new()),
+            };
+            let mut candidate = name.clone();
+            let mut n = 2;
+            while !used.insert(candidate.to_lowercase()) {
+                candidate = format!("{stem}-{n}{ext}");
+                n += 1;
+            }
+            (source.clone(), candidate)
+        })
+        .collect()
+}
+
+/// The plan's documents for a prompt: "`docs/plan/A.md`, `docs/plan/B.md`".
+fn document_list(plan: &Plan) -> String {
+    let docs: Vec<String> = if plan.documents.is_empty() {
+        // Plans created before documents were imported name one file in the project.
+        vec![plan.source_path.clone()]
+    } else {
+        plan.documents.clone()
+    };
+    docs.iter()
+        .filter(|d| !d.is_empty())
+        .map(|d| format!("`{d}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub fn planner_prompt(plan: &Plan) -> String {
+    let only_brief = plan.documents.len() == 1
+        && plan.documents[0].ends_with(BRIEF_FILE)
+        && !plan.brief.trim().is_empty();
+    let source = if only_brief {
+        format!(
+            "The user described what to build (also saved as `{DOCS_DIR}/{BRIEF_FILE}`):\n\n{}\n\n\
+Design the solution from this description and the repository as it is, then split the work",
+            plan.brief.trim()
+        )
+    } else {
+        format!(
+            "Read the plan's documents in this repository: {}. Read whatever else in the \
+repository you need, then split the work",
+            document_list(plan)
+        )
+    };
     let mut prompt = format!(
-        "You are planning the implementation of a software project. Read the design document \
-`{path}` in this repository, and whatever else in the repository you need, then split the work \
-into milestones and steps. Each step will be given to one coding agent as one task.\n\n\
+        "You are planning the implementation of a software project. {source} into milestones and \
+steps. Each step will be given to one coding agent as one task.\n\n\
 Rules:\n\
 - Do not change any file. Only read.\n\
-- Keep the document's own milestones and their order when it has them.\n\
+- Keep the documents' own milestones and their order when they have them.\n\
 - A step is a coherent piece of work one agent can finish and check in one task, with a clear \
 objective and acceptance criteria that can be verified.\n\
 - `depends_on` lists the keys of the steps whose code a step needs. Steps that do not depend on \
 each other run at the same time in separate copies of the repository, so let them touch \
 different files where possible. A step may only depend on steps of its own or earlier \
 milestones.\n\
-- `sections` names the headings or section numbers of the document that the step's agent must \
-read.\n",
-        path = plan.source_path
+- `sections` names the documents, headings or section numbers that the step's agent must read.\n"
     );
-    if !plan.notes.trim().is_empty() {
-        prompt.push_str(&format!("\nNotes from the user:\n{}\n", plan.notes.trim()));
+    if !only_brief && !plan.brief.trim().is_empty() {
+        prompt.push_str(&format!(
+            "\nThe user also wrote (`{DOCS_DIR}/{BRIEF_FILE}`):\n{}\n",
+            plan.brief.trim()
+        ));
     }
     prompt.push_str(&format!(
         "\nEnd your final message with a fenced code block tagged {PLAN_FENCE} containing JSON \
@@ -150,8 +230,8 @@ pub fn prompt_context(conn: &Connection, task_id: &str) -> AppResult<Option<Stri
         in_milestone.len()
     );
     out.push_str(&format!(
-        "Design document: `{}` in the repository. ",
-        plan.source_path
+        "The plan's documents are in the repository: {}. ",
+        document_list(&plan)
     ));
     if step.sections.is_empty() {
         out.push_str("Read the parts that concern this step before you start.\n");
@@ -265,24 +345,71 @@ impl PlanService {
         })
     }
 
+    /// Creates the plan branch and worktree from HEAD and commits the plan's documents there:
+    /// the imported files and the brief, in `docs/plan/` (ADR-022). The repository's own
+    /// branches are not touched.
     pub fn create(&self, input: NewPlan) -> AppResult<Plan> {
-        let relative = safe_relative(&input.source_path)?;
+        plans::validate(&input)?;
+        let sources = check_documents(&input.documents)?;
+        let project = self
+            .db
+            .with(|conn| projects::get(conn, &input.project_id))?;
+        if !project.is_git {
+            return Err(AppError::InvalidInput(
+                "plans need a Git repository: each step runs in its own worktree".into(),
+            ));
+        }
+        let root = PathBuf::from(&project.root_path);
+        let base = git::head(&root)?;
+        let tag = short_id(&crate::domain::new_id());
+        let name = format!("plan-{}-{tag}", slug(&input.title));
+        let branch = format!("aaop/{name}");
+        let path = self
+            .data_dir
+            .join("worktrees")
+            .join(short_id(&project.id))
+            .join(&name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| AppError::Internal(format!("cannot create worktree folder: {e}")))?;
+        }
+        git::worktree_add(&root, &path, &branch, &base)?;
+
+        let dir = path.join(DOCS_DIR);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| AppError::Internal(format!("cannot create {DOCS_DIR}: {e}")))?;
+        let mut documents = Vec::new();
+        for (source, file_name) in document_names(&sources) {
+            std::fs::copy(&source, dir.join(&file_name)).map_err(|e| {
+                AppError::InvalidInput(format!("could not copy {}: {e}", source.display()))
+            })?;
+            documents.push(format!("{DOCS_DIR}/{file_name}"));
+        }
+        if !input.brief.trim().is_empty() {
+            std::fs::write(
+                dir.join(BRIEF_FILE),
+                format!("# {}\n\n{}\n", input.title.trim(), input.brief.trim()),
+            )
+            .map_err(|e| AppError::Internal(format!("could not write the brief: {e}")))?;
+            documents.push(format!("{DOCS_DIR}/{BRIEF_FILE}"));
+        }
+        git::commit_paths(
+            &path,
+            &[DOCS_DIR],
+            &format!("Plan documents: {}", input.title.trim()),
+        )?;
+
         let plan = self.db.with(|conn| {
-            let project = projects::get(conn, &input.project_id)?;
-            if !project.is_git {
-                return Err(AppError::InvalidInput(
-                    "plans need a Git repository: each step runs in its own worktree".into(),
-                ));
-            }
-            if !Path::new(&project.root_path).join(&relative).is_file() {
-                return Err(AppError::InvalidInput(format!(
-                    "{} is not a file in the project",
-                    relative.display()
-                )));
-            }
-            let mut input = input.clone();
-            input.source_path = relative.to_string_lossy().into_owned();
-            plans::insert(conn, &input)
+            plans::insert(
+                conn,
+                &plans::PlanRecord {
+                    input: &input,
+                    documents: &documents,
+                    base_commit: &base,
+                    branch: &branch,
+                    worktree: &path.to_string_lossy(),
+                },
+            )
         })?;
         self.sink.plan_updated(&plan.id);
         Ok(plan)
@@ -312,6 +439,7 @@ impl PlanService {
                 resume: false,
             },
             Some(planner_policy()),
+            plan.worktree_path.as_ref().map(PathBuf::from),
         )?;
         let plan = self.db.with(|conn| {
             plans::set_planner_session(conn, plan_id, &session.id)?;
@@ -348,12 +476,11 @@ impl PlanService {
     pub fn approve(&self, plan_id: &str) -> AppResult<PlanDetail> {
         {
             let _guard = self.guard()?;
-            let (plan, project, outline, steps) = self.db.with(|conn| {
+            let (plan, outline, steps) = self.db.with(|conn| {
                 let plan = plans::get(conn, plan_id)?;
-                let project = projects::get(conn, &plan.project_id)?;
                 let outline = plans::outline(conn, plan_id)?;
                 let steps = plans::steps(conn, plan_id)?;
-                Ok((plan, project, outline, steps))
+                Ok((plan, outline, steps))
             })?;
             if plan.status != PlanStatus::Draft {
                 return Err(AppError::InvalidInput(
@@ -370,23 +497,17 @@ impl PlanService {
                         .join("; "),
                 ));
             }
-            let root = PathBuf::from(&project.root_path);
-            let base = git::head(&root)?;
-            let name = format!("plan-{}-{}", slug(&plan.title), short_id(&plan.id));
-            let branch = format!("aaop/{name}");
-            let path = self
-                .data_dir
-                .join("worktrees")
-                .join(short_id(&project.id))
-                .join(&name);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    AppError::Internal(format!("cannot create worktree folder: {e}"))
-                })?;
+            // The plan branch and worktree were created with the plan (`create`).
+            if plan
+                .worktree_path
+                .as_deref()
+                .is_none_or(|p| !Path::new(p).is_dir())
+            {
+                return Err(AppError::InvalidInput(
+                    "the plan's worktree is missing; create the plan again".into(),
+                ));
             }
-            git::worktree_add(&root, &path, &branch, &base)?;
             self.db.with(|conn| {
-                plans::set_integration(conn, plan_id, &base, &branch, &path.to_string_lossy())?;
                 for step in &steps {
                     let task = crate::application::tasks::create(
                         conn,
@@ -1021,12 +1142,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn source_paths_stay_inside_the_project() {
-        assert!(safe_relative("docs/TDS.md").is_ok());
-        assert!(safe_relative("./TDS.md").is_ok());
-        assert!(safe_relative("/etc/passwd").is_err());
-        assert!(safe_relative("../other/TDS.md").is_err());
-        assert!(safe_relative("  ").is_err());
+    fn document_names_stay_unique_and_leave_the_brief_alone() {
+        let names: Vec<String> = document_names(&[
+            PathBuf::from("/a/DESIGN.md"),
+            PathBuf::from("/b/DESIGN.md"),
+            PathBuf::from("/c/design.md"),
+            PathBuf::from("/d/BRIEF.md"),
+            PathBuf::from("/e/notes"),
+        ])
+        .into_iter()
+        .map(|(_, n)| n)
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "DESIGN.md",
+                "DESIGN-2.md",
+                "design-3.md",
+                "BRIEF-2.md",
+                "notes"
+            ]
+        );
+    }
+
+    #[test]
+    fn documents_must_be_readable_files() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let file = dir.path().join("a.md");
+        std::fs::write(&file, "hi").expect("write");
+        assert!(check_documents(&[file.to_string_lossy().into_owned()]).is_ok());
+        assert!(check_documents(&[dir.path().to_string_lossy().into_owned()]).is_err());
+        assert!(check_documents(&["/nope/missing.md".into()]).is_err());
     }
 
     #[test]
@@ -1039,8 +1185,9 @@ mod tests {
             id: "p".into(),
             project_id: "x".into(),
             title: "App".into(),
-            source_path: "TDS.md".into(),
-            notes: "Keep milestones small.".into(),
+            source_path: "docs/plan/TDS.md".into(),
+            brief: "Keep milestones small.".into(),
+            documents: vec!["docs/plan/TDS.md".into(), "docs/plan/BRIEF.md".into()],
             provider: Provider::ClaudeCode,
             status: PlanStatus::Draft,
             status_reason: None,
@@ -1054,7 +1201,7 @@ mod tests {
             updated_at: String::new(),
         };
         let prompt = planner_prompt(&plan);
-        assert!(prompt.contains("`TDS.md`"));
+        assert!(prompt.contains("`docs/plan/TDS.md`, `docs/plan/BRIEF.md`"));
         assert!(prompt.contains("Do not change any file"));
         assert!(prompt.contains("Keep milestones small."));
         assert!(prompt.contains("```aaop_plan"));

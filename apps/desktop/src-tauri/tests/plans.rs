@@ -149,13 +149,14 @@ fn outline(milestones: Vec<(&str, Vec<StepOutline>)>) -> PlanOutline {
 }
 
 impl Env {
-    fn plan(&self, notes: &str, max_parallel: i64) -> String {
+    /// A plan importing the repository's DESIGN.md; `brief` is what the user typed.
+    fn plan(&self, brief: &str, max_parallel: i64) -> String {
         self.plans
             .create(NewPlan {
                 project_id: self.project_id.clone(),
                 title: "Build it".into(),
-                source_path: "DESIGN.md".into(),
-                notes: notes.into(),
+                documents: vec![self.repo.join("DESIGN.md").to_string_lossy().into_owned()],
+                brief: brief.into(),
                 provider: Provider::ClaudeCode,
                 max_parallel,
                 max_auto_retries: 2,
@@ -393,11 +394,14 @@ fn the_planning_agent_proposes_the_outline_read_only() {
         ("M1 Base", vec![step("m1-a", "first", &[])]),
         ("M2 More", vec![step("m2-a", "second", &["m1-a"])]),
     ]);
+    // The planning agent runs in the plan worktree, which starts from HEAD.
     std::fs::write(
         env.repo.join("aaop-plan.json"),
         serde_json::to_string(&plan).expect("json"),
     )
     .expect("plan file");
+    git(&env.repo, &["add", "aaop-plan.json"]);
+    git(&env.repo, &["commit", "-q", "-m", "plan fixture"]);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -423,7 +427,24 @@ fn the_planning_agent_proposes_the_outline_read_only() {
     let path = std::env::temp_dir().join(&argv_name);
     let argv = std::fs::read_to_string(&path).expect("argv");
     let _ = std::fs::remove_file(&path);
-    assert!(argv.contains("DESIGN.md"), "the prompt names the document");
+    assert!(
+        argv.contains("docs/plan/DESIGN.md"),
+        "the prompt names the document"
+    );
+    let planner = env
+        .db
+        .with(|c| {
+            aaop_desktop_lib::infrastructure::database::sessions::get(
+                c,
+                d.plan.planner_session_id.as_deref().expect("planner"),
+            )
+        })
+        .expect("session");
+    assert_eq!(
+        planner.working_directory.clone(),
+        d.plan.worktree_path.clone(),
+        "it reads the plan worktree, where docs/plan/ is, and leaves the project folder free"
+    );
     let disallowed = argv
         .lines()
         .skip_while(|l| !l.to_lowercase().contains("disallowed"))
@@ -638,4 +659,162 @@ fn cancelling_stops_the_agents_and_cancels_what_is_left() {
         std::thread::sleep(Duration::from_millis(60));
     }
     assert_eq!(env.task(&id, "b").status, TaskStatus::Cancelled);
+}
+
+#[test]
+fn imported_documents_and_the_brief_are_committed_on_the_plan_branch_only() {
+    let env = setup(&["true"]);
+    let main_before = git(&env.repo, &["rev-parse", "main"]);
+    let outside = tempfile::tempdir().expect("tmp");
+    let a = outside.path().join("spec.md");
+    let b_dir = outside.path().join("more");
+    std::fs::create_dir(&b_dir).expect("dir");
+    let b = b_dir.join("spec.md");
+    std::fs::write(&a, "# Spec A\n").expect("a");
+    std::fs::write(&b, "# Spec B\n").expect("b");
+    let plan = env
+        .plans
+        .create(NewPlan {
+            project_id: env.project_id.clone(),
+            title: "Two specs".into(),
+            documents: vec![
+                a.to_string_lossy().into_owned(),
+                b.to_string_lossy().into_owned(),
+            ],
+            brief: "Keep it small.".into(),
+            provider: Provider::ClaudeCode,
+            max_parallel: 2,
+            max_auto_retries: 2,
+        })
+        .expect("plan");
+    assert_eq!(
+        plan.documents,
+        [
+            "docs/plan/spec.md",
+            "docs/plan/spec-2.md",
+            "docs/plan/BRIEF.md"
+        ]
+    );
+    let branch = plan.branch_name.clone().expect("branch");
+    let tree = PathBuf::from(plan.worktree_path.clone().expect("tree"));
+    assert_eq!(
+        std::fs::read_to_string(tree.join("docs/plan/spec-2.md")).expect("b"),
+        "# Spec B\n"
+    );
+    assert!(
+        std::fs::read_to_string(tree.join("docs/plan/BRIEF.md"))
+            .expect("brief")
+            .contains("Keep it small.")
+    );
+    assert_eq!(git(&tree, &["status", "--porcelain"]), "", "committed");
+    assert_eq!(
+        git(&env.repo, &["log", "--format=%s", "-1", &branch]),
+        "Plan documents: Two specs"
+    );
+    assert_eq!(
+        git(&env.repo, &["rev-parse", "main"]),
+        main_before,
+        "main is never touched"
+    );
+
+    // The first step starts from the plan branch, so its agent can read the documents.
+    let o = outline(vec![("M1", vec![step("a", "scenario=ok", &[])])]);
+    env.plans.save_outline(&plan.id, &o).expect("save");
+    env.plans.approve(&plan.id).expect("approve");
+    env.until(&plan.id, "a checked", |d| {
+        Env::statuses(d, &["a"], StepStatus::AwaitingMerge)
+    });
+    let a_tree = PathBuf::from(env.task(&plan.id, "a").worktree_path.expect("worktree"));
+    assert!(a_tree.join("docs/plan/spec.md").is_file());
+}
+
+#[test]
+fn a_plan_needs_documents_or_a_description() {
+    let env = setup(&[]);
+    let base = NewPlan {
+        project_id: env.project_id.clone(),
+        title: "Nothing".into(),
+        documents: vec![],
+        brief: "   ".into(),
+        provider: Provider::ClaudeCode,
+        max_parallel: 2,
+        max_auto_retries: 2,
+    };
+    assert!(env.plans.create(base.clone()).is_err());
+    let missing = NewPlan {
+        documents: vec!["/nowhere/at/all.md".into()],
+        ..base.clone()
+    };
+    assert!(env.plans.create(missing).is_err());
+    let brief_only = env
+        .plans
+        .create(NewPlan {
+            brief: "A to-do list app.".into(),
+            ..base
+        })
+        .expect("a description is enough");
+    assert_eq!(brief_only.documents, ["docs/plan/BRIEF.md"]);
+    let prompt = aaop_desktop_lib::application::plans::planner_prompt(&brief_only);
+    assert!(prompt.contains("A to-do list app."));
+    assert!(prompt.contains("Design the solution from this description"));
+}
+
+#[test]
+fn a_plan_can_start_a_brand_new_project() {
+    let env = setup(&["true"]);
+    let parent = tempfile::tempdir().expect("tmp");
+    let path = aaop_desktop_lib::application::projects::create_folder(
+        &parent.path().to_string_lossy(),
+        "word-app",
+    )
+    .expect("new folder");
+    let project = env
+        .db
+        .with(|c| project_service::add(c, &path))
+        .expect("project");
+    assert!(project.is_git);
+    env.db
+        .with(|conn| {
+            verification::save_command(
+                conn,
+                &project.id,
+                &VerificationCommandInput {
+                    id: None,
+                    name: "check".into(),
+                    executable: "true".into(),
+                    args: vec![],
+                    relative_cwd: ".".into(),
+                    timeout_seconds: 30,
+                    required: true,
+                },
+            )
+        })
+        .expect("preset");
+    let plan = env
+        .plans
+        .create(NewPlan {
+            project_id: project.id.clone(),
+            title: "Word app".into(),
+            documents: vec![],
+            brief: "Write a.txt.".into(),
+            provider: Provider::ClaudeCode,
+            max_parallel: 1,
+            max_auto_retries: 2,
+        })
+        .expect("plan");
+    let o = outline(vec![(
+        "M1",
+        vec![step("a", "scenario=ok write=a.txt", &[])],
+    )]);
+    env.plans.save_outline(&plan.id, &o).expect("save");
+    env.plans.approve(&plan.id).expect("approve");
+    env.until(&plan.id, "a checked", |d| {
+        Env::statuses(d, &["a"], StepStatus::AwaitingMerge)
+    });
+    let d = env
+        .plans
+        .merge_step(&env.step_id(&plan.id, "a"))
+        .expect("merge");
+    let tree = PathBuf::from(d.plan.worktree_path.clone().expect("tree"));
+    assert!(tree.join("a.txt").is_file() && tree.join("docs/plan/BRIEF.md").is_file());
 }

@@ -4,13 +4,14 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlanDetail as Plan, PlanStep } from "../../lib/api";
 import { ipc } from "../../test/tauri-mock";
-import { relativeTo } from "./NewPlanDialog";
-import { PlanDetail, stepsNeedingYou } from "./PlanDetail";
+import { addFiles, baseName, NewPlanDialog } from "./NewPlanDialog";
+import { PlanDetail, sourcesLabel, stepsNeedingYou } from "./PlanDetail";
 import { placeOf } from "./PlanStepLine";
 
 vi.mock("@tauri-apps/api/core", async () => import("../../test/tauri-mock"));
 vi.mock("@tauri-apps/api/event", async () => import("../../test/tauri-mock"));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+const pick = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: pick }));
 
 function wrap(children: ReactNode) {
   return (
@@ -53,8 +54,9 @@ function plan(overrides: Partial<Plan> = {}): Plan {
     id: "plan1",
     projectId: "p1",
     title: "Build it",
-    sourcePath: "DESIGN.md",
-    notes: "",
+    sourcePath: "docs/plan/DESIGN.md",
+    brief: "",
+    documents: ["docs/plan/DESIGN.md"],
     provider: "claude_code",
     status: "active",
     statusReason: null,
@@ -96,10 +98,65 @@ describe("plans", () => {
     expect(placeOf([p], "other")).toBeNull();
   });
 
-  it("keeps the design document inside the project", () => {
-    expect(relativeTo("/repo", "/repo/docs/TDS.md")).toBe("docs/TDS.md");
-    expect(relativeTo("/repo/", "/repo/TDS.md")).toBe("TDS.md");
-    expect(relativeTo("/repo", "/elsewhere/TDS.md")).toBeNull();
+  it("lists imported files once and names what a plan is built from", () => {
+    expect(addFiles(["/a/x.md"], ["/a/x.md", "/b/y.md"])).toEqual(["/a/x.md", "/b/y.md"]);
+    expect(addFiles(["/a/x.md"], null)).toEqual(["/a/x.md"]);
+    expect(baseName("/Users/me/specs/TDS.md")).toBe("TDS.md");
+    expect(sourcesLabel(plan({ documents: ["docs/plan/TDS.md", "docs/plan/BRIEF.md"] }))).toBe(
+      "TDS.md, your description",
+    );
+  });
+
+  it("creates a plan for a new project from a description, or from imported files", async () => {
+    const project = { id: "new1", name: "word-app", isGit: true, archivedAt: null };
+    ipc.respond = (command) => {
+      if (command === "project_list") return Promise.resolve([]);
+      if (command === "project_create") return Promise.resolve(project);
+      if (command === "plan_create") return Promise.resolve(plan({ id: "plan9" }));
+      return Promise.resolve([]);
+    };
+    render(wrap(<NewPlanDialog open onOpenChange={() => undefined} />));
+    const create = await screen.findByRole("button", { name: "Create plan" });
+    // No Git project yet: a new one is offered.
+    pick.mockResolvedValueOnce("/Users/me/code");
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
+    await screen.findByDisplayValue("/Users/me/code");
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "word-app" } });
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "First version" } });
+    expect(create).toBeDisabled();
+    expect(screen.getByText("Import a document or describe what to build.")).toBeInTheDocument();
+
+    pick.mockResolvedValueOnce(["/Users/me/specs/a.md", "/tmp/b.md"]);
+    fireEvent.click(screen.getByRole("button", { name: "Import files…" }));
+    expect(await screen.findByText("a.md")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove b.md" }));
+    expect(screen.queryByText("b.md")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Describe it"), { target: { value: "Keep it small." } });
+    expect(create).toBeEnabled();
+    fireEvent.click(create);
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_create")?.args).toEqual({
+        input: {
+          projectId: "new1",
+          title: "First version",
+          documents: ["/Users/me/specs/a.md"],
+          brief: "Keep it small.",
+          maxParallel: 2,
+        },
+      }),
+    );
+    expect(ipc.calls.find((c) => c.command === "project_create")?.args).toEqual({
+      parentDir: "/Users/me/code",
+      name: "word-app",
+    });
+  });
+
+  it("shows why the file picker failed", async () => {
+    ipc.respond = () => Promise.resolve([]);
+    render(wrap(<NewPlanDialog open onOpenChange={() => undefined} />));
+    pick.mockRejectedValueOnce(new Error("dialog not allowed"));
+    fireEvent.click(await screen.findByRole("button", { name: "Import files…" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("dialog not allowed");
   });
 
   it("edits a draft: approval waits for saved steps without problems", async () => {

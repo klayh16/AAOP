@@ -10,7 +10,8 @@ use crate::domain::plan::{
 use crate::domain::{new_id, now_utc};
 use crate::error::{AppError, AppResult};
 
-const PLAN_COLUMNS: &str = "id, project_id, title, source_path, notes, provider, status,
+const PLAN_COLUMNS: &str =
+    "id, project_id, title, source_path, notes, documents_json, provider, status,
     status_reason, max_parallel, max_auto_retries, planner_session_id, base_commit, branch_name,
     worktree_path, created_at, updated_at";
 
@@ -20,7 +21,8 @@ fn plan_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
         project_id: row.get("project_id")?,
         title: row.get("title")?,
         source_path: row.get("source_path")?,
-        notes: row.get("notes")?,
+        brief: row.get("notes")?,
+        documents: json_column(row, "documents_json")?,
         provider: row.get("provider")?,
         status: row.get("status")?,
         status_reason: row.get("status_reason")?,
@@ -65,12 +67,54 @@ fn step_row(row: &Row<'_>) -> rusqlite::Result<PlanStep> {
     })
 }
 
-pub fn insert(conn: &Connection, input: &NewPlan) -> AppResult<Plan> {
+/// Records a plan whose documents are already committed on its plan branch.
+pub struct PlanRecord<'a> {
+    pub input: &'a NewPlan,
+    pub documents: &'a [String],
+    pub base_commit: &'a str,
+    pub branch: &'a str,
+    pub worktree: &'a str,
+}
+
+pub fn insert(conn: &Connection, record: &PlanRecord<'_>) -> AppResult<Plan> {
+    let input = record.input;
+    validate(input)?;
+    let id = new_id();
+    let now = now_utc();
+    let source = record.documents.first().cloned().unwrap_or_default();
+    conn.execute(
+        "INSERT INTO plans (id, project_id, title, source_path, notes, documents_json, provider,
+            status, max_parallel, max_auto_retries, base_commit, branch_name, worktree_path,
+            created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'draft', ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+        params![
+            id,
+            input.project_id,
+            input.title.trim(),
+            source,
+            input.brief.trim(),
+            to_json(&record.documents)?,
+            input.provider,
+            input.max_parallel,
+            input.max_auto_retries,
+            record.base_commit,
+            record.branch,
+            record.worktree,
+            now
+        ],
+    )?;
+    get(conn, &id)
+}
+
+/// Checks the parts of a new plan that need no disk access.
+pub fn validate(input: &NewPlan) -> AppResult<()> {
     if input.title.trim().is_empty() {
         return Err(AppError::InvalidInput("the plan needs a title".into()));
     }
-    if input.source_path.trim().is_empty() {
-        return Err(AppError::InvalidInput("choose the design document".into()));
+    if input.documents.is_empty() && input.brief.trim().is_empty() {
+        return Err(AppError::InvalidInput(
+            "import a document or describe what to build".into(),
+        ));
     }
     if !(1..=8).contains(&input.max_parallel) {
         return Err(AppError::InvalidInput("run 1 to 8 steps at a time".into()));
@@ -80,25 +124,7 @@ pub fn insert(conn: &Connection, input: &NewPlan) -> AppResult<Plan> {
             "allow 0 to 10 automatic retries".into(),
         ));
     }
-    let id = new_id();
-    let now = now_utc();
-    conn.execute(
-        "INSERT INTO plans (id, project_id, title, source_path, notes, provider, status,
-            max_parallel, max_auto_retries, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'draft', ?7, ?8, ?9, ?9)",
-        params![
-            id,
-            input.project_id,
-            input.title.trim(),
-            input.source_path.trim(),
-            input.notes,
-            input.provider,
-            input.max_parallel,
-            input.max_auto_retries,
-            now
-        ],
-    )?;
-    get(conn, &id)
+    Ok(())
 }
 
 pub fn get(conn: &Connection, id: &str) -> AppResult<Plan> {
@@ -159,21 +185,6 @@ pub fn set_planner_session(conn: &Connection, id: &str, session_id: &str) -> App
     conn.execute(
         "UPDATE plans SET planner_session_id = ?2, updated_at = ?3 WHERE id = ?1",
         params![id, session_id, now_utc()],
-    )?;
-    Ok(())
-}
-
-pub fn set_integration(
-    conn: &Connection,
-    id: &str,
-    base_commit: &str,
-    branch: &str,
-    worktree: &str,
-) -> AppResult<()> {
-    conn.execute(
-        "UPDATE plans SET base_commit = ?2, branch_name = ?3, worktree_path = ?4, updated_at = ?5
-         WHERE id = ?1",
-        params![id, base_commit, branch, worktree, now_utc()],
     )?;
     Ok(())
 }
