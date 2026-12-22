@@ -1,6 +1,7 @@
 //! Claude Code adapter (TDS §7.5). Verified against CLI 2.1.353; see
 //! `docs/provider-notes/claude-code.md`.
 
+pub mod checkpoint_block;
 pub mod hook_helper;
 mod launch;
 mod parser;

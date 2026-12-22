@@ -22,6 +22,22 @@
 - UI design recorded (§13.0): design system and app screens, provisionally approved; to be reviewed again against the implementation.
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
+- Milestone 7 implementation notes (§5.12, §6.1, §12):
+  - **Checkpoints:** a new version is written when a primary session ends and again when verification finishes. It holds:
+    - app facts: last session outcome, changed files, verdict;
+    - the agent's `aaop_checkpoint` block, parsed from the final result before it is shortened and shown as unverified;
+    - every user entry.
+    User edits are saved as new versions with optimistic concurrency (`conflict` error on a stale version). An entry keeps the `app` or `agent` source only while unchanged.
+  - Every task prompt asks for the `aaop_checkpoint` block. A fresh relaunch adds "Where the previous attempt left off" from the checkpoint; the previous transcript is never sent.
+  - **Resume:** `-p --resume <previous> --fork-session --session-id <new>`, verified on CLI 2.1.354 (the fork keeps the conversation under the new id). Capability `resume_session` needs both flags and version 2.1.354 or later.
+    - It is offered only when the previous primary session has ended and its worktree still exists.
+    - The new session records `resumed_from_session_id`.
+    - It counts as a launch attempt.
+  - **Recovery** re-attaches only when the PID, the recorded start time and the process group all match; otherwise the remaining log decides, and without a final result the session is `unknown`. `recovery.reconciled` records the evidence (pid, start time, recorded and current process group, offsets).
+  - **New user edge `running → failed`:** allowed only when the primary session is `unknown` or has ended, with a required note ("closed after checking").
+  - **Stall suggestions:** `task.stall_suggested` with reason `silence` (no provider event for `stall_after_seconds`, default 600) or `repeat` (the same tool call with identical input three times in a row). Suggestions are never applied; the user marks the task stalled or dismisses. A suggestion is withdrawn when activity resumes or the task leaves `running`.
+  - Migration 0004 adds `agent_sessions.resumed_from_session_id` and the task stall columns.
+  - New commands: `checkpoint_list`, `checkpoint_save`, `task_dismiss_stall`, `task_mark_stalled`, `task_mark_failed_after_check`. `session_launch` takes `resume`.
 - Milestone 6 implementation notes (§7.5 external observation):
   - Hooks go in `.claude/settings.local.json`, the project-local file. When it is not ignored by Git, the install adds it to `.git/info/exclude`, which is local and never committed. Install, repair and uninstall each show the exact before/after text first, and are refused if the file changed since that preview.
   - Events installed:
@@ -876,6 +892,7 @@ stateDiagram-v2
   running --> verifying: primary session ended OK, presets exist
   running --> completed_unverified: primary session ended OK, no presets
   running --> failed: primary session failed or crashed
+  running --> failed: user closes after checking (session unknown or ended)
   waiting_for_approval --> failed: session died while waiting
   running --> stalled: user accepts stall suggestion
   running --> budget_exhausted: limit reached

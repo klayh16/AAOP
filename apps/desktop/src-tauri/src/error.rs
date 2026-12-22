@@ -35,6 +35,9 @@ pub enum AppError {
     WorktreeDirty(String),
     #[error("{0}")]
     Git(String),
+    /// Optimistic concurrency: the record changed since the caller read it.
+    #[error("{0}")]
+    Conflict(String),
     #[error("database error: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("database migration failed: {0}")]
@@ -59,6 +62,7 @@ impl AppError {
             Self::SetupFailed(_) => "worktree_setup_failed",
             Self::WorktreeDirty(_) => "worktree_dirty",
             Self::Git(_) => "git_error",
+            Self::Conflict(_) => "conflict",
             Self::Database(_) => "database_error",
             Self::Migration(_) => "migration_failed",
             Self::Internal(_) => "internal_error",

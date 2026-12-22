@@ -74,6 +74,8 @@ pub enum Actor {
 enum EdgeOwner {
     User,
     System,
+    /// Either side may take it (the service checks extra conditions for the user).
+    Either,
 }
 
 impl TaskStatus {
@@ -99,7 +101,7 @@ impl TaskStatus {
 
     /// Edge table for TDS §6.1 (diagram plus the cancellation and time-budget rules).
     fn edge(self, to: TaskStatus) -> Option<EdgeOwner> {
-        use EdgeOwner::{System, User};
+        use EdgeOwner::{Either, System, User};
         use TaskStatus as S;
         match (self, to) {
             (from, S::Cancelled) if !from.is_terminal() => Some(User),
@@ -118,9 +120,11 @@ impl TaskStatus {
                 | S::WaitingForInput
                 | S::Blocked
                 | S::Verifying
-                | S::CompletedUnverified
-                | S::Failed,
+                | S::CompletedUnverified,
             ) => Some(System),
+            // The user may close a task whose primary session ended or is `unknown` after
+            // checking it did not finish (TDS §12.1, added in Milestone 7).
+            (S::Running, S::Failed) => Some(Either),
             (S::Running, S::Stalled) => Some(User),
             (S::WaitingForApproval, S::Running | S::Failed) => Some(System),
             (S::WaitingForInput, S::Running) => Some(System),
@@ -329,6 +333,12 @@ pub struct Task {
     pub updated_at: String,
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
+    /// Silence (seconds) before a stall is suggested (TDS §6.1).
+    pub stall_after_seconds: i64,
+    /// Set while a stall is suggested; never changes the status by itself.
+    pub stall_suggested_at: Option<String>,
+    pub stall_reason: Option<String>,
+    pub stall_dismissed_at: Option<String>,
 }
 
 /// Input for `task_create` (TDS §14.3).

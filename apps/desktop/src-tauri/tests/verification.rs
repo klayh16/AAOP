@@ -147,6 +147,7 @@ impl Env {
                 task_id: Some(id.clone()),
                 prompt: String::new(),
                 installation_id: Some(self.installation_id.clone()),
+                resume: false,
             })
             .expect("launch");
         id

@@ -149,6 +149,14 @@ pub fn is_alive(identity: ProcessIdentity) -> bool {
     }
 }
 
+/// The process group of a live process, if it exists.
+pub fn group_of(pid: u32) -> Option<u32> {
+    let raw = i32::try_from(pid).ok()?;
+    nix::unistd::getpgid(Some(Pid::from_raw(raw)))
+        .ok()
+        .and_then(|g| u32::try_from(g.as_raw()).ok())
+}
+
 /// True while any process in the group exists.
 pub fn group_exists(process_group_id: u32) -> bool {
     let Ok(raw) = i32::try_from(process_group_id) else {

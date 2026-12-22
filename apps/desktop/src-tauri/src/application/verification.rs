@@ -342,6 +342,20 @@ impl VerificationService {
                 _ => "task.verification_finished",
             };
             let task = tasks::transition(conn, task_id, &request)?;
+            let verdict = format!(
+                "{} ({})",
+                request.to,
+                request.note.as_deref().unwrap_or("no details")
+            );
+            let runs: Vec<String> = verification::latest_runs(conn, task_id)?
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            if let Err(e) =
+                crate::application::checkpoints::record_verification(conn, &task, &verdict, &runs)
+            {
+                eprintln!("AAOP could not record the verdict in the checkpoint: {e}");
+            }
             tasks::append_event(
                 conn,
                 task_id,

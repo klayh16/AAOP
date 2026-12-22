@@ -12,7 +12,7 @@ pub(crate) const COLUMNS: &str = "id, provider_installation_id, provider, provid
     working_directory, process_id, process_group_id, process_started_at, stdout_offset,
     stderr_offset, permission_bridge, started_at, last_activity_at, ended_at, exit_code,
     model_name, usage_json, capabilities_snapshot_json, stdout_log_path, stderr_log_path,
-    transcript_path, created_at, updated_at";
+    transcript_path, created_at, updated_at, resumed_from_session_id";
 
 pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<AgentSession> {
     Ok(AgentSession {
@@ -44,6 +44,7 @@ pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<AgentSession> {
         stdout_log_path: row.get("stdout_log_path")?,
         stderr_log_path: row.get("stderr_log_path")?,
         transcript_path: row.get("transcript_path")?,
+        resumed_from_session_id: row.get("resumed_from_session_id")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })

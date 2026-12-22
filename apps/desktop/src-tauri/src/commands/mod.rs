@@ -6,6 +6,7 @@ pub mod approvals;
 pub mod observation;
 pub mod projects;
 pub mod providers;
+pub mod recovery;
 pub mod sessions;
 pub mod tasks;
 pub mod verification;

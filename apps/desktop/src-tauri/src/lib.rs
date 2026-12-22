@@ -201,6 +201,7 @@ pub fn run() {
             // Observed sessions silent mid-turn become unknown (TDS §6.2).
             let sweeper = Arc::clone(&approvals);
             let silence = Arc::clone(&observer);
+            let stalls = Arc::clone(&supervisor);
             std::thread::spawn(move || {
                 loop {
                     if let Err(e) = sweeper.expire_due() {
@@ -208,6 +209,9 @@ pub fn run() {
                     }
                     if let Err(e) = silence.mark_silent() {
                         eprintln!("AAOP observed-session sweep failed: {e}");
+                    }
+                    if let Err(e) = stalls.sweep_stalls() {
+                        eprintln!("AAOP stall sweep failed: {e}");
                     }
                     std::thread::sleep(std::time::Duration::from_secs(5));
                 }
@@ -253,6 +257,11 @@ pub fn run() {
             commands::sessions::events_list,
             commands::approvals::approval_list,
             commands::approvals::approval_decide,
+            commands::recovery::checkpoint_list,
+            commands::recovery::checkpoint_save,
+            commands::recovery::task_dismiss_stall,
+            commands::recovery::task_mark_stalled,
+            commands::recovery::task_mark_failed_after_check,
             commands::observation::observation_status,
             commands::observation::observation_preview,
             commands::observation::observation_apply,

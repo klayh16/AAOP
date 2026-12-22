@@ -69,6 +69,10 @@ pub struct LaunchInput {
     pub prompt: String,
     #[serde(default)]
     pub installation_id: Option<String>,
+    /// Continue the task's previous primary session (`--resume`, TDS §12.3) instead of starting
+    /// fresh from the checkpoint. `prompt` is then the follow-up instruction.
+    #[serde(default)]
+    pub resume: bool,
 }
 
 struct Watch {
@@ -127,6 +131,55 @@ impl Supervisor {
         verifier: Arc<crate::application::verification::VerificationService>,
     ) {
         let _ = self.verifier.set(verifier);
+    }
+
+    /// The session a resume continues: the task's previous primary session, if the provider
+    /// can resume, the session has a provider id and has ended, and its folder still exists.
+    fn resume_target(
+        &self,
+        task: &Task,
+        project: &Project,
+        probe: &ProbeResult,
+    ) -> AppResult<AgentSession> {
+        if !probe.capabilities.resume_session.is_supported() {
+            return Err(AppError::ProviderUnavailable(
+                "this Claude Code version cannot resume a session from AAOP; start fresh from the checkpoint".into(),
+            ));
+        }
+        let previous =
+            self.db
+                .with(|conn| match sessions::primary_session_id(conn, &task.id)? {
+                    Some(id) => Ok(Some(sessions::get(conn, &id)?)),
+                    None => Ok(None),
+                })?;
+        let Some(previous) = previous else {
+            return Err(AppError::InvalidInput(
+                "the task has no previous session to continue".into(),
+            ));
+        };
+        if previous.provider_session_id.is_none() || previous.origin != SessionOrigin::Managed {
+            return Err(AppError::InvalidInput(
+                "the previous session cannot be continued".into(),
+            ));
+        }
+        if !previous.status.is_terminal() && previous.status != SessionStatus::Unknown {
+            return Err(AppError::InvalidInput(
+                "the previous session is still running".into(),
+            ));
+        }
+        if project.is_git {
+            let present = task.worktree_removed_at.is_none()
+                && task
+                    .worktree_path
+                    .as_deref()
+                    .is_some_and(|p| Path::new(p).is_dir());
+            if !present {
+                return Err(AppError::InvalidInput(
+                    "the task's worktree was removed, so the previous conversation's files are gone; start fresh".into(),
+                ));
+            }
+        }
+        Ok(previous)
     }
 
     fn after_task_change(&self, task: &Task) {
@@ -190,10 +243,35 @@ impl Supervisor {
             .as_ref()
             .map(|t| t.permission_policy.clone())
             .unwrap_or_default();
-        let prompt = match (&task, input.prompt.trim()) {
-            (_, p) if !p.is_empty() => p.to_owned(),
-            (Some(task), _) => task_prompt(task),
-            (None, _) => return Err(AppError::InvalidInput("the prompt is empty".into())),
+        let (prompt, resume_from) = if input.resume {
+            let task = task.as_ref().ok_or_else(|| {
+                AppError::InvalidInput("only a task's session can be resumed".into())
+            })?;
+            let previous = self.resume_target(task, &project, &probe)?;
+            let follow_up = match input.prompt.trim() {
+                "" => "Continue the task from where you stopped.",
+                p => p,
+            };
+            (
+                format!(
+                    "{follow_up}\n{}",
+                    crate::providers::claude_code::checkpoint_block::instruction()
+                ),
+                Some(previous),
+            )
+        } else {
+            let checkpoint = match &task {
+                Some(t) => self.db.with(|conn| {
+                    crate::infrastructure::database::checkpoints::latest(conn, &t.id)
+                })?,
+                None => None,
+            };
+            let prompt = match (&task, input.prompt.trim()) {
+                (_, p) if !p.is_empty() => p.to_owned(),
+                (Some(task), _) => task_prompt(task, checkpoint.as_ref()),
+                (None, _) => return Err(AppError::InvalidInput("the prompt is empty".into())),
+            };
+            (prompt, None)
         };
         let provider_session_id = uuid::Uuid::new_v4().to_string();
         let session_id = new_id();
@@ -214,6 +292,9 @@ impl Supervisor {
                 prompt: &prompt,
                 permission_policy: &policy,
                 bridge_mcp_config: bridge.as_ref().map(|_| mcp_config_path.as_path()),
+                resume_provider_session: resume_from
+                    .as_ref()
+                    .and_then(|s| s.provider_session_id.as_deref()),
             },
             &probe.flags,
         )?;
@@ -321,10 +402,16 @@ impl Supervisor {
                     stderr_log_path: Some(path_string(&stderr_file)),
                 },
             )?;
+            if let Some(previous) = &resume_from {
+                conn.execute(
+                    "UPDATE agent_sessions SET resumed_from_session_id = ?2 WHERE id = ?1",
+                    rusqlite::params![session.id, previous.id],
+                )?;
+            }
             if let Some(task) = &task {
                 sessions::link_to_task(conn, &task.id, &session.id, SessionRole::Primary)?;
             }
-            Ok(session)
+            sessions::get(conn, &session.id)
         });
         let session = match inserted {
             Ok(session) => session,
@@ -494,6 +581,18 @@ impl Supervisor {
     }
 
     /// Startup reconciliation for managed sessions (TDS §12.1, Milestone 2 scope).
+    /// A user decision on a task (stall, close after checking), announced like any change.
+    pub fn decide(&self, work: impl FnOnce(&mut Connection) -> AppResult<Task>) -> AppResult<Task> {
+        let task = self.db.with(work)?;
+        self.after_task_change(&task);
+        Ok(task)
+    }
+
+    /// Suggests or withdraws stalls; run periodically.
+    pub fn sweep_stalls(&self) -> AppResult<usize> {
+        crate::application::stalls::sweep(&self.db, self.sink.as_ref())
+    }
+
     pub fn recover(self: &Arc<Self>) -> AppResult<usize> {
         let active = self.db.with(|conn| sessions::list_active_managed(conn))?;
         let count = active.len();
@@ -501,7 +600,19 @@ impl Supervisor {
             let identity = session.process_id.and_then(|pid| {
                 ProcessIdentity::from_record(pid, session.process_started_at.as_deref())
             });
-            let alive = identity.is_some_and(process::is_alive);
+            // The same process only if PID, start time and process group all match: a PID alone
+            // may have been reused (TDS §12.1).
+            let group = session
+                .process_id
+                .and_then(|pid| u32::try_from(pid).ok())
+                .and_then(process::group_of);
+            let group_matches = match (session.process_group_id, group) {
+                (Some(recorded), Some(now)) => i64::from(now) == recorded,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            let has_start = session.process_started_at.is_some();
+            let alive = identity.is_some_and(process::is_alive) && has_start && group_matches;
             let action = if alive {
                 "reattached"
             } else {
@@ -517,11 +628,21 @@ impl Supervisor {
                             ..app_event(
                                 &session,
                                 "recovery.reconciled",
-                                &format!("App restarted: process {}", if alive { "still running" } else { "gone" }),
+                                &format!(
+                                    "App restarted: process {}",
+                                    if alive { "still running" } else { "gone" }
+                                ),
                                 json!({
                                     "prior_status": session.status,
                                     "observed": if alive { "alive" } else { "gone" },
-                                    "evidence": if identity.is_some() { "pid and start time" } else { "no process recorded" },
+                                    "evidence": {
+                                        "pid": session.process_id,
+                                        "recorded_start": session.process_started_at,
+                                        "recorded_process_group": session.process_group_id,
+                                        "process_group_now": group,
+                                        "stdout_offset": session.stdout_offset,
+                                        "stderr_offset": session.stderr_offset,
+                                    },
                                     "action": action,
                                 }),
                             )
@@ -651,10 +772,25 @@ impl Supervisor {
                     session_id,
                     &new_events,
                 )?;
-                Ok((polled.map(|o| o.session), finished, new_events, denied))
+                // The same tool call over and over suggests a stall (TDS §6.1).
+                let stalled = if new_events.iter().any(|e| e.event_type == "tool.started") {
+                    crate::application::stalls::check_repetition(conn, session_id)?
+                } else {
+                    None
+                };
+                Ok((
+                    polled.map(|o| o.session),
+                    finished,
+                    new_events,
+                    denied,
+                    stalled,
+                ))
             });
             match result {
-                Ok((polled, finished, new_events, denied)) => {
+                Ok((polled, finished, new_events, denied, stalled)) => {
+                    if let Some(task) = &stalled {
+                        self.sink.task_updated(task);
+                    }
                     for approval in &denied {
                         self.sink.approval_updated(approval, false);
                     }
@@ -742,6 +878,11 @@ fn finalize(
     let mut changed_task = None;
     if let Some(task_id) = sessions::primary_task_id(conn, session_id)? {
         let task = tasks::get(conn, &task_id)?;
+        // What this run established, for the next session (TDS §5.12). A failure here must not
+        // change the session or task outcome.
+        if let Err(e) = crate::application::checkpoints::record_after_session(conn, &task, &out) {
+            eprintln!("AAOP could not record a checkpoint for task {task_id}: {e}");
+        }
         // With verification presets the agent's own report is not the end: checks run first
         // (TDS §6.1, §11.1).
         let has_presets = match &task.project_id {
@@ -832,7 +973,7 @@ fn system_request(to: TaskStatus, note: Option<&str>) -> TransitionRequest {
 }
 
 /// The prompt for a task launch: the contract, stated plainly (TDS §10.3, minimal form).
-fn task_prompt(task: &Task) -> String {
+fn task_prompt(task: &Task, checkpoint: Option<&crate::domain::entities::Checkpoint>) -> String {
     let c = &task.contract;
     let mut prompt = format!("Task: {}\n\nObjective:\n{}\n", c.title, c.objective);
     if !c.description.trim().is_empty() {
@@ -860,6 +1001,11 @@ fn task_prompt(task: &Task) -> String {
         c.delivery_requirements.clone(),
         &mut prompt,
     );
+    // A relaunch starts from what is known, never from the previous transcript (TDS §10.3).
+    if let Some(checkpoint) = checkpoint {
+        prompt.push_str(&crate::application::checkpoints::prompt_section(checkpoint));
+    }
+    prompt.push_str(&crate::providers::claude_code::checkpoint_block::instruction());
     prompt
 }
 

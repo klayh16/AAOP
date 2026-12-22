@@ -21,6 +21,12 @@
 //!
 //! `write=<file>` (any scenario) first writes `<file>` in the working directory, so tests can
 //! check which worktree a session ran in. `hold=<ms>` waits before the final result.
+//!
+//! Milestone 7:
+//! - `checkpoint`: like `ok`, with an `aaop_checkpoint` block at the end of the result text
+//! - `repeat`: the same tool call three times, then hangs (a stall)
+//! - `argv=<file>` (any scenario) writes the argument list and prompt, one per line, to `<file>`
+//!   in the session folder's parent (outside the worktree, so it does not change the artifact)
 
 use std::io::Write;
 use std::thread::sleep;
@@ -34,6 +40,7 @@ Options:
   --verbose                         Override verbose mode
   --session-id <uuid>               Use a specific session ID
   -r, --resume [value]              Resume a conversation
+  --fork-session                    When resuming, create a new session ID
   --permission-mode <mode>          Permission mode
   --permission-prompts <mode>       host | none
   --allowedTools, --allowed-tools <tools...>
@@ -44,7 +51,7 @@ Options:
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version") {
-        println!("2.1.353 (Claude Code)");
+        println!("2.1.354 (Claude Code)");
         return;
     }
     if args.iter().any(|a| a == "--help") {
@@ -73,6 +80,9 @@ fn main() {
         .unwrap_or_else(|| "ok".into());
     let count: usize = setting("count").and_then(|v| v.parse().ok()).unwrap_or(20);
     let delay = Duration::from_millis(setting("delay").and_then(|v| v.parse().ok()).unwrap_or(100));
+    if let Some(name) = setting("argv") {
+        let _ = std::fs::write(std::env::temp_dir().join(name), args.join("\n"));
+    }
     if let Some(name) = setting("write") {
         let _ = std::fs::write(&name, format!("written by session {session_id}\n"));
     }
@@ -152,6 +162,24 @@ fn main() {
             sleep(Duration::from_millis(600));
             write_flush(&format!("{tail}\n"));
             out.result(false);
+        }
+        "checkpoint" => {
+            out.init();
+            out.text("Done.");
+            out.result_text(
+                false,
+                r#"Done.\n```aaop_checkpoint\n{\"confirmed\": [\"parser handles empty input\"], \"rejected_hypotheses\": [\"the cache is stale\"], \"next_steps\": [\"add a test for unicode\"], \"open_questions\": [\"is the limit 10 or 20?\"]}\n```"#,
+            );
+        }
+        "repeat" => {
+            out.init();
+            for _ in 0..3 {
+                out.tool_use("Bash", "ls");
+                out.tool_result(false, "same");
+            }
+            loop {
+                sleep(Duration::from_secs(1));
+            }
         }
         "duplicate" => {
             out.init();
@@ -238,6 +266,11 @@ impl Out {
     }
 
     fn result(&mut self, is_error: bool) {
+        self.result_text(is_error, "fake result");
+    }
+
+    /// `text` is inserted into the JSON as is: it must already be escaped.
+    fn result_text(&mut self, is_error: bool, text: &str) {
         if let Some(hold) = self.hold {
             sleep(hold);
         }
@@ -248,7 +281,7 @@ impl Out {
             "success"
         };
         let line = format!(
-            r#"{{"type":"result","subtype":"{subtype}","is_error":{is_error},"result":"fake result","num_turns":1,"duration_ms":5,"total_cost_usd":0.0,"usage":{{"input_tokens":1,"output_tokens":1}},"permission_denials":[],"session_id":"{}","uuid":"{uuid}"}}"#,
+            r#"{{"type":"result","subtype":"{subtype}","is_error":{is_error},"result":"{text}","num_turns":1,"duration_ms":5,"total_cost_usd":0.0,"usage":{{"input_tokens":1,"output_tokens":1}},"permission_denials":[],"session_id":"{}","uuid":"{uuid}"}}"#,
             self.session_id
         );
         self.line(&line);

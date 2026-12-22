@@ -134,6 +134,12 @@ Source: the official Hooks reference (code.claude.com/docs/en/hooks) and setting
 - Async hooks run concurrently, so delivery order is not event order. The helper timestamps events (`aaop_observed_at`), and AAOP uses `prompt_id` to keep a late tool event from reopening a finished turn.
 - A hand-made `settings.local.json` is not ignored by Git unless the global excludes already list it. Claude Code adds `**/.claude/settings.local.json` to the global excludes only when it creates the file itself. AAOP adds the path to `.git/info/exclude` when needed.
 
+## Milestone 7 resume (2026-12-22, CLI 2.1.354)
+
+- `claude -p "<follow-up>" --resume <id>`: the conversation continues (the agent recalled a code word from the previous run), but under the **same** `session_id`.
+- `--resume <id> --fork-session --session-id <new>`: the init event and the result carry `<new>`, and the conversation is kept. AAOP uses this, so every AAOP session has its own provider session id (needed for hook dedupe and recovery).
+- Resuming from a different working folder also worked. AAOP still requires the task's worktree to exist, because the conversation refers to its files.
+
 ## Still open
 
 - Behavior of `--permission-prompt-tool` when the helper process itself dies mid-request.

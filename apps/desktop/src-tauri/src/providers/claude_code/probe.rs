@@ -17,6 +17,7 @@ pub const KNOWN_FLAGS: &[&str] = &[
     "--verbose",
     "--session-id",
     "--resume",
+    "--fork-session",
     "--permission-mode",
     "--permission-prompts",
     "--allowedTools",
@@ -104,6 +105,11 @@ pub fn probe(executable: &Path) -> ProbeResult {
             } else {
                 Support::Unsupported
             },
+            resume_session: if launchable && resume_supported_by(&flags, version.as_deref()) {
+                Support::Supported
+            } else {
+                Support::Unsupported
+            },
             observe_external_sessions: if launchable && hooks_supported_by(version.as_deref()) {
                 Support::Supported
             } else {
@@ -150,6 +156,17 @@ fn parse_flags(help: &str) -> BTreeMap<String, bool> {
 
 /// The prompt-tool contract was verified on Claude Code 2.1.353 (provider notes).
 pub const BRIDGE_MIN_VERSION: (u32, u32, u32) = (2, 1, 353);
+/// `-p --resume <id> --fork-session --session-id <new>` verified on this version (Milestone 7
+/// spike): the fork gets the new id and keeps the conversation.
+pub const RESUME_MIN_VERSION: (u32, u32, u32) = (2, 1, 354);
+
+pub fn resume_supported_by(flags: &BTreeMap<String, bool>, version: Option<&str>) -> bool {
+    ["--resume", "--fork-session"]
+        .iter()
+        .all(|f| flags.get(*f).copied().unwrap_or(false))
+        && semver(version).is_some_and(|v| v >= RESUME_MIN_VERSION)
+}
+
 /// Observer hooks (exec form `args`, `async`) verified on this version (Milestone 6 spike).
 pub const HOOKS_MIN_VERSION: (u32, u32, u32) = (2, 1, 353);
 

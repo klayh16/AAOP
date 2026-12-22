@@ -138,6 +138,7 @@ impl Env {
             task_id: task_id.map(str::to_owned),
             prompt: prompt.into(),
             installation_id: Some(self.installation_id.clone()),
+            resume: false,
         })
     }
 

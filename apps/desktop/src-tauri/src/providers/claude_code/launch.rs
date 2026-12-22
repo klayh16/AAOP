@@ -107,6 +107,17 @@ pub fn build_args(
         args.push(flag.into());
         args.extend(tools.into_iter().map(OsString::from));
     }
+    if let Some(previous) = request.resume_provider_session {
+        for flag in ["--resume", "--fork-session"] {
+            if !has(flag) {
+                return Err(AppError::InvalidInput(format!(
+                    "resuming needs {flag}, which this Claude Code version does not list"
+                )));
+            }
+        }
+        // `--session-id` above names the fork; the conversation comes from `previous`.
+        args.extend(["--resume".into(), previous.into(), "--fork-session".into()]);
+    }
     Ok(args)
 }
 
@@ -129,6 +140,7 @@ mod tests {
                 prompt,
                 permission_policy: policy,
                 bridge_mcp_config: None,
+                resume_provider_session: None,
             },
             &all_flags(),
         )
@@ -169,6 +181,7 @@ mod tests {
                 prompt: "go",
                 permission_policy: &PermissionPolicy::default(),
                 bridge_mcp_config: Some(config),
+                resume_provider_session: None,
             },
             &all_flags(),
         )
@@ -199,6 +212,7 @@ mod tests {
                     prompt: "go",
                     permission_policy: &PermissionPolicy::default(),
                     bridge_mcp_config: Some(config),
+                    resume_provider_session: None,
                 },
                 &old,
             )
@@ -264,10 +278,52 @@ mod tests {
                 prompt: "go",
                 permission_policy: &PermissionPolicy::default(),
                 bridge_mcp_config: None,
+                resume_provider_session: None,
             },
             &flags,
         )
         .expect_err("missing flag");
         assert!(err.to_string().contains("--session-id"));
+    }
+
+    #[test]
+    fn resume_forks_the_previous_conversation_under_the_new_id() {
+        let policy = PermissionPolicy::default();
+        let out: Vec<String> = build_args(
+            &LaunchRequest {
+                provider_session_id: "new-id",
+                prompt: "continue",
+                permission_policy: &policy,
+                bridge_mcp_config: None,
+                resume_provider_session: Some("old-id"),
+            },
+            &all_flags(),
+        )
+        .expect("args")
+        .into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+        let at = out.iter().position(|a| a == "--resume").expect("--resume");
+        assert_eq!(&out[at..at + 3], ["--resume", "old-id", "--fork-session"]);
+        let sid = out
+            .iter()
+            .position(|a| a == "--session-id")
+            .expect("--session-id");
+        assert_eq!(out[sid + 1], "new-id");
+        let mut missing = all_flags();
+        missing.remove("--fork-session");
+        assert!(
+            build_args(
+                &LaunchRequest {
+                    provider_session_id: "n",
+                    prompt: "c",
+                    permission_policy: &policy,
+                    bridge_mcp_config: None,
+                    resume_provider_session: Some("o"),
+                },
+                &missing,
+            )
+            .is_err()
+        );
     }
 }

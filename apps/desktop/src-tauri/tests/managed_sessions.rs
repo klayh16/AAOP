@@ -95,6 +95,7 @@ impl Env {
                 task_id: task_id.map(str::to_owned),
                 prompt: prompt.into(),
                 installation_id: Some(self.installation_id.clone()),
+                resume: false,
             })
             .expect("launch")
     }
@@ -454,6 +455,7 @@ fn spawn_failure_is_recorded_as_a_failed_session() {
             task_id: None,
             prompt: "hello".into(),
             installation_id: Some(env.installation_id.clone()),
+            resume: false,
         })
         .expect_err("spawn must fail");
     assert_eq!(err.code(), "process_error");
@@ -478,6 +480,7 @@ fn bad_input_is_rejected_before_anything_is_recorded() {
             task_id: None,
             prompt: prompt.into(),
             installation_id: Some(env.installation_id.clone()),
+            resume: false,
         };
         assert!(env.sup.launch(input).is_err(), "{prompt:?}");
     }

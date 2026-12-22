@@ -88,6 +88,9 @@ pub struct LaunchRequest<'a> {
     pub permission_policy: &'a PermissionPolicy,
     /// Per-session MCP config for the permission bridge; `None` launches with static permissions.
     pub bridge_mcp_config: Option<&'a std::path::Path>,
+    /// Continue this provider session's conversation under the new id (`--resume <id>
+    /// --fork-session`, verified on 2.1.354; TDS §12.3).
+    pub resume_provider_session: Option<&'a str>,
 }
 
 /// One normalized event produced from one provider line.

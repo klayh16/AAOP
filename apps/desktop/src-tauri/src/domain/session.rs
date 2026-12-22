@@ -159,6 +159,8 @@ pub struct AgentSession {
     pub stdout_log_path: Option<String>,
     pub stderr_log_path: Option<String>,
     pub transcript_path: Option<String>,
+    /// Set when this session continues another one's conversation (`--resume`, TDS §12.3).
+    pub resumed_from_session_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
