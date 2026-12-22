@@ -7,9 +7,11 @@ import { OverviewPage } from "../features/overview/OverviewPage";
 import { ProjectsPage } from "../features/projects/ProjectsPage";
 import { SessionsPage } from "../features/sessions/SessionsPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
+import { PlansPage } from "../features/plans/PlansPage";
+import { stepsNeedingYou } from "../features/plans/PlanDetail";
 import { NewTaskPage } from "../features/tasks/NewTaskPage";
 import { TasksPage } from "../features/tasks/TasksPage";
-import { useDashboard, useLiveUpdates } from "../lib/queries";
+import { useDashboard, useLiveUpdates, usePlans } from "../lib/queries";
 import { useApp, type Route } from "./store";
 
 function navId(route: Route): NavId {
@@ -66,6 +68,8 @@ function Page({ route }: { route: Route }) {
       return <TasksPage taskId={route.taskId} tab={route.tab ?? "active"} />;
     case "task-new":
       return <NewTaskPage projectId={route.projectId} />;
+    case "plans":
+      return <PlansPage planId={route.planId} />;
     case "sessions":
       return <SessionsPage sessionId={route.sessionId} tab={route.tab ?? "all"} />;
     case "activity":
@@ -85,13 +89,18 @@ export function Shell() {
   const dashboard = useDashboard();
   const activeSessions = dashboard.data?.activeSessions.length ?? 0;
   const pendingApprovals = dashboard.data?.pendingApprovals.length ?? 0;
+  const plans = usePlans();
+  const planWaiting = (plans.data ?? []).reduce(
+    (n, p) => n + stepsNeedingYou(p).length + (p.status === "milestone_review" ? 1 : 0),
+    0,
+  );
 
   return (
     <div className="flex h-full min-h-0 bg-bg-000 text-ink">
       <div className="flex w-[232px] flex-none bg-bg-100">
         <Sidebar
           active={navId(route)}
-          counts={{ sessions: activeSessions, approvals: pendingApprovals }}
+          counts={{ sessions: activeSessions, approvals: pendingApprovals, plans: planWaiting }}
           onNavigate={(id) => navigate({ name: id })}
           footer={
             <button

@@ -799,3 +799,166 @@ export function describeError(error: unknown): string {
   }
   return String(error);
 }
+
+// ---- Plans (ADR-022) ----
+
+export type PlanStatus =
+  "drafting" | "draft" | "active" | "paused" | "milestone_review" | "done" | "cancelled";
+export type StepStatus =
+  | "pending"
+  | "running"
+  | "with_you"
+  | "reviewing"
+  | "awaiting_merge"
+  | "merged"
+  | "conflict"
+  | "needs_you"
+  | "skipped"
+  | "cancelled";
+
+export interface Plan {
+  id: string;
+  projectId: string;
+  title: string;
+  sourcePath: string;
+  notes: string;
+  provider: ProviderInstallation["provider"];
+  status: PlanStatus;
+  statusReason: string | null;
+  maxParallel: number;
+  maxAutoRetries: number;
+  plannerSessionId: string | null;
+  baseCommit: string | null;
+  branchName: string | null;
+  worktreePath: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PlanMilestone {
+  id: string;
+  planId: string;
+  position: number;
+  name: string;
+  approvedAt: string | null;
+}
+
+export interface PlanStep {
+  id: string;
+  planId: string;
+  milestoneId: string;
+  position: number;
+  key: string;
+  title: string;
+  objective: string;
+  sections: string[];
+  constraints: string[];
+  acceptanceCriteria: string[];
+  dependsOn: string[];
+  taskId: string | null;
+  status: StepStatus;
+  statusReason: string | null;
+  autoRetriesUsed: number;
+  orchestratedSessionId: string | null;
+  snapshotCommit: string | null;
+  mergeCommit: string | null;
+  review: unknown;
+  updatedAt: string;
+}
+
+export interface PlanDetail extends Plan {
+  milestones: PlanMilestone[];
+  steps: PlanStep[];
+  /** Problems that keep a draft from being approved. */
+  problems: string[];
+  currentMilestoneId: string | null;
+}
+
+export interface StepOutline {
+  key: string;
+  title: string;
+  objective: string;
+  sections: string[];
+  constraints: string[];
+  acceptanceCriteria: string[];
+  dependsOn: string[];
+}
+
+export interface PlanOutline {
+  milestones: { name: string; steps: StepOutline[] }[];
+}
+
+export interface NewPlan {
+  projectId: string;
+  title: string;
+  sourcePath: string;
+  notes?: string;
+  provider?: ProviderInstallation["provider"];
+  maxParallel?: number;
+  maxAutoRetries?: number;
+}
+
+export function listPlans(): Promise<PlanDetail[]> {
+  return invoke<PlanDetail[]>("plan_list");
+}
+export function getPlan(planId: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_get", { planId });
+}
+export function createPlan(input: NewPlan): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_create", { input });
+}
+export function startPlanDrafting(planId: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_start_drafting", { planId });
+}
+export function savePlanSteps(planId: string, outline: PlanOutline): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_save_steps", { planId, outline });
+}
+export function approvePlan(planId: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_approve", { planId });
+}
+export function mergePlanStep(stepId: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_merge_step", { stepId });
+}
+export function resolvePlanConflict(stepId: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_resolve_conflict", { stepId });
+}
+export function skipPlanStep(stepId: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_skip_step", { stepId });
+}
+export function approvePlanMilestone(planId: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_approve_milestone", { planId });
+}
+export function setPlanPaused(planId: string, paused: boolean): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_set_paused", { planId, paused });
+}
+export function cancelPlan(planId: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_cancel", { planId });
+}
+
+export const TOPIC_PLAN_UPDATED = "aaop://plan-updated";
+
+export function onPlanUpdated(handler: (planId: string) => void): Promise<UnlistenFn> {
+  return listen<{ schemaVersion: 1; planId: string }>(TOPIC_PLAN_UPDATED, (e) => {
+    handler(e.payload.planId);
+  });
+}
+
+/** The plan's steps as an editable outline (what `plan_save_steps` takes). */
+export function outlineOf(plan: PlanDetail): PlanOutline {
+  return {
+    milestones: plan.milestones.map((m) => ({
+      name: m.name,
+      steps: plan.steps
+        .filter((s) => s.milestoneId === m.id)
+        .map((s) => ({
+          key: s.key,
+          title: s.title,
+          objective: s.objective,
+          sections: s.sections,
+          constraints: s.constraints,
+          acceptanceCriteria: s.acceptanceCriteria,
+          dependsOn: s.dependsOn,
+        })),
+    })),
+  };
+}

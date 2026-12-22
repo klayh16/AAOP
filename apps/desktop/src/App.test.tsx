@@ -53,6 +53,7 @@ describe("App", () => {
       "Overview",
       "Approvals",
       "Tasks",
+      "Plans",
       "Agent sessions",
       "Activity",
       "Projects",

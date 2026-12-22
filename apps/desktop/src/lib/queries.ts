@@ -24,6 +24,9 @@ import {
   onVerificationUpdated,
   onSessionUpdated,
   onTaskUpdated,
+  onPlanUpdated,
+  listPlans,
+  getPlan,
   type ApprovalFilter,
   type EventFilter,
   type SessionFilter,
@@ -49,8 +52,13 @@ export const keys = {
   observation: (projectId: string) => ["observation", projectId] as const,
   checkpoints: (taskId: string) => ["checkpoints", taskId] as const,
   presets: (projectId: string) => ["presets", projectId] as const,
+  plans: ["plans"] as const,
+  plan: (id: string) => ["plan", id] as const,
 };
 
+export const usePlans = () => useQuery({ queryKey: keys.plans, queryFn: listPlans });
+export const usePlan = (id: string | undefined) =>
+  useQuery({ queryKey: keys.plan(id ?? ""), queryFn: () => getPlan(id ?? ""), enabled: !!id });
 export const useDashboard = () => useQuery({ queryKey: keys.dashboard, queryFn: getDashboard });
 export const useProjects = () =>
   useQuery({ queryKey: keys.projects, queryFn: () => listProjects() });
@@ -153,6 +161,9 @@ export function subscribeLiveUpdates(client: QueryClient, delayMs = 150): () => 
         ["presets"],
         ["dashboard"],
       );
+    }),
+    onPlanUpdated((planId) => {
+      mark(["plans"], keys.plan(planId), ["tasks"], ["dashboard"]);
     }),
     onTaskUpdated((task) => {
       mark(

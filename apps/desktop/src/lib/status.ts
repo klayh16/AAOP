@@ -56,6 +56,20 @@ export const STATUS: Record<string, StatusInfo> = {
   completed: s("neutral", "ring-check", "Completed"),
   completed_unverified: s("unverified", "ring-check", "Completed · unverified"),
   accepted_manual: s("unverified", "ring-check", "Accepted manually"),
+  // Plans and their steps (ADR-022).
+  drafting: s("running", "spin", "Drafting"),
+  active: s("running", "half", "Active"),
+  paused: s("neutral", "pause", "Paused"),
+  milestone_review: s("approval", "alert", "Milestone review"),
+  done: s("success", "check", "Done"),
+  pending: s("neutral", "empty", "Pending"),
+  with_you: s("approval", "alert", "With you"),
+  reviewing: s("running", "half", "Reviewing"),
+  awaiting_merge: s("approval", "alert", "Ready to merge"),
+  merged: s("success", "check", "Merged"),
+  conflict: s("failed", "cross", "Conflict"),
+  needs_you: s("attention", "pause", "Needs you"),
+  skipped: s("neutral", "slash", "Skipped"),
   unknown: s("neutral", "question", "Unknown"),
 };
 

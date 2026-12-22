@@ -1,0 +1,79 @@
+import { useState } from "react";
+import { useApp } from "../../app/store";
+import { Button } from "../../components/aaop/Controls";
+import { EmptyState, QueryState } from "../../components/aaop/EmptyState";
+import { Spacer, Title } from "../../components/aaop/Layout";
+import { StatusBadge } from "../../components/aaop/Status";
+import type { PlanDetail as Plan } from "../../lib/api";
+import { usePlans } from "../../lib/queries";
+import { NewPlanDialog } from "./NewPlanDialog";
+import { PlanDetail, stepsNeedingYou } from "./PlanDetail";
+
+function PlanRow({ plan, selected }: { plan: Plan; selected: boolean }) {
+  const navigate = useApp((s) => s.navigate);
+  const merged = plan.steps.filter((s) => s.status === "merged").length;
+  const waiting = stepsNeedingYou(plan).length + (plan.status === "milestone_review" ? 1 : 0);
+  return (
+    <button
+      type="button"
+      className="flex w-full items-center gap-2 border-b border-line px-4 py-2.5 text-left hover:bg-bg-200 aria-[current=true]:bg-bg-200"
+      aria-current={selected ? "true" : undefined}
+      onClick={() => navigate({ name: "plans", planId: plan.id })}
+    >
+      <StatusBadge status={plan.status} iconOnly reason={plan.statusReason ?? undefined} />
+      <span className="body min-w-0 flex-1 truncate">{plan.title}</span>
+      {waiting ? (
+        <span className="ao-counter" aria-label={`${waiting} need you`}>
+          {waiting}
+        </span>
+      ) : null}
+      <span className="small text-ink-faint">
+        {plan.steps.length ? `${merged}/${plan.steps.length}` : "no steps"}
+      </span>
+    </button>
+  );
+}
+
+export function PlansPage({ planId }: { planId: string | undefined }) {
+  const plans = usePlans();
+  const [creating, setCreating] = useState(false);
+  const all = plans.data ?? [];
+  const selected = planId ?? all[0]?.id;
+  return (
+    <div className="flex min-h-0 flex-1">
+      <section
+        aria-label="Plan list"
+        className="flex min-w-0 flex-[0_1_420px] flex-col border-r border-line bg-bg-100"
+      >
+        <header className="flex h-12 flex-none items-center gap-2 border-b border-line px-4">
+          <Title>Plans</Title>
+          <Spacer />
+          <Button variant="primary" onClick={() => setCreating(true)}>
+            New plan
+          </Button>
+        </header>
+        <div className="min-h-0 flex-1 overflow-auto">
+          <QueryState query={plans} what="plans" />
+          {plans.data && all.length === 0 ? (
+            <EmptyState
+              title="No plans yet"
+              body="A plan turns a design document into milestones and steps that agents build one task at a time, with you approving each merge."
+              action={
+                <Button variant="primary" onClick={() => setCreating(true)}>
+                  New plan
+                </Button>
+              }
+            />
+          ) : null}
+          {all.map((p) => (
+            <PlanRow key={p.id} plan={p} selected={p.id === selected} />
+          ))}
+        </div>
+      </section>
+      <section aria-label="Plan" className="min-w-0 flex-1 overflow-auto">
+        {selected ? <PlanDetail planId={selected} /> : null}
+      </section>
+      <NewPlanDialog open={creating} onOpenChange={setCreating} />
+    </div>
+  );
+}

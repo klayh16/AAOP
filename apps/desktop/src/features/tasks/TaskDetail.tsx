@@ -38,6 +38,7 @@ import { AcceptDialog } from "./AcceptDialog";
 import { CheckpointPanel } from "./CheckpointPanel";
 import { CloseAfterCheckDialog } from "./CloseAfterCheckDialog";
 import { LaunchAgainDialog } from "./LaunchAgainDialog";
+import { PlanStepLine, useStepPlace } from "../plans/PlanStepLine";
 import { YourTurn } from "./YourTurn";
 import { DiffView } from "./DiffView";
 import { VerificationPanel, canRunVerification, useRunVerification } from "./VerificationPanel";
@@ -139,7 +140,10 @@ function TaskHeader({ task }: { task: TaskListItem }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [canRun, runChecks]);
   const [error, setError] = useState<string | null>(null);
-  const launchable = includes(LAUNCHABLE_TASK_STATUSES, task.status);
+  const place = useStepPlace(task.id);
+  // A pending plan step starts when its plan reaches it (ADR-022).
+  const launchable =
+    includes(LAUNCHABLE_TASK_STATUSES, task.status) && place?.step.status !== "pending";
   const relaunch = task.status !== "ready";
   const budgetLeft = task.budgetMaxAttempts === null || task.attemptsUsed < task.budgetMaxAttempts;
   const launch = useMutation({
@@ -215,6 +219,7 @@ function TaskHeader({ task }: { task: TaskListItem }) {
         ) : null}
       </div>
       <h2 className="title m-0">{task.title}</h2>
+      {place ? <PlanStepLine place={place} /> : null}
       <div className="small flex flex-wrap gap-4 text-ink-muted">
         <span>{task.projectName ?? "No project"}</span>
         <span>{providerName(task.provider)}</span>

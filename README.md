@@ -15,6 +15,14 @@ A local-first desktop command center for developers who run several AI coding ag
 - **Stalls:** AAOP suggests a stall (silence, or the same tool call three times in a row). It never applies one by itself.
 - Milestones 1–6 provide tasks and sessions, detached Claude Code sessions, per-task worktrees, the operational UI, tool approvals, verification bound to artifact fingerprints and observation of sessions started outside AAOP.
 
+**Plans (Milestone 9.1, ADR-022):**
+- **Plans** turn a design document in the repository into milestones and steps. Each step runs as a task in its own worktree.
+- A read-only planning agent proposes the steps, or you write them; you edit the list and approve it.
+- Steps start when the steps they depend on are merged, up to N at a time, from the plan branch `aaop/plan-…`.
+- AAOP finishes each turn so the checks run. You merge each checked step into the plan branch and approve each milestone.
+- A conflict stops at the merge; you can ask the step's agent to resolve it.
+- AAOP never touches your own branches: merging the plan branch into main is up to you.
+
 **Tasks are conversations (ADR-021):**
 - When the agent finishes a turn, the task shows **Your turn**. Send what it should do next (Claude Code continues the same conversation), or press **Finish task**.
 - Checks (verification presets) run only when you finish. Follow-ups do not count as new attempts.
