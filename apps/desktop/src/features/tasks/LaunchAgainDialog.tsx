@@ -1,3 +1,4 @@
+import { providerName } from "../../lib/providers";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -11,7 +12,8 @@ export function resumeBlocker(
   previous: AgentSession | undefined,
   providerCanResume: boolean,
 ): string | null {
-  if (!providerCanResume) return "This Claude Code version cannot resume from AAOP.";
+  if (!providerCanResume)
+    return `${providerName(task.provider)} cannot resume a session from AAOP in this version.`;
   if (!previous?.providerSessionId) return "There is no previous session to continue.";
   if (!["completed", "failed", "interrupted", "unknown"].includes(previous.status)) {
     return "The previous session has not ended.";
@@ -39,7 +41,9 @@ export function LaunchAgainDialog({
   const canResume = Boolean(
     providers.data?.some(
       (p) =>
-        p.provider === "claude_code" && p.capabilities.capabilities.resume_session === "supported",
+        p.provider === task.provider &&
+        p.availability === "available" &&
+        p.capabilities.capabilities.resume_session === "supported",
     ),
   );
   const blocker = resumeBlocker(task, previous, canResume);
@@ -105,7 +109,7 @@ export function LaunchAgainDialog({
                 </span>
                 <span className="small block text-ink-muted">
                   {blocker ??
-                    "Claude Code resumes the last session's conversation under a new session id, with your follow-up."}
+                    `${providerName(task.provider)} resumes the last session's conversation under a new session id, with your follow-up.`}
                 </span>
               </span>
             </label>

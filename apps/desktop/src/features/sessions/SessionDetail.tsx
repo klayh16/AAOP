@@ -1,3 +1,4 @@
+import { providerName } from "../../lib/providers";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { useApp } from "../../app/store";
@@ -138,7 +139,7 @@ function SessionBody({ session }: { session: SessionListItem }) {
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="title m-0">{session.title ?? "Untitled session"}</h1>
           <StatusBadge status={session.status} reason={session.statusReason} />
-          <Chip>Claude Code</Chip>
+          <Chip>{providerName(session.provider)}</Chip>
           <Chip>{session.origin === "managed" ? "Managed" : "Observed"}</Chip>
           {session.taskId ? null : <Chip title="Not linked to a task">Unassigned</Chip>}
           {session.modelName ? <Chip>{session.modelName}</Chip> : null}

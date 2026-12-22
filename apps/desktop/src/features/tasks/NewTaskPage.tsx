@@ -12,22 +12,8 @@ import {
   launchSession,
   type AcceptanceCriterion,
 } from "../../lib/api";
+import { EXPERIMENTAL_NOTE, MODES_BY_PROVIDER, PROVIDERS, providerName } from "../../lib/providers";
 import { usePresets, useProjects, useProviders, useWorktreeSetup } from "../../lib/queries";
-
-/** Modes AAOP accepts for managed sessions; `bypassPermissions` is never offered. */
-const MODES: { value: string; label: string; bridge?: boolean }[] = [
-  {
-    value: "manual",
-    label: "Ask me: anything not allowed waits for my decision in AAOP",
-    bridge: true,
-  },
-  { value: "dontAsk", label: "Don't ask: deny anything not allowed" },
-  {
-    value: "acceptEdits",
-    label: "Accept edits: file edits allowed, other tools denied unless allowed",
-  },
-  { value: "plan", label: "Plan only: no changes" },
-];
 
 const TIMEOUTS: { seconds: number; label: string }[] = [
   { seconds: 60, label: "1 minute" },
@@ -48,6 +34,7 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
   const [constraints, setConstraints] = useState<string[]>([""]);
   const [criteria, setCriteria] = useState<AcceptanceCriterion[]>([]);
   const [modeChoice, setMode] = useState<string | null>(null);
+  const [providerChoice, setProviderChoice] = useState<string | null>(null);
   const [approvalTimeout, setApprovalTimeout] = useState(600);
   const [allowed, setAllowed] = useState<string[]>([]);
   const [denied, setDenied] = useState<string[]>([]);
@@ -56,9 +43,19 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
 
   const effectiveProject = projectId || projects.data?.[0]?.id || "";
   const project = projects.data?.find((p) => p.id === effectiveProject);
-  const provider = providers.data?.find((p) => p.availability === "available");
-  const bridge = bridgeAvailable(provider);
-  const mode = modeChoice ?? (bridge ? "manual" : "dontAsk");
+  // One available installation per provider, in display order.
+  const available = (["claude_code", "codex", "gemini_cli"] as const)
+    .map((id) => providers.data?.find((p) => p.provider === id && p.availability === "available"))
+    .filter((p): p is NonNullable<typeof p> => p !== undefined);
+  const provider = available.find((p) => p.provider === providerChoice) ?? available[0];
+  const providerId = provider?.provider ?? "claude_code";
+  const isClaude = providerId === "claude_code";
+  const bridge = isClaude && bridgeAvailable(provider);
+  const modes = (MODES_BY_PROVIDER[providerId] ?? []).filter((m) => !m.bridge || bridge);
+  const mode =
+    modeChoice && modes.some((m) => m.value === modeChoice)
+      ? modeChoice
+      : (modes[0]?.value ?? "dontAsk");
   const maxAttempts = attempts.trim() === "" ? null : Number(attempts);
   const attemptsValid = maxAttempts === null || (Number.isInteger(maxAttempts) && maxAttempts >= 1);
   const criteriaComplete = criteria.every((c) => c.description.trim() !== "");
@@ -75,11 +72,12 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
         acceptanceCriteria: criteria.filter((c) => c.description.trim()),
         permissionPolicy: {
           mode,
-          allowedTools: allowed,
-          disallowedTools: denied,
+          allowedTools: isClaude ? allowed : [],
+          disallowedTools: isClaude ? denied : [],
           approvalTimeoutSeconds: approvalTimeout,
         },
         budgetMaxAttempts: maxAttempts,
+        provider: providerId,
       });
       if (andLaunch && effectiveProject) {
         try {
@@ -285,7 +283,28 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
               </div>
             </fieldset>
             <fieldset className="m-0 flex flex-col gap-3 rounded-lg border border-line bg-bg-100 p-4">
-              <legend className="heading px-1">Permissions</legend>
+              <legend className="heading px-1">Agent and permissions</legend>
+              <Field label="Agent" htmlFor="t-provider">
+                <select
+                  id="t-provider"
+                  className="ao-field"
+                  value={providerId}
+                  onChange={(e) => {
+                    setProviderChoice(e.target.value);
+                    setMode(null);
+                  }}
+                >
+                  {available.map((p) => (
+                    <option key={p.id} value={p.provider}>
+                      {providerName(p.provider)} {p.version ?? ""}
+                      {PROVIDERS[p.provider].experimental ? " (experimental)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              {provider && PROVIDERS[provider.provider].experimental ? (
+                <p className="small m-0 text-ink-muted">{EXPERIMENTAL_NOTE}</p>
+              ) : null}
               <Field label="Mode" htmlFor="t-mode">
                 <select
                   id="t-mode"
@@ -293,7 +312,7 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
                   value={mode}
                   onChange={(e) => setMode(e.target.value)}
                 >
-                  {MODES.filter((m) => !m.bridge || bridge).map((m) => (
+                  {modes.map((m) => (
                     <option key={m.value} value={m.value}>
                       {m.label}
                     </option>
@@ -317,22 +336,28 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
                   </select>
                 </Field>
               ) : null}
-              <ToolList
-                label="Always allowed"
-                values={allowed}
-                onChange={setAllowed}
-                placeholder="Read, Edit, Bash(pnpm test:*)"
-              />
-              <ToolList
-                label="Always denied"
-                values={denied}
-                onChange={setDenied}
-                placeholder="Bash(git push:*)"
-              />
+              {isClaude ? (
+                <>
+                  <ToolList
+                    label="Always allowed"
+                    values={allowed}
+                    onChange={setAllowed}
+                    placeholder="Read, Edit, Bash(pnpm test:*)"
+                  />
+                  <ToolList
+                    label="Always denied"
+                    values={denied}
+                    onChange={setDenied}
+                    placeholder="Bash(git push:*)"
+                  />
+                </>
+              ) : null}
               <p className="small m-0 text-ink-faint">
-                {bridge
-                  ? "Tools on the allow list run without asking. Anything else waits for you in Approvals; if AAOP is closed or nobody answers in time, it is denied."
-                  : "This Claude Code version cannot ask AAOP for permission, so tools that need it and are not allowed here are denied."}
+                {!isClaude
+                  ? `${providerName(providerId)} cannot ask AAOP for permission, so approvals do not apply; the mode above is the boundary.`
+                  : bridge
+                    ? "Tools on the allow list run without asking. Anything else waits for you in Approvals; if AAOP is closed or nobody answers in time, it is denied."
+                    : "This Claude Code version cannot ask AAOP for permission, so tools that need it and are not allowed here are denied."}
               </p>
             </fieldset>
             <div className="grid gap-4" style={{ gridTemplateColumns: "repeat(3, minmax(0,1fr))" }}>
@@ -359,8 +384,8 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
                 <Check ok={criteriaComplete}>Every criterion has a description</Check>
                 <Check ok={Boolean(provider)}>
                   {provider
-                    ? `Claude Code ${provider.version ?? ""} available`
-                    : "Claude Code not found (see Settings)"}
+                    ? `${providerName(provider.provider)} ${provider.version ?? ""} available`
+                    : "No agent CLI found (see Settings)"}
                 </Check>
                 {criteria.length === 0 || criteria.some((c) => c.verification !== "command") ? (
                   <li className="flex gap-2">
@@ -370,7 +395,13 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
                 ) : null}
               </ul>
             </section>
-            {project ? <OnLaunch projectId={project.id} isGit={project.isGit} /> : null}
+            {project ? (
+              <OnLaunch
+                projectId={project.id}
+                isGit={project.isGit}
+                agent={providerName(providerId)}
+              />
+            ) : null}
           </aside>
         </div>
       </div>
@@ -387,7 +418,15 @@ function Check({ ok, children }: { ok: boolean; children: ReactNode }) {
   );
 }
 
-function OnLaunch({ projectId, isGit }: { projectId: string; isGit: boolean }) {
+function OnLaunch({
+  projectId,
+  isGit,
+  agent,
+}: {
+  projectId: string;
+  isGit: boolean;
+  agent: string;
+}) {
   const setup = useWorktreeSetup(projectId);
   const presets = usePresets(projectId);
   return (
@@ -407,11 +446,11 @@ function OnLaunch({ projectId, isGit }: { projectId: string; isGit: boolean }) {
                 Run <span className="mono-small">{[c.executable, ...c.args].join(" ")}</span>
               </li>
             ))}
-            <li>Start Claude Code in that worktree</li>
+            <li>Start {agent} in that worktree</li>
           </>
         ) : (
           <>
-            <li>Start Claude Code in the project folder (not a Git repository: no worktree)</li>
+            <li>Start {agent} in the project folder (not a Git repository: no worktree)</li>
             <li>Only one session can run in this project at a time</li>
           </>
         )}

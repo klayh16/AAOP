@@ -1,3 +1,4 @@
+import { providerName } from "../../lib/providers";
 import type { KeyboardEvent } from "react";
 import type { SessionListItem, TaskListItem } from "../../lib/api";
 import { ago, duration, shortId } from "../../lib/format";
@@ -92,7 +93,7 @@ export function SessionRow({
         role="row"
         tabIndex={0}
         aria-selected={selected ? "true" : undefined}
-        title={`Claude Code · ${session.modelName ?? "model unknown"} · last activity ${ago(session.lastActivityAt ?? session.createdAt)} ago`}
+        title={`${providerName(session.provider)} · ${session.modelName ?? "model unknown"} · last activity ${ago(session.lastActivityAt ?? session.createdAt)} ago`}
         {...activate(onOpen)}
       >
         <StatusBadge status={session.status} reason={session.statusReason} iconOnly plain />
@@ -129,7 +130,7 @@ export function SessionRow({
         </span>
       </div>
       <div className="ao-row-flex">
-        <span className="ao-chip">Claude Code</span>
+        <span className="ao-chip">{providerName(session.provider)}</span>
         <span className="ao-chip">{session.origin === "managed" ? "Managed" : "Observed"}</span>
       </div>
       <div className="ao-cell">{session.modelName ?? "—"}</div>

@@ -23,6 +23,7 @@ pub const KNOWN_FLAGS: &[&str] = &[
     "--sandbox",
     "--skip-git-repo-check",
     "--model",
+    "--config",
 ];
 pub const REQUIRED_FLAGS: &[&str] = &["--json", "--sandbox"];
 
@@ -142,6 +143,11 @@ pub fn build_args(
         "--sandbox".into(),
         sandbox(request.permission_policy.mode.as_deref())?.into(),
     ];
+    // `exec` cannot show an approval prompt. With a user config that asks a human, Codex
+    // 0.179.0 warns and suggests this override (seen in a real run); the sandbox is the boundary.
+    if has("--config") {
+        args.extend(["--config".into(), "approval_policy=\"never\"".into()]);
+    }
     // AAOP runs Codex in its worktree or, for non-Git projects, in place.
     if has("--skip-git-repo-check") {
         args.push("--skip-git-repo-check".into());
@@ -245,6 +251,8 @@ mod tests {
                 "--json",
                 "--sandbox",
                 "workspace-write",
+                "--config",
+                "approval_policy=\"never\"",
                 "--skip-git-repo-check",
                 "do it"
             ]

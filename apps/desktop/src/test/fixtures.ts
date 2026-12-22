@@ -42,6 +42,7 @@ export function task(overrides: Partial<TaskListItem> = {}): TaskListItem {
     stallSuggestedAt: null,
     stallReason: null,
     stallDismissedAt: null,
+    provider: "claude_code",
     projectName: "web-app",
     primarySession: null,
     sessionCount: 0,

@@ -120,6 +120,7 @@ export interface Task extends TaskContract {
   stallSuggestedAt: string | null;
   stallReason: "silence" | "repeat" | null;
   stallDismissedAt: string | null;
+  provider: ProviderInstallation["provider"];
 }
 
 /** Omitted optional fields take the Rust defaults. */
@@ -134,6 +135,8 @@ export interface NewTask extends Pick<TaskContract, "title" | "objective"> {
   budgetMaxDurationSeconds?: number | null;
   budgetMaxCostUsd?: number | null;
   permissionPolicy?: Partial<PermissionPolicy>;
+  /** The agent CLI to run on; Claude Code when omitted. */
+  provider?: ProviderInstallation["provider"];
 }
 
 export interface TaskFilter {
@@ -265,8 +268,14 @@ export interface ProviderInstallation {
   updatedAt: string;
 }
 
-export function detectProviders(path?: string): Promise<ProviderInstallation[]> {
-  return invoke<ProviderInstallation[]>("provider_detect_installations", { path: path ?? null });
+export function detectProviders(
+  path?: string,
+  provider?: ProviderInstallation["provider"],
+): Promise<ProviderInstallation[]> {
+  return invoke<ProviderInstallation[]>("provider_detect_installations", {
+    path: path ?? null,
+    provider: provider ?? null,
+  });
 }
 
 export function listProviders(): Promise<ProviderInstallation[]> {

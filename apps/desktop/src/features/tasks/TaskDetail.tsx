@@ -33,6 +33,7 @@ import {
   useTaskEvents,
 } from "../../lib/queries";
 import { LAUNCHABLE_TASK_STATUSES, includes } from "../../lib/status";
+import { providerName } from "../../lib/providers";
 import { AcceptDialog } from "./AcceptDialog";
 import { CheckpointPanel } from "./CheckpointPanel";
 import { CloseAfterCheckDialog } from "./CloseAfterCheckDialog";
@@ -215,6 +216,7 @@ function TaskHeader({ task }: { task: TaskListItem }) {
       <h2 className="title m-0">{task.title}</h2>
       <div className="small flex flex-wrap gap-4 text-ink-muted">
         <span>{task.projectName ?? "No project"}</span>
+        <span>{providerName(task.provider)}</span>
         {task.branchName ? <span className="mono-small">{task.branchName}</span> : null}
         {task.baseRef ? (
           <span className="mono-small text-ink-faint">base {task.baseRef.slice(0, 7)}</span>
@@ -493,7 +495,7 @@ function TaskSessions({ task }: { task: TaskListItem }) {
     return (
       <EmptyState
         title="No sessions yet"
-        body="Launch the task to start Claude Code in its worktree."
+        body={`Launch the task to start ${providerName(task.provider)} in its worktree.`}
       />
     );
   }

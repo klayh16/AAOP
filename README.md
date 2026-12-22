@@ -15,7 +15,13 @@ A local-first desktop command center for developers who run several AI coding ag
 - **Stalls:** AAOP suggests a stall (silence, or the same tool call three times in a row). It never applies one by itself.
 - Milestones 1–6 provide tasks and sessions, detached Claude Code sessions, per-task worktrees, the operational UI, tool approvals, verification bound to artifact fingerprints and observation of sessions started outside AAOP.
 
-Next: Milestone 8 (Codex and Gemini providers) is phase 2. See §19 of the design.
+**Milestone 8 (phase 2), experimental:**
+- Tasks can run on **Codex CLI** (`codex exec --json`, sandboxed in the task's worktree) or **Gemini CLI** (headless `stream-json`), as well as Claude Code. Choose the agent when you create a task; Settings detects all three.
+- Both new providers use the same sessions, timeline, verification, recovery and checkpoints.
+- Approvals, observer hooks and resume remain Claude Code only.
+- **Not verified with a live run:** no Codex or Gemini account was available. The adapters follow the official docs and source schemas, plus real probe and "not logged in" output. See `docs/provider-notes/codex.md` and `gemini-cli.md` for what remains to check.
+
+Next: verify Codex and Gemini with signed-in runs, then Milestone 9 (multi-agent orchestration, not part of the MVP). See §19 of the design.
 
 For tests and demos, a debug build reads `AAOP_DATA_DIR` to use a separate data folder; release builds ignore it.
 

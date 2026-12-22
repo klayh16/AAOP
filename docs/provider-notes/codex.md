@@ -8,6 +8,8 @@ Installed for Milestone 8: `@openai/codex` **0.179.0** (npm global under Node 24
 - `codex --version` prints `codex-cli 0.179.0`. `codex exec --help` lists `--json`, `-C/--cd`, `-s/--sandbox {read-only, workspace-write, danger-full-access}`, `--skip-git-repo-check`, `--ephemeral`, and the `resume` / `fork` subcommands. Fixture: `src-tauri/src/providers/codex/fixtures/exec-help-0.179.0.txt`.
 - `codex exec --json -s workspace-write "Say hi"` with an expired login printed JSONL (`thread.started` with `thread_id`, `turn.started`, `error`, `turn.failed`) and exited 1. stderr carried login errors. Fixture: `not-logged-in-0.179.0.jsonl`.
 - With stdin not closed, exec prints "Reading additional input from stdin". AAOP launches with stdin = null.
+- Launched by AAOP (real run, expired login), stderr warned: "This thread is configured to ask a human for approval. `codex exec` runs non-interactively…". It suggested `--config 'approval_policy="never"'` to disable prompts. AAOP now passes `--config approval_policy="never"`, so the sandbox is the boundary. Codex's stderr is verbose tracing; it is kept as `provider.stderr` events.
+- Probing and launching work from the GUI app: AAOP puts the nvm `bin` folder (where `node` is) first on PATH.
 
 ## From the published sources (not verified live)
 - Events, from `codex-rs/exec/src/exec_events.rs` on main (read 2026-12-22):
