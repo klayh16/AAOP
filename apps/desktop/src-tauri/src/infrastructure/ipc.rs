@@ -19,14 +19,25 @@ use crate::error::{AppError, AppResult};
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Larger messages are refused (a tool input is a few KB; whole-file writes are bounded too).
 pub const MAX_MESSAGE_BYTES: u64 = 256 * 1024;
+/// Observation messages are smaller: the hook helper trims large fields before sending.
+pub const MAX_OBSERVATION_BYTES: usize = 64 * 1024;
 /// macOS limits socket paths to 104 bytes.
 pub const MAX_SOCKET_PATH: usize = 100;
 
-/// Sent by `aaop-permission-mcp`.
+/// Sent by the helpers: `aaop-permission-mcp` asks, the hook helper only reports.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HelperMessage {
     PermissionRequest(PermissionRequest),
+    Observation(Observation),
+}
+
+/// One Claude Code hook payload, forwarded as received (large fields trimmed). Fire and forget:
+/// AAOP sends no reply.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Observation {
+    pub version: u32,
+    pub payload: serde_json::Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78,6 +89,13 @@ pub trait PermissionHandler: Send + Sync + 'static {
     fn handle(&self, request: PermissionRequest) -> Decision;
 }
 
+/// Receives hook observations. Must not block for long: the helper does not wait.
+pub trait ObservationHandler: Send + Sync + 'static {
+    fn observe(&self, observation: Observation);
+    /// A message was refused before parsing (too large or malformed).
+    fn rejected(&self, _reason: &'static str) {}
+}
+
 pub struct IpcServer {
     path: PathBuf,
     stop: Arc<AtomicBool>,
@@ -121,6 +139,15 @@ impl Drop for IpcServer {
 /// Binds the socket (replacing a stale one) with owner-only permissions and serves requests on
 /// background threads.
 pub fn serve(path: &Path, handler: Arc<dyn PermissionHandler>) -> AppResult<IpcServer> {
+    serve_with(path, handler, None)
+}
+
+/// Like [`serve`], also accepting hook observations when an observer is given.
+pub fn serve_with(
+    path: &Path,
+    handler: Arc<dyn PermissionHandler>,
+    observer: Option<Arc<dyn ObservationHandler>>,
+) -> AppResult<IpcServer> {
     if path.as_os_str().len() > MAX_SOCKET_PATH {
         return Err(AppError::Internal(format!(
             "socket path is too long for macOS: {}",
@@ -158,9 +185,10 @@ pub fn serve(path: &Path, handler: Arc<dyn PermissionHandler>) -> AppResult<IpcS
                         open.insert(id, clone);
                     }
                     let handler = Arc::clone(&handler);
+                    let observer = observer.clone();
                     let registry = Arc::clone(&registry);
                     std::thread::spawn(move || {
-                        serve_connection(&stream, handler.as_ref());
+                        serve_connection(&stream, handler.as_ref(), observer.as_deref());
                         if let Ok(mut open) = registry.lock() {
                             open.remove(&id);
                         }
@@ -189,7 +217,11 @@ fn same_user(stream: &UnixStream) -> bool {
     }
 }
 
-fn serve_connection(stream: &UnixStream, handler: &dyn PermissionHandler) {
+fn serve_connection(
+    stream: &UnixStream,
+    handler: &dyn PermissionHandler,
+    observer: Option<&dyn ObservationHandler>,
+) {
     let _ = stream.set_nonblocking(false);
     if !same_user(stream) {
         return;
@@ -201,9 +233,24 @@ fn serve_connection(stream: &UnixStream, handler: &dyn PermissionHandler) {
     let mut line = String::new();
     let read = BufReader::new(read_half.take(MAX_MESSAGE_BYTES + 1)).read_line(&mut line);
     if read.is_err() || line.len() as u64 > MAX_MESSAGE_BYTES || !line.ends_with('\n') {
+        if let Some(observer) = observer {
+            observer.rejected("message too large or incomplete");
+        }
         return;
     }
     let reply = match serde_json::from_str::<HelperMessage>(&line) {
+        Ok(HelperMessage::Observation(observation)) => {
+            if let Some(observer) = observer {
+                if line.len() > MAX_OBSERVATION_BYTES {
+                    observer.rejected("observation too large");
+                } else if observation.version != PROTOCOL_VERSION {
+                    observer.rejected("helper version does not match");
+                } else {
+                    observer.observe(observation);
+                }
+            }
+            return;
+        }
         Ok(HelperMessage::PermissionRequest(request)) if request.version == PROTOCOL_VERSION => {
             handler.handle(request)
         }
@@ -218,6 +265,21 @@ fn serve_connection(stream: &UnixStream, handler: &dyn PermissionHandler) {
         let _ = stream.write_all(format!("{text}\n").as_bytes());
         let _ = stream.flush();
     }
+}
+
+/// Client side of the hook helper: send one observation and close. Short timeouts so a hook
+/// never holds Claude Code up.
+pub fn send_observation(
+    path: &Path,
+    observation: &Observation,
+    timeout: Duration,
+) -> std::io::Result<()> {
+    let mut stream = UnixStream::connect(path)?;
+    stream.set_write_timeout(Some(timeout))?;
+    let text = serde_json::to_string(&HelperMessage::Observation(observation.clone()))
+        .map_err(std::io::Error::other)?;
+    stream.write_all(format!("{text}\n").as_bytes())?;
+    stream.flush()
 }
 
 /// Client side, used by the helper: one request, one reply. `None` when the connection broke

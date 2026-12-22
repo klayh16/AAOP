@@ -114,7 +114,26 @@ Every payload keeps `provider_event_type`. The database stores only what the UI 
   - with AAOP quit: the helper could not connect and denied at once with "the AAOP app is not running". The agent continued and did not hang. After reopening, AAOP recorded the denial as `app_unavailable` from the session log.
 - A socket file left by a killed app is harmless: connecting fails and the helper denies. The next start replaces it.
 
+## Milestone 6 observer hooks (2026-12-22, CLI 2.1.354)
+
+Source: the official Hooks reference (code.claude.com/docs/en/hooks) and settings page, checked with the installed CLI.
+- `.claude/settings.local.json` is the "project local" level. Hook entries from all levels are merged, not replaced. Claude Code reloads settings when the file changes.
+- Exec form works: `{"type":"command","command":"<absolute path>","args":[...]}` runs the executable with no shell. `async: true` runs the hook in the background.
+- **Hooks fire in `claude -p`**, with no trust prompt for project-local hooks. One run delivered `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` and `SessionEnd`.
+- Payload fields seen:
+  - all events: `session_id`, `cwd`, `transcript_path`, `hook_event_name`;
+  - most events: `prompt_id`, `permission_mode`;
+  - tool events: `tool_name`, `tool_input`, `tool_use_id`, `model`; `PostToolUse` adds `tool_response` and `duration_ms`;
+  - `Stop`: `last_assistant_message`, `stop_hook_active`;
+  - `SessionEnd`: `reason`;
+  - `SessionStart`: `source`.
+- **Non-blocking**, same prompt each time, 8.2 s baseline:
+  - a hook command that sleeps 20 s: run took 8.4 s, `success`;
+  - a hook command path that does not exist: 7.9 s, `success`.
+- Async hook processes outlive the session (the `sleep 20` kept running after `claude` exited). The AAOP helper exits within about 1 s.
+- Async hooks run concurrently, so delivery order is not event order. The helper timestamps events (`aaop_observed_at`), and AAOP uses `prompt_id` to keep a late tool event from reopening a finished turn.
+- A hand-made `settings.local.json` is not ignored by Git unless the global excludes already list it. Claude Code adds `**/.claude/settings.local.json` to the global excludes only when it creates the file itself. AAOP adds the path to `.git/info/exclude` when needed.
+
 ## Still open
 
-- Hook events inside `-p` sessions (managed/observed dedupe, Milestone 6).
 - Behavior of `--permission-prompt-tool` when the helper process itself dies mid-request.

@@ -1,6 +1,7 @@
 //! Claude Code adapter (TDS §7.5). Verified against CLI 2.1.353; see
 //! `docs/provider-notes/claude-code.md`.
 
+pub mod hook_helper;
 mod launch;
 mod parser;
 pub mod permission_mcp;
@@ -14,7 +15,9 @@ use super::{LaunchRequest, ParsedEvent, ParsedLine, ProbeResult, ProviderAdapter
 use crate::domain::session::Provider;
 use crate::error::AppResult;
 
-pub use probe::{BRIDGE_MIN_VERSION, bridge_supported_by, candidate_paths};
+pub use probe::{
+    BRIDGE_MIN_VERSION, HOOKS_MIN_VERSION, bridge_supported_by, candidate_paths, hooks_supported_by,
+};
 
 pub struct ClaudeCodeAdapter;
 

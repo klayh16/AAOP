@@ -98,10 +98,10 @@ impl SessionStatus {
             ),
             SessionOrigin::Observed | SessionOrigin::Imported => matches!(
                 (self, to),
-                (S::Discovering, S::Running)
+                (S::Discovering, S::Running | S::Idle | S::Completed)
                     | (S::Running, S::Idle | S::Unknown | S::Completed)
                     | (S::Idle, S::Running | S::Completed)
-                    | (S::Unknown, S::Running | S::Completed)
+                    | (S::Unknown, S::Running | S::Idle | S::Completed)
             ),
         }
     }
@@ -212,6 +212,10 @@ mod tests {
     fn observed_edges() -> Vec<(SessionStatus, SessionStatus)> {
         vec![
             (S::Discovering, S::Running),
+            // Hooks installed mid-session: the first event seen can end a turn or the session.
+            (S::Discovering, S::Idle),
+            (S::Discovering, S::Completed),
+            (S::Unknown, S::Idle),
             (S::Running, S::Idle),
             (S::Idle, S::Running),
             (S::Running, S::Unknown),

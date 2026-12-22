@@ -61,6 +61,32 @@ fn run_ok(cwd: &Path, args: &[&str], timeout: Duration) -> AppResult<String> {
     Ok(out.stdout)
 }
 
+/// Whether `relative` is ignored by Git in `repo` (`.gitignore`, `info/exclude` or the global
+/// excludes file).
+pub fn is_ignored(repo: &Path, relative: &str) -> AppResult<bool> {
+    let out = run(
+        repo,
+        &["check-ignore", "-q", "--", relative],
+        Duration::from_secs(10),
+    )?;
+    Ok(out.success)
+}
+
+/// The repository's `info/exclude` path (works in linked worktrees too).
+pub fn exclude_file(repo: &Path) -> AppResult<std::path::PathBuf> {
+    let path = run_ok(
+        repo,
+        &["rev-parse", "--git-path", "info/exclude"],
+        Duration::from_secs(10),
+    )?;
+    let path = std::path::PathBuf::from(path.trim());
+    Ok(if path.is_absolute() {
+        path
+    } else {
+        repo.join(path)
+    })
+}
+
 pub fn head(repo: &Path) -> AppResult<String> {
     Ok(run_ok(repo, &["rev-parse", "HEAD"], QUICK)?
         .trim()

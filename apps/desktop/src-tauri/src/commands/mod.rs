@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod approvals;
+pub mod observation;
 pub mod projects;
 pub mod providers;
 pub mod sessions;

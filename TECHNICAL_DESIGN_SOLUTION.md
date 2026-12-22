@@ -22,6 +22,16 @@
 - UI design recorded (§13.0): design system and app screens, provisionally approved; to be reviewed again against the implementation.
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
+- Milestone 6 implementation notes (§7.5 external observation):
+  - Hooks go in `.claude/settings.local.json`, the project-local file. When it is not ignored by Git, the install adds it to `.git/info/exclude`, which is local and never committed. Install, repair and uninstall each show the exact before/after text first, and are refused if the file changed since that preview.
+  - Events installed:
+    - with matcher `*`: `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `SubagentStop`;
+    - without matcher: `UserPromptSubmit`, `Stop`, `SessionEnd`.
+  - Verified on CLI 2.1.354: hooks fire in `claude -p` without a trust prompt. A slow or missing helper does not slow Claude Code down.
+  - Task worktrees contain only tracked files, so project-local hooks do not fire inside managed sessions in Git projects. In non-Git projects they do: those events join the managed session by `provider_session_id` with `source = hook` and never change its state.
+  - Limits: 64 KB per observation message, 20 events/s per session (burst 200). Dropped events are counted. A `running` observed session with no events for 10 minutes goes `unknown`; `idle` never does.
+  - New observed edges (§6.2): `discovering → idle | completed` and `unknown → idle`, for hooks installed in the middle of a session.
+  - New commands: `observation_status`, `observation_preview`, `observation_apply`, `observation_diagnostics`.
 - Milestone 5 implementation notes (§11):
   - Every preset of a project applies to every task of that project. Only `required` presets decide success; the others are informational.
   - The fingerprint is SHA-256 over `HEAD`, `git diff --binary HEAD` and each untracked, non-ignored file (files over 5 MB are hashed by size and mtime and flagged `partial`). Non-Git projects use a bounded folder walk.
@@ -341,6 +351,7 @@ Start with one task contract, one provider, one managed session, durable state, 
 | ADR-016 | Local helper IPC over a `0600` Unix domain socket | Simpler and safer than loopback TCP + bearer token; no credential to store or leak | Socket lives in app-data; receiver checks peer UID; shared by hook helper and permission helper. Windows needs a named-pipe equivalent later |
 | ADR-017 | Tailwind CSS + shadcn/ui themed from the AAOP design system tokens | Accessible primitives (Radix) without a heavy component framework; the design system already defines tokens and component anatomy | `tokens.json` from the design system is the single source of colour, type, spacing and radius, mapped to CSS variables for both themes; shadcn components are copied into the repo and restyled, never used with default styling. See `docs/adr/0017-ui-stack.md` |
 | ADR-018 | The permission helper is the AAOP app binary run in helper mode | No separate sidecar to bundle, sign and keep in version step with the app; Claude Code starts it from the per-session MCP config | `aaop-desktop --aaop-permission-mcp --socket … --session … --timeout-seconds …` serves MCP on stdio and opens no window. See `docs/adr/0018-permission-helper-binary.md` |
+| ADR-019 | The observer hook helper is the AAOP app binary run with `--aaop-hook` | Same reasons as ADR-018; one binary, one protocol version | Exec-form `async` command hooks in `.claude/settings.local.json`; the helper always exits 0 and prints nothing. See `docs/adr/0019-hook-helper-binary.md` |
 
 ### 3.1 Technology baseline
 
@@ -400,7 +411,7 @@ flowchart TB
 
     subgraph Helpers[AAOP-owned helper executables]
       PERMMCP[aaop-permission-mcp - MCP stdio]
-      HOOK[agentops-hook]
+      HOOK[aaop hook helper]
     end
 
     CLAUDE[Claude Code CLI - detached process]
@@ -495,7 +506,7 @@ A fresh worktree contains only tracked files: no `node_modules`, `.env`, build c
 
 #### Local IPC receiver
 
-Listens on a `0600` Unix domain socket in app-data (ADR-016). Accepts only typed messages from AAOP-owned helpers: permission requests (from `aaop-permission-mcp`) and observation events (from `agentops-hook`, Milestone 6).
+Listens on a `0600` Unix domain socket in app-data (ADR-016). Accepts only typed messages from AAOP-owned helpers: permission requests (from `aaop-permission-mcp`) and observation events (from the hook helper, the app binary with `--aaop-hook`, ADR-019; Milestone 6).
 
 #### Persistence
 
@@ -961,10 +972,13 @@ stateDiagram-v2
 stateDiagram-v2
   [*] --> discovering: first hook event
   discovering --> running: activity event
+  discovering --> idle: first event seen ends a turn
+  discovering --> completed: session end event
   running --> idle: turn finished
   idle --> running: new prompt
   running --> unknown: no event for N minutes mid-turn
   unknown --> running: events resume
+  unknown --> idle: turn finished event
   unknown --> completed: session end event
   idle --> completed: session end event
   running --> completed: session end event
@@ -1174,9 +1188,9 @@ Rules:
 
 #### Claude Code external observation (opt-in)
 
-A later adapter feature may install project-local observer command hooks in Claude Code settings. The implementation should use an AAOP-owned `agentops-hook` helper rather than embedding an authentication token in a project settings file. Current Claude Code documentation describes lifecycle/tool hook events and supports command hooks for `SessionStart`; handler-type support varies by event. For observer-only hooks:
+A later adapter feature may install project-local observer command hooks in Claude Code settings. The implementation uses an AAOP-owned hook helper (the app binary in hook mode, ADR-019) rather than embedding an authentication token in a project settings file. Current Claude Code documentation describes lifecycle/tool hook events and supports command hooks for `SessionStart`; handler-type support varies by event. For observer-only hooks:
 
-- Use command hooks through an AAOP-owned `agentops-hook` helper executable. The helper reads the provider's JSON stdin payload and forwards it to the local runtime over the Unix socket; it needs no credential because the socket is user-private.
+- Use command hooks through the AAOP-owned hook helper (ADR-019), in exec form (`command` + `args`, no shell). The helper reads the provider's JSON stdin payload and forwards it to the local runtime over the Unix socket; it needs no credential because the socket is user-private.
 - Use only event types and hook handler types explicitly supported by the detected Claude Code version. For example, the current Hooks Reference documents `SessionStart` as supporting command and MCP-tool hooks, not HTTP hooks; do not configure an HTTP handler for it.
 - Never install a policy hook that blocks tool execution unless the user explicitly enables a policy feature. Observer hooks must return quickly and make no allow/deny decision.
 - Set a short timeout and configure non-blocking failure behavior where the provider version supports it. Verify the failure semantics for each event type; do not assume all hook events have identical behavior.
@@ -1204,7 +1218,7 @@ App-server protocol evolution must be isolated inside `CodexAdapter`. Include an
 
 Evaluate documented headless mode with `--output-format stream-json` and its hook system. The documentation exposes JSONL events such as session initialization, messages, tool use/results, errors and final result, as well as session resume/list capabilities in the CLI reference.
 
-Gemini CLI hook configuration uses command hooks with JSON input/output. If external-session telemetry is implemented, reuse the AAOP-owned `agentops-hook` helper executable to read stdin JSON and forward a normalized event to the local runtime. Do not assume Gemini hooks support the same HTTP hook type as Claude Code.
+Gemini CLI hook configuration uses command hooks with JSON input/output. If external-session telemetry is implemented, reuse the AAOP-owned hook helper (ADR-019) to read stdin JSON and forward a normalized event to the local runtime. Do not assume Gemini hooks support the same HTTP hook type as Claude Code.
 
 ### 7.8 Provider capability matrix (initial planning)
 
@@ -1217,7 +1231,7 @@ This is a planning baseline, not a guarantee for every installed version. Probe 
 | Resume | CLI resume options; probe exact version | `codex exec resume` / app-server thread resume | CLI resume by session id |
 | Tool lifecycle telemetry | Hooks and structured stream, depending on mode | App-server item/turn events; JSONL | Structured stream and hooks |
 | Approval interaction | Permission prompt tool via AAOP MCP bridge (§7.5.1); probe exact version | App-server approval requests | Provider-specific; probe support |
-| External session observation | Command hooks via `agentops-hook` helper | App-server/session inventory approach to evaluate | Command hooks; helper integration required |
+| External session observation | Command hooks via the AAOP hook helper (ADR-019) | App-server/session inventory approach to evaluate | Command hooks; helper integration required |
 | External process control | Not assumed | Not assumed | Not assumed |
 
 ### 7.9 Capability-aware UI
@@ -2273,7 +2287,7 @@ autonomous-agent-operations-platform/
 ├── crates/
 │   ├── aaop-ipc/           # Shared socket message types for runtime and helpers
 │   ├── aaop-permission-mcp/# MCP stdio helper for the permission bridge (M4)
-│   └── agentops-hook/      # Hook helper for external observation (M6)
+│   └── (hook helper)       # the app binary with --aaop-hook (ADR-019, M6)
 ├── packages/
 │   ├── ui/                 # Optional shared UI primitives
 │   └── shared-types/       # DTOs/schema shared with frontend
@@ -2428,7 +2442,7 @@ Moved ahead of full recovery: most developers run Claude Code interactively, so 
 
 Tasks:
 
-1. Implement the `agentops-hook` helper forwarding hook JSON over the Unix socket.
+1. Implement the hook helper (the app binary with `--aaop-hook`, ADR-019) forwarding hook JSON over the Unix socket.
 2. Add size/rate limits for observation messages.
 3. Install Claude Code observer command hooks into a project-local settings file only after explicit user consent, showing the exact diff.
 4. Merge settings without overwriting unrelated content.

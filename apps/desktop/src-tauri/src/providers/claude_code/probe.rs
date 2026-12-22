@@ -104,6 +104,11 @@ pub fn probe(executable: &Path) -> ProbeResult {
             } else {
                 Support::Unsupported
             },
+            observe_external_sessions: if launchable && hooks_supported_by(version.as_deref()) {
+                Support::Supported
+            } else {
+                Support::Unsupported
+            },
             ..capabilities(launchable)
         },
         availability: if launchable {
@@ -145,6 +150,18 @@ fn parse_flags(help: &str) -> BTreeMap<String, bool> {
 
 /// The prompt-tool contract was verified on Claude Code 2.1.353 (provider notes).
 pub const BRIDGE_MIN_VERSION: (u32, u32, u32) = (2, 1, 353);
+/// Observer hooks (exec form `args`, `async`) verified on this version (Milestone 6 spike).
+pub const HOOKS_MIN_VERSION: (u32, u32, u32) = (2, 1, 353);
+
+fn semver(version: Option<&str>) -> Option<(u32, u32, u32)> {
+    let mut parts = version?.split('.').map(|p| p.parse::<u32>().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+/// Observer hooks need a version whose hook settings format AAOP has verified.
+pub fn hooks_supported_by(version: Option<&str>) -> bool {
+    semver(version).is_some_and(|v| v >= HOOKS_MIN_VERSION)
+}
 
 /// The permission bridge needs `--permission-prompts` and `--mcp-config` (listed in `--help`;
 /// `--permission-prompt-tool` is documented but unlisted) and a verified version.
@@ -152,11 +169,7 @@ pub fn bridge_supported_by(flags: &BTreeMap<String, bool>, version: Option<&str>
     let listed = ["--permission-prompts", "--mcp-config"]
         .iter()
         .all(|f| flags.get(*f).copied().unwrap_or(false));
-    let parsed = version.and_then(|v| {
-        let mut parts = v.split('.').map(|p| p.parse::<u32>().ok());
-        Some((parts.next()??, parts.next()??, parts.next()??))
-    });
-    listed && parsed.is_some_and(|v| v >= BRIDGE_MIN_VERSION)
+    listed && semver(version).is_some_and(|v| v >= BRIDGE_MIN_VERSION)
 }
 
 /// What AAOP can do with this installation. Resume is not implemented yet, so it is reported

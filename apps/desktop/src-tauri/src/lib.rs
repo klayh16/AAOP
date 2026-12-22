@@ -149,7 +149,22 @@ pub fn run() {
             // socket cannot be opened, sessions fall back to static permissions.
             let approvals = ApprovalService::new(db.clone(), Arc::clone(&sink));
             let socket = data_dir.join("ipc").join("aaop.sock");
-            let server = infrastructure::ipc::serve(&socket, Arc::clone(&approvals) as _);
+            // The executable Claude Code runs as the hook helper: the app binary itself (ADR-019).
+            let executable = std::env::current_exe()
+                .and_then(std::fs::canonicalize)
+                .unwrap_or_else(|_| std::path::PathBuf::from("aaop-desktop"));
+            let observer = application::observation::ObservationService::new(
+                db.clone(),
+                Arc::clone(&sink),
+                socket.clone(),
+                executable,
+            );
+            app.manage(Arc::clone(&observer));
+            let server = infrastructure::ipc::serve_with(
+                &socket,
+                Arc::clone(&approvals) as _,
+                Some(Arc::clone(&observer) as _),
+            );
             let bridge = match (&server, std::env::current_exe()) {
                 (Ok(_), Ok(exe)) => Some(BridgeSettings {
                     socket,
@@ -183,11 +198,16 @@ pub fn run() {
             app.manage(Arc::clone(&verifier));
 
             // Requests nobody answered in time are expired (the helper has already denied).
+            // Observed sessions silent mid-turn become unknown (TDS §6.2).
             let sweeper = Arc::clone(&approvals);
+            let silence = Arc::clone(&observer);
             std::thread::spawn(move || {
                 loop {
                     if let Err(e) = sweeper.expire_due() {
                         eprintln!("AAOP approval sweep failed: {e}");
+                    }
+                    if let Err(e) = silence.mark_silent() {
+                        eprintln!("AAOP observed-session sweep failed: {e}");
                     }
                     std::thread::sleep(std::time::Duration::from_secs(5));
                 }
@@ -233,6 +253,10 @@ pub fn run() {
             commands::sessions::events_list,
             commands::approvals::approval_list,
             commands::approvals::approval_decide,
+            commands::observation::observation_status,
+            commands::observation::observation_preview,
+            commands::observation::observation_apply,
+            commands::observation::observation_diagnostics,
             commands::verification::project_list_verification_commands,
             commands::verification::project_save_verification_command,
             commands::verification::project_delete_verification_command,
