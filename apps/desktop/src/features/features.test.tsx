@@ -58,7 +58,7 @@ describe("task detail", () => {
         <TaskDetail taskId="t1" />
       </QueryClientProvider>,
     );
-    expect(await screen.findByRole("button", { name: "Launch again" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Launch again…" })).toBeInTheDocument();
     expect(screen.getByText(/false exited with code 1/)).toBeInTheDocument();
   });
 });

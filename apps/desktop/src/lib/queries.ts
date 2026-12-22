@@ -9,6 +9,7 @@ import {
   getTaskEvents,
   getWorktreeSetup,
   getObservationDiagnostics,
+  listCheckpoints,
   getObservationStatus,
   getVerification,
   listApprovals,
@@ -46,6 +47,7 @@ export const keys = {
   approvals: (filter: ApprovalFilter = {}) => ["approvals", filter] as const,
   verification: (taskId: string) => ["verification", taskId] as const,
   observation: (projectId: string) => ["observation", projectId] as const,
+  checkpoints: (taskId: string) => ["checkpoints", taskId] as const,
   presets: (projectId: string) => ["presets", projectId] as const,
 };
 
@@ -84,6 +86,8 @@ export const useVerification = (taskId: string, watch = false) =>
     queryFn: () => getVerification(taskId),
     ...(watch ? { refetchInterval: 5000, refetchOnMount: "always" as const } : {}),
   });
+export const useCheckpoints = (taskId: string) =>
+  useQuery({ queryKey: keys.checkpoints(taskId), queryFn: () => listCheckpoints(taskId) });
 export const useObservationStatus = (projectId: string) =>
   useQuery({
     queryKey: keys.observation(projectId),
@@ -157,6 +161,7 @@ export function subscribeLiveUpdates(client: QueryClient, delayMs = 150): () => 
         keys.taskEvents(task.id),
         keys.taskDiff(task.id),
         keys.verification(task.id),
+        keys.checkpoints(task.id),
         ["dashboard"],
       );
     }),

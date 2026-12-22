@@ -115,6 +115,11 @@ export interface Task extends TaskContract {
   updatedAt: string;
   startedAt: string | null;
   completedAt: string | null;
+  /** Silence before a stall is suggested (TDS §6.1). */
+  stallAfterSeconds: number;
+  stallSuggestedAt: string | null;
+  stallReason: "silence" | "repeat" | null;
+  stallDismissedAt: string | null;
 }
 
 /** Omitted optional fields take the Rust defaults. */
@@ -312,6 +317,8 @@ export interface AgentSession {
   stdoutLogPath: string | null;
   stderrLogPath: string | null;
   transcriptPath: string | null;
+  /** This session continues that one's conversation (`--resume`, TDS §12.3). */
+  resumedFromSessionId: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -338,6 +345,8 @@ export interface LaunchInput {
   taskId?: string | null;
   prompt?: string;
   installationId?: string | null;
+  /** Continue the previous primary session instead of starting fresh; `prompt` is the follow-up. */
+  resume?: boolean;
 }
 
 export function launchSession(input: LaunchInput): Promise<AgentSession> {
@@ -445,6 +454,58 @@ export function decideApproval(
 /** True when this Claude Code installation can route permission prompts to AAOP. */
 export function bridgeAvailable(installation: ProviderInstallation | undefined): boolean {
   return installation?.capabilities.capabilities?.approval_events === "supported";
+}
+
+// --- Checkpoints, stalls and recovery (TDS §5.12, §6.1, §12) ---
+
+export type CheckpointSource = "app" | "agent" | "user";
+
+export interface CheckpointEntry {
+  text: string;
+  source: CheckpointSource;
+}
+
+export interface Checkpoint {
+  id: string;
+  taskId: string;
+  version: number;
+  phase: string;
+  confirmed: CheckpointEntry[];
+  rejectedHypotheses: CheckpointEntry[];
+  nextSteps: CheckpointEntry[];
+  unverified: CheckpointEntry[];
+  artifactRefs: string[];
+  contractVersion: number;
+  createdAt: string;
+}
+
+export type CheckpointEdit = Pick<
+  Checkpoint,
+  "confirmed" | "rejectedHypotheses" | "nextSteps" | "unverified"
+>;
+
+export function listCheckpoints(taskId: string): Promise<Checkpoint[]> {
+  return invoke<Checkpoint[]>("checkpoint_list", { taskId });
+}
+
+export function saveCheckpoint(
+  taskId: string,
+  expectedVersion: number,
+  edit: CheckpointEdit,
+): Promise<Checkpoint> {
+  return invoke<Checkpoint>("checkpoint_save", { taskId, expectedVersion, edit });
+}
+
+export function dismissStall(taskId: string): Promise<TaskListItem> {
+  return invoke<TaskListItem>("task_dismiss_stall", { taskId });
+}
+
+export function markStalled(taskId: string): Promise<TaskListItem> {
+  return invoke<TaskListItem>("task_mark_stalled", { taskId });
+}
+
+export function markFailedAfterCheck(taskId: string, note: string): Promise<TaskListItem> {
+  return invoke<TaskListItem>("task_mark_failed_after_check", { taskId, note });
 }
 
 // --- Claude Code external observation (TDS §7.5) ---

@@ -4,13 +4,18 @@ A local-first desktop command center for developers who run several AI coding ag
 
 ## Status
 
-**Milestone 6 done:**
-- Opt-in observation of Claude Code sessions you start yourself. Install observer hooks per project from the Projects page. AAOP shows the exact change to `.claude/settings.local.json` first, and uninstall removes only its own entries.
-- Observed sessions appear in Agent sessions with their prompts, tool calls and turn/session end. AAOP never claims to control them: there is no Stop or Resume.
-- The hooks are the AAOP app in observer mode (ADR-019). They run in the background, always succeed and print nothing, so Claude Code is never blocked, even when AAOP is closed.
-- Milestones 1–5 provide tasks and sessions, detached Claude Code sessions, per-task worktrees, the operational UI, tool approvals and verification bound to artifact fingerprints.
+**Milestone 7 done (MVP complete):**
+- **Checkpoints:** after each run, AAOP writes a versioned checkpoint. It holds what AAOP observed (outcome, changed files, verification verdict), what the agent reported (marked unverified) and your own notes. You can edit or confirm entries.
+- **Launch again** has two modes:
+  - start fresh: a new conversation that gets the checkpoint, never the old transcript;
+  - continue the previous conversation: Claude Code `--resume` under a new session id.
+- **Recovery:**
+  - sessions survive AAOP crashing and are re-attached only when the PID, start time and process group all match;
+  - a run whose outcome cannot be confirmed is shown as unknown, never as done, and you can close it as failed after checking.
+- **Stalls:** AAOP suggests a stall (silence, or the same tool call three times in a row). It never applies one by itself.
+- Milestones 1–6 provide tasks and sessions, detached Claude Code sessions, per-task worktrees, the operational UI, tool approvals, verification bound to artifact fingerprints and observation of sessions started outside AAOP.
 
-Next: Milestone 7 (recovery, checkpoints and resume). See §19 of the design.
+Next: Milestone 8 (Codex and Gemini providers) is phase 2. See §19 of the design.
 
 For tests and demos, a debug build reads `AAOP_DATA_DIR` to use a separate data folder; release builds ignore it.
 

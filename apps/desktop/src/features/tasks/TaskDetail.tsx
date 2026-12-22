@@ -12,6 +12,8 @@ import { TimelineBox } from "../../components/aaop/Timeline";
 import {
   canStop,
   describeError,
+  dismissStall,
+  markStalled,
   getTaskSetupLog,
   interruptSession,
   launchSession,
@@ -31,6 +33,9 @@ import {
 } from "../../lib/queries";
 import { LAUNCHABLE_TASK_STATUSES, includes } from "../../lib/status";
 import { AcceptDialog } from "./AcceptDialog";
+import { CheckpointPanel } from "./CheckpointPanel";
+import { CloseAfterCheckDialog } from "./CloseAfterCheckDialog";
+import { LaunchAgainDialog } from "./LaunchAgainDialog";
 import { DiffView } from "./DiffView";
 import { VerificationPanel, canRunVerification, useRunVerification } from "./VerificationPanel";
 
@@ -76,6 +81,9 @@ function TaskBody({ task }: { task: TaskListItem }) {
           <Tabs.Trigger value="verification" className="ao-tab">
             Verification
           </Tabs.Trigger>
+          <Tabs.Trigger value="checkpoint" className="ao-tab">
+            Checkpoint
+          </Tabs.Trigger>
         </Tabs.List>
         <div className="min-h-0 flex-1 overflow-auto">
           <Tabs.Content value="overview" className="flex max-w-[760px] flex-col gap-6 p-6">
@@ -93,6 +101,9 @@ function TaskBody({ task }: { task: TaskListItem }) {
           </Tabs.Content>
           <Tabs.Content value="verification" className="p-6">
             <VerificationPanel task={task} />
+          </Tabs.Content>
+          <Tabs.Content value="checkpoint" className="p-6">
+            <CheckpointPanel task={task} />
           </Tabs.Content>
         </div>
       </Tabs.Root>
@@ -142,6 +153,19 @@ function TaskHeader({ task }: { task: TaskListItem }) {
     onSettled: () => void client.invalidateQueries(),
   });
   const stoppable = primary.data && canStop(primary.data) ? primary.data : null;
+  const [relaunching, setRelaunching] = useState(false);
+  const [closing, setClosing] = useState(false);
+  // AAOP could not confirm the outcome: the user may close the task after checking (TDS §12.1).
+  const closable =
+    task.status === "running" &&
+    primary.data !== undefined &&
+    ["unknown", "completed", "failed", "interrupted"].includes(primary.data.status);
+  const stallAction = useMutation({
+    mutationFn: (kind: "mark" | "dismiss") =>
+      kind === "mark" ? markStalled(task.id) : dismissStall(task.id),
+    onError: (e) => setError(describeError(e)),
+    onSettled: () => void client.invalidateQueries(),
+  });
 
   return (
     <header className="flex flex-none flex-col gap-2 border-b border-line px-6 pb-3 pt-4">
@@ -180,9 +204,9 @@ function TaskHeader({ task }: { task: TaskListItem }) {
             variant="primary"
             disabled={launch.isPending || !budgetLeft}
             title={budgetLeft ? undefined : "All launch attempts are used"}
-            onClick={() => launch.mutate()}
+            onClick={() => (relaunch ? setRelaunching(true) : launch.mutate())}
           >
-            {launch.isPending ? "Preparing worktree…" : relaunch ? "Launch again" : "Launch"}
+            {launch.isPending ? "Preparing worktree…" : relaunch ? "Launch again…" : "Launch"}
           </Button>
         ) : null}
       </div>
@@ -198,6 +222,42 @@ function TaskHeader({ task }: { task: TaskListItem }) {
           {task.budgetMaxAttempts !== null ? ` of ${task.budgetMaxAttempts}` : ""}
         </span>
       </div>
+      {closable ? (
+        <div className="ao-banner" role="status">
+          <span className="flex-1">
+            The session ended without an outcome AAOP could confirm. Check the log and the worktree.
+          </span>
+          <Button size="sm" variant="danger" onClick={() => setClosing(true)}>
+            Mark failed after checking…
+          </Button>
+        </div>
+      ) : null}
+      {task.stallSuggestedAt ? (
+        <div className="ao-banner" role="status">
+          <StatusBadge status="stalled" label="Stall suggested" />
+          <span className="small flex-1">
+            {task.stallReason === "repeat"
+              ? "The agent made the same tool call three times in a row."
+              : `No provider event for ${Math.round(task.stallAfterSeconds / 60)} minutes while the process is alive.`}{" "}
+            Nothing changes unless you decide.
+          </span>
+          <Button
+            size="sm"
+            disabled={stallAction.isPending}
+            onClick={() => stallAction.mutate("mark")}
+          >
+            Mark stalled
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={stallAction.isPending}
+            onClick={() => stallAction.mutate("dismiss")}
+          >
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
       {task.statusReason ? (
         <p className="small m-0 text-ink-muted">
           {task.status === "accepted_manual"
@@ -216,6 +276,10 @@ function TaskHeader({ task }: { task: TaskListItem }) {
         </p>
       ) : null}
       <AcceptDialog taskId={task.id} open={accepting} onOpenChange={setAccepting} />
+      {relaunching ? (
+        <LaunchAgainDialog task={task} previous={primary.data} open onOpenChange={setRelaunching} />
+      ) : null}
+      <CloseAfterCheckDialog taskId={task.id} open={closing} onOpenChange={setClosing} />
     </header>
   );
 }

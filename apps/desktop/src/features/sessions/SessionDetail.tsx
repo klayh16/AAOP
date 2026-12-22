@@ -142,6 +142,18 @@ function SessionBody({ session }: { session: SessionListItem }) {
           <Chip>{session.origin === "managed" ? "Managed" : "Observed"}</Chip>
           {session.taskId ? null : <Chip title="Not linked to a task">Unassigned</Chip>}
           {session.modelName ? <Chip>{session.modelName}</Chip> : null}
+          {session.resumedFromSessionId ? (
+            <button
+              type="button"
+              className="ao-chip"
+              title="This session continues that session's conversation"
+              onClick={() =>
+                navigate({ name: "sessions", sessionId: session.resumedFromSessionId ?? "" })
+              }
+            >
+              Resumed from previous session
+            </button>
+          ) : null}
           <div className="flex-1" />
           <ActionBar actions={sessionActions(session, () => stop.mutate(), stop.isPending)} />
         </div>
