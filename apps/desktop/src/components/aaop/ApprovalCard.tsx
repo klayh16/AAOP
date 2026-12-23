@@ -77,7 +77,7 @@ const RISK_DOT: Record<string, string> = {
 };
 
 /** What the call does and where the risk is (AAOP's reading of the input; the input stays below). */
-export function ApprovalSummary({ approval }: { approval: ApprovalListItem }) {
+export function ApprovalSummary({ approval }: { approval: Pick<ApprovalListItem, "analysis"> }) {
   const analysis = approval.analysis;
   if (!analysis) return null;
   return (
@@ -141,11 +141,13 @@ export function outcome(approval: ApprovalListItem): {
       return {
         status: "passed",
         label:
-          approval.decisionSource === "policy"
-            ? "Allowed · session rule"
-            : approval.scope === "session"
-              ? "Allowed for this session"
-              : "Allowed once",
+          approval.decisionSource === "auto"
+            ? "Allowed automatically"
+            : approval.decisionSource === "policy"
+              ? "Allowed · session rule"
+              : approval.scope === "session"
+                ? "Allowed for this session"
+                : "Allowed once",
         note: approval.decisionNote ?? "",
       };
     case "expired":

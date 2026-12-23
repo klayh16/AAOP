@@ -177,8 +177,11 @@ pub struct ApprovalListItem {
     pub task_title: Option<String>,
     pub session_title: Option<String>,
     pub working_directory: Option<String>,
-    /// What the call does and where the risk is, read when listed (TDS §7.5.1).
+    /// What the call does and where the risk is, read when listed (TDS §7.5.1), with the
+    /// user's rules folded in (ADR-025).
     pub analysis: crate::domain::command_analysis::ApprovalAnalysis,
+    /// The user's rules this request matches.
+    pub matched_rules: Vec<crate::domain::approval_rules::MatchedRule>,
 }
 
 pub fn approval_item(conn: &Connection, approval: Approval) -> AppResult<ApprovalListItem> {
@@ -203,17 +206,19 @@ pub fn approval_item(conn: &Connection, approval: Approval) -> AppResult<Approva
         .get("input")
         .cloned()
         .unwrap_or(serde_json::Value::Null);
-    let analysis = crate::domain::command_analysis::analyze(
+    let verdict = super::approval_rules::verdict(
+        conn,
+        approval.session_id.as_deref(),
         approval.tool_name.as_deref().unwrap_or(""),
         &input,
-        working_directory.as_deref(),
-    );
+    )?;
     Ok(ApprovalListItem {
         approval,
         task_title,
         session_title,
         working_directory,
-        analysis,
+        analysis: verdict.analysis,
+        matched_rules: verdict.matched,
     })
 }
 

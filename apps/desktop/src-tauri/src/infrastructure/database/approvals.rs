@@ -49,23 +49,13 @@ pub struct ToolPermissionRequest {
 }
 
 /// Coarse risk for ordering and emphasis only; every request still needs a decision. Read from
-/// the commands themselves (`domain::command_analysis`), not from substrings of the whole input.
-pub fn risk_of(
-    tool_name: &str,
-    input: &serde_json::Value,
-    working_directory: Option<&str>,
-) -> RiskLevel {
-    crate::domain::command_analysis::analyze(tool_name, input, working_directory).level
-}
-
-fn session_folder(conn: &Connection, session_id: &str) -> Option<String> {
-    conn.query_row(
-        "SELECT working_directory FROM agent_sessions WHERE id = ?1",
-        [session_id],
-        |r| r.get(0),
+/// the commands themselves and the user's always-ask rules (`domain::approval_rules`).
+fn risk_of(conn: &Connection, req: &ToolPermissionRequest) -> AppResult<RiskLevel> {
+    Ok(
+        super::approval_rules::verdict(conn, Some(&req.session_id), &req.tool_name, &req.input)?
+            .analysis
+            .level,
     )
-    .ok()
-    .flatten()
 }
 
 /// Inserts the request unless its `request_id` is known. Returns the row and whether it is new.
@@ -87,11 +77,7 @@ pub fn upsert_request(
             req.tool_name,
             OperationType::ProviderToolPermission,
             to_json(&payload)?,
-            risk_of(
-                &req.tool_name,
-                &req.input,
-                session_folder(conn, &req.session_id).as_deref(),
-            ),
+            risk_of(conn, req)?,
             now_utc(),
             req.timeout_at,
         ],
@@ -126,11 +112,7 @@ pub fn insert_decided(
             req.tool_name,
             OperationType::ProviderToolPermission,
             to_json(&payload)?,
-            risk_of(
-                &req.tool_name,
-                &req.input,
-                session_folder(conn, &req.session_id).as_deref(),
-            ),
+            risk_of(conn, req)?,
             status,
             now,
             req.timeout_at,
@@ -235,6 +217,9 @@ pub struct ApprovalFilter {
     pub task_id: Option<String>,
     /// Only approvals requested at or after this time.
     pub since: Option<String>,
+    /// Only these decision sources (`auto` for the Approvals screen's Auto tab); empty: any.
+    #[serde(default)]
+    pub decision_sources: Vec<DecisionSource>,
 }
 
 /// Pending first (oldest first, so the one closest to its deadline leads), then the rest newest
@@ -282,10 +267,26 @@ pub fn page(
     const WHERE: &str = "WHERE (?1 = '[]' OR status IN (SELECT value FROM json_each(?1)))
            AND (?2 IS NULL OR session_id = ?2)
            AND (?3 IS NULL OR task_id = ?3)
-           AND (?4 IS NULL OR requested_at >= ?4)";
+           AND (?4 IS NULL OR requested_at >= ?4)
+           AND (?7 = '[]' OR decision_source IN (SELECT value FROM json_each(?7)))";
+    let sources = to_json(
+        &filter
+            .decision_sources
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>(),
+    )?;
     let total: i64 = conn.query_row(
         &format!("SELECT COUNT(*) FROM approvals {WHERE}"),
-        params![statuses, filter.session_id, filter.task_id, filter.since],
+        params![
+            statuses,
+            filter.session_id,
+            filter.task_id,
+            filter.since,
+            0,
+            0,
+            sources
+        ],
         |r| r.get(0),
     )?;
     let mut stmt = conn.prepare(&format!(
@@ -302,7 +303,8 @@ pub fn page(
             filter.task_id,
             filter.since,
             limit,
-            offset
+            offset,
+            sources
         ],
         from_row,
     )?;

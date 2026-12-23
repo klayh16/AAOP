@@ -4,13 +4,13 @@ import { ApprovalCard } from "../../components/aaop/ApprovalCard";
 import { Segmented } from "../../components/aaop/Controls";
 import { EmptyState, QueryState } from "../../components/aaop/EmptyState";
 import { PageHeader, Spacer, Title } from "../../components/aaop/Layout";
-import { describeError, type ApprovalListItem } from "../../lib/api";
+import { describeError, type ApprovalListItem, type ApprovalStatus } from "../../lib/api";
 import { useApprovalPage, useApprovals } from "../../lib/queries";
 import { Pager } from "../../components/aaop/Pager";
 import { DenyDialog } from "./DenyDialog";
 import { useDecide } from "./useDecide";
 
-type Tab = "pending" | "today" | "all";
+type Tab = "pending" | "today" | "auto" | "all";
 
 function startOfToday(): string {
   const d = new Date();
@@ -44,10 +44,13 @@ export function ApprovalsPage() {
   const since = useMemo(() => startOfToday(), []);
   const pendingQuery = useApprovals({ statuses: ["pending"] });
   const [page, setPage] = useState(0);
+  const decidedStatuses: ApprovalStatus[] = ["approved", "rejected", "expired", "cancelled"];
   const decidedQuery = useApprovalPage(
     tab === "all"
-      ? { statuses: ["approved", "rejected", "expired", "cancelled"] }
-      : { since, statuses: ["approved", "rejected", "expired", "cancelled"] },
+      ? { statuses: decidedStatuses }
+      : tab === "auto"
+        ? { statuses: ["approved"], decisionSources: ["auto"] }
+        : { since, statuses: decidedStatuses },
     page,
     DECIDED_PAGE,
   );
@@ -91,6 +94,7 @@ export function ApprovalsPage() {
           options={[
             { value: "pending", label: `Pending · ${pending.length}` },
             { value: "today", label: "Decided today" },
+            { value: "auto", label: "Auto" },
             { value: "all", label: "All" },
           ]}
         />
@@ -142,7 +146,13 @@ export function ApprovalsPage() {
             {tab !== "pending" ? (
               <>
                 <div className="mt-2 flex items-center gap-2">
-                  <h2 className="heading m-0">{tab === "today" ? "Decided today" : "Decided"}</h2>
+                  <h2 className="heading m-0">
+                    {tab === "today"
+                      ? "Decided today"
+                      : tab === "auto"
+                        ? "Allowed automatically"
+                        : "Decided"}
+                  </h2>
                   <span className="small text-ink-faint">
                     Newest first; on each page, denials nobody answered come first.
                   </span>

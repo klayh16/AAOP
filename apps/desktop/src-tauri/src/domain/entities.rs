@@ -215,6 +215,7 @@ str_enum! {
         Timeout => "timeout",
         AppUnavailable => "app_unavailable",
         Policy => "policy",
+        Auto => "auto",
     }
 }
 

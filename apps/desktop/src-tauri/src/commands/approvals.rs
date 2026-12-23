@@ -69,3 +69,99 @@ pub async fn approval_decide(
     .map_err(|e| ApiError::from(AppError::Internal(e.to_string())))?
     .map_err(ApiError::from)
 }
+
+// ---------------------------------------------------------------------------------------------
+// Approval rules and automatic approval (ADR-025)
+
+use crate::domain::approval_rules::{ApprovalRule, AutoMode, RuleKind, RuleVerdict};
+use crate::infrastructure::database::approval_rules;
+
+/// The rules set on one scope: every project (`project_id` omitted) or one project.
+#[tauri::command]
+pub async fn approval_rules_list(
+    db: State<'_, Db>,
+    project_id: Option<String>,
+) -> Result<Vec<ApprovalRule>, ApiError> {
+    Ok(db
+        .call(move |conn| approval_rules::list(conn, project_id.as_deref()))
+        .await?)
+}
+
+#[tauri::command]
+pub async fn approval_rule_add(
+    db: State<'_, Db>,
+    project_id: Option<String>,
+    kind: RuleKind,
+    pattern: String,
+    note: Option<String>,
+) -> Result<ApprovalRule, ApiError> {
+    Ok(db
+        .call(move |conn| {
+            approval_rules::add(conn, project_id.as_deref(), kind, &pattern, note.as_deref())
+        })
+        .await?)
+}
+
+#[tauri::command]
+pub async fn approval_rule_delete(db: State<'_, Db>, id: String) -> Result<(), ApiError> {
+    Ok(db
+        .call(move |conn| approval_rules::delete(conn, &id))
+        .await?)
+}
+
+#[tauri::command]
+pub async fn project_approval_auto(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<AutoMode, ApiError> {
+    Ok(db
+        .call(move |conn| approval_rules::auto_mode(conn, &project_id))
+        .await?)
+}
+
+#[tauri::command]
+pub async fn project_set_approval_auto(
+    db: State<'_, Db>,
+    project_id: String,
+    mode: AutoMode,
+) -> Result<AutoMode, ApiError> {
+    Ok(db
+        .call(move |conn| {
+            approval_rules::set_auto_mode(conn, &project_id, mode)?;
+            approval_rules::auto_mode(conn, &project_id)
+        })
+        .await?)
+}
+
+/// What AAOP would do with a Bash command in a project (or with only the rules for every
+/// project), without running anything.
+#[tauri::command]
+pub async fn approval_rule_test(
+    db: State<'_, Db>,
+    project_id: Option<String>,
+    command: String,
+) -> Result<RuleVerdict, ApiError> {
+    Ok(db
+        .call(move |conn| {
+            let (rules, mode, root) = match &project_id {
+                Some(id) => (
+                    approval_rules::for_project(conn, Some(id))?,
+                    approval_rules::auto_mode(conn, id)?,
+                    Some(crate::infrastructure::database::projects::get(conn, id)?.root_path),
+                ),
+                None => (
+                    approval_rules::for_project(conn, None)?,
+                    AutoMode::Off,
+                    None,
+                ),
+            };
+            Ok(crate::domain::approval_rules::evaluate(
+                "Bash",
+                &serde_json::json!({ "command": command }),
+                root.as_deref(),
+                &rules,
+                mode,
+            ))
+        })
+        .await?)
+}

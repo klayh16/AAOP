@@ -487,3 +487,51 @@ fn denial_while_closed_is_recorded_when_the_session_already_ended_at_restart() {
     );
     assert_eq!(env.session(&launched.id).status, SessionStatus::Completed);
 }
+
+#[test]
+fn low_mode_allows_a_safe_request_without_the_user() {
+    use aaop_desktop_lib::domain::approval_rules::AutoMode;
+    use aaop_desktop_lib::infrastructure::database::approval_rules;
+    let env = setup(true);
+    env.db
+        .with(|conn| approval_rules::set_auto_mode(conn, &env.project_id, AutoMode::Low))
+        .expect("mode");
+    let task_id = env.task("scenario=ok ask=Bash", 60);
+    let launched = env.launch(&task_id);
+    let done = env.wait_session_done(&launched.id);
+    assert!(env.worktree(&done).join("asked1.txt").is_file());
+    let all = env.approvals();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].status, ApprovalStatus::Approved);
+    assert_eq!(all[0].decision_source, Some(DecisionSource::Auto));
+    assert!(
+        all[0]
+            .decision_note
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("Allowed automatically")
+    );
+}
+
+#[test]
+fn an_always_ask_rule_keeps_the_request_for_the_user() {
+    use aaop_desktop_lib::domain::approval_rules::{AutoMode, RuleKind};
+    use aaop_desktop_lib::domain::entities::RiskLevel;
+    use aaop_desktop_lib::infrastructure::database::approval_rules;
+    let env = setup(true);
+    env.db
+        .with(|conn| {
+            approval_rules::set_auto_mode(conn, &env.project_id, AutoMode::Low)?;
+            approval_rules::add(conn, None, RuleKind::Ask, "touch*", Some("test"))?;
+            Ok(())
+        })
+        .expect("rules");
+    let task_id = env.task("scenario=ok ask=Bash", 60);
+    let launched = env.launch(&task_id);
+    let a = env.wait_pending(1).remove(0);
+    assert_eq!(a.risk_level, RiskLevel::High);
+    env.service
+        .decide(&a.id, UserChoice::Allow, ApprovalScope::Once, None)
+        .expect("allow");
+    env.wait_session_done(&launched.id);
+}

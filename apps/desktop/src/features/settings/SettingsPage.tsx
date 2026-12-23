@@ -9,6 +9,7 @@ import { describeError, detectProviders } from "../../lib/api";
 import { ago, homePath } from "../../lib/format";
 import { EXPERIMENTAL_NOTE, PROVIDERS } from "../../lib/providers";
 import { useObservationDiagnostics, useProviders } from "../../lib/queries";
+import { ApprovalRulesCard } from "../approvals/ApprovalRulesCard";
 
 export function SettingsPage() {
   const theme = useApp((s) => s.theme);
@@ -24,6 +25,7 @@ export function SettingsPage() {
             <ProviderCard key={id} id={id} />
           ))}
           <ObservationDiagnosticsCard />
+          <ApprovalRulesCard projectId={null} />
           <Card label="Appearance">
             <h2 className="heading m-0">Appearance</h2>
             <Field label="Theme" htmlFor="theme">

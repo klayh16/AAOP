@@ -1,5 +1,6 @@
 //! Domain model (TDS §5, §6). No I/O here: persistence lives in `infrastructure`.
 
+pub mod approval_rules;
 pub mod command_analysis;
 pub mod entities;
 pub mod plan;

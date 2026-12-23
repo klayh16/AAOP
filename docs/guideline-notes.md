@@ -327,7 +327,31 @@ Reference: commit `888b79a`.
   - **Not a risk:** cleaning up temporary files, or files the same command created.
   - A **high risk** tag is red.
 - **Long commands start folded** to their first lines. Use **Show all N lines** to read the exact input.
-- **Decided requests are paged,** 20 per page (‹ Newer · Older ›).
+- **Decided requests are paged,** 20 per page (‹ Newer · Older ›). The **Auto** tab lists what was allowed automatically.
+
+### Approval rules and automatic approval (ADR-025)
+
+- **Where:**
+  - Settings → Approval rules holds rules for every project.
+  - Projects → a project → Approval rules holds that project's rules and its automatic approval.
+- **Rules:**
+  - **Always ask** (for example `git push*`, `*production*`, `npx prisma migrate*`) makes matching requests high risk. They always wait for you.
+  - **Allow** (for example `npm run *`, `npx jest *`, `npm ci`) lets matching parts through when automatic approval is on.
+  - A pattern matches each part of a command on its own; `&&`, `;` and `|` split a command into parts. `Write` / `Edit(src/**)` match tools.
+- **Automatic approval per project:**
+  - **Off** (default).
+  - **My allow rules only:** every part must match an allow rule.
+  - **Low risk:** your rules, plus reading, building, testing and editing inside the project.
+    - Each part is judged on its own: a risky part (such as `npm ci`, network) needs an allow rule, and then the safe parts around it still pass.
+    - A risk of the whole command, such as running in the background, always waits for you.
+- **Never automatic:**
+  - high risk;
+  - an Always ask match;
+  - commands AAOP cannot fully read: `$(…)`, backticks, `eval`, `sudo`, `xargs`, a shell, inline scripts, `find -exec`.
+- **Try a command** shows what AAOP would do with a command, without running it.
+- **Limits:**
+  - It is a convenience, not a sandbox: `npm run x` runs whatever the project's `x` script does.
+  - On the author's own history, Low risk with no rules would have allowed 38 of 166 past requests. Most of the rest used `$(mktemp -d)` or inline scripts.
 - **Deny** opens a dialog for an optional message to the agent.
 
 ## 10. Good practice and common pitfalls

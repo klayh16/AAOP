@@ -10,6 +10,7 @@ import { addProject, describeError, type Project } from "../../lib/api";
 import { homePath } from "../../lib/format";
 import { useProjects, useSessions, useTasks } from "../../lib/queries";
 import { ObservationCard } from "./ObservationCard";
+import { ApprovalRulesCard } from "../approvals/ApprovalRulesCard";
 import { VerificationPresets } from "./VerificationPresets";
 import { WorktreeSetupCard } from "./WorktreeSetupCard";
 
@@ -150,6 +151,9 @@ function ProjectDetail({ project }: { project: Project }) {
             </section>
           )}
           <ObservationCard project={project} />
+          <div className="col-span-full">
+            <ApprovalRulesCard key={project.id} projectId={project.id} />
+          </div>
           <section className="col-span-full flex min-w-0 flex-col gap-2">
             <SectionHead title="Tasks" meta={tasks.data?.length ?? ""} />
             {tasks.data && tasks.data.length === 0 ? (

@@ -418,6 +418,7 @@ Start with one task contract, one provider, one managed session, durable state, 
 | ADR-020 | Codex runs through `codex exec --json`, not the app-server | Keeps Codex sessions detached (ADR-015); a stdio JSON-RPC server dies with the app | No interactive approvals for Codex yet; sandbox `workspace-write` in the task worktree. See `docs/adr/0020-codex-exec-not-app-server.md` |
 | ADR-021 | Tasks are conversations; the user finishes them | Real work takes several turns; a single headless turn should not end the task | A finished or stopped turn goes `waiting_for_input`; follow-ups resume the conversation (no extra attempt); Finish runs verification. See `docs/adr/0021-tasks-are-conversations.md` |
 | ADR-022 | Plans: semi-automatic orchestration with human merge gates | A design document needs milestones, dependent and parallel steps, and later steps need earlier code | A planning agent proposes, the user approves; steps run in dependency order up to `max_parallel` from the plan branch; the user merges each checked step and approves each milestone. See `docs/adr/0022-plans-semi-automatic-orchestration.md` |
+| ADR-025 | Approval rules and automatic approval | Every request needed a click; users want to mark commands high risk and let low-risk ones through | Always ask / Allow rules matched per simple command; per-project Off / My allow rules only / Low risk; high risk and commands AAOP cannot fully read are never automatic; decisions recorded as `auto`. See `docs/adr/0025-approval-rules-and-automatic-approval.md` |
 | ADR-024 | Plan automation | Without checks, every step needed a manual accept; every merge and milestone needed the user | Per-plan settings: accept unchecked steps the reviewer approved (default on); merge ready steps and approve milestones whose plan-branch checks did not fail (default off). See `docs/adr/0024-plan-automation.md` |
 | ADR-023 | Generated files are not part of the artifact | Checks that write caches were "mutated artifacts", and caches reached plan branches | Fingerprints and plan snapshots leave out a fixed list of caches and OS/editor litter (not build outputs); projects AAOP creates start with a `.gitignore`. See `docs/adr/0023-generated-files-are-not-the-artifact.md` |
 
@@ -2088,7 +2089,12 @@ Keep command names typed and narrow. Exact names may follow the codebase convent
 ### 14.5a Approval and worktree commands
 
 - `approval_list(filters)`
-- `approval_page(filters, offset, limit)` → `{ items, total }`: the Approvals screen's decided requests, 20 per page
+- `approval_page(filters, offset, limit)` → `{ items, total }`: the Approvals screen's decided requests, 20 per page; `filters.decisionSources` picks out `auto`
+- Approval rules (ADR-025):
+  - `approval_rules_list(project_id?)`, `approval_rule_add(project_id?, kind, pattern, note)`, `approval_rule_delete(id)`;
+  - `project_approval_auto(project_id)`, `project_set_approval_auto(project_id, off|rules|low)`;
+  - `approval_rule_test(project_id?, command)` → the analysis and whether it would be allowed automatically, without running anything.
+  - Listed approvals carry `matchedRules`, and their analysis includes Always ask matches.
 - Every listed approval carries `analysis` (`domain/command_analysis.rs`), read from the input when listed:
   - the agent's own `description`;
   - what the call does;

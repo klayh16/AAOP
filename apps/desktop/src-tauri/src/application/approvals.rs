@@ -200,6 +200,24 @@ impl ApprovalService {
                     )?;
                     return Ok((approval, None, false));
                 }
+                // The project's automatic approval (ADR-025): allow-listed and fully understood
+                // requests only; high risk always reaches the user.
+                let verdict = crate::infrastructure::database::approval_rules::verdict(
+                    conn,
+                    Some(&record.session_id),
+                    &record.tool_name,
+                    &record.input,
+                )?;
+                if let Some(reason) = verdict.auto_allow {
+                    let approval = approvals::insert_decided(
+                        conn,
+                        &record,
+                        ApprovalStatus::Approved,
+                        DecisionSource::Auto,
+                        &format!("Allowed automatically: {reason}."),
+                    )?;
+                    return Ok((approval, None, false));
+                }
                 let (approval, created) = approvals::upsert_request(conn, &record)?;
                 let task = if created && approval.status == ApprovalStatus::Pending {
                     pause(conn, &approval)?
@@ -220,7 +238,12 @@ impl ApprovalService {
         if approval.status != ApprovalStatus::Pending {
             // Decided already: a session-scoped allow, or a reconnect after the user answered.
             self.forget(&request.request_id);
-            if created || approval.decision_source == Some(DecisionSource::Policy) {
+            if created
+                || matches!(
+                    approval.decision_source,
+                    Some(DecisionSource::Policy | DecisionSource::Auto)
+                )
+            {
                 self.after_change(&approval, None, false);
             }
             return Ok(decision_of(&approval, &request.request_id));

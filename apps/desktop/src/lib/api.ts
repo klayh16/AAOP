@@ -418,7 +418,7 @@ export function getSessionLogs(
 // --- Approvals (TDS §5.11, §7.5.1) ---
 
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "cancelled";
-export type DecisionSource = "user" | "timeout" | "app_unavailable" | "policy";
+export type DecisionSource = "user" | "timeout" | "app_unavailable" | "policy" | "auto";
 export type ApprovalScope = "once" | "session";
 
 export interface Approval {
@@ -461,6 +461,60 @@ export interface ApprovalListItem extends Approval {
   sessionTitle: string | null;
   workingDirectory: string | null;
   analysis?: ApprovalAnalysis;
+  /** The user's rules this request matches (ADR-025). */
+  matchedRules?: MatchedRule[];
+}
+
+// Approval rules and automatic approval (ADR-025).
+export type RuleKind = "ask" | "allow";
+export type AutoMode = "off" | "rules" | "low";
+
+export interface ApprovalRule {
+  id: string;
+  /** `null`: every project. */
+  projectId: string | null;
+  kind: RuleKind;
+  pattern: string;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface MatchedRule {
+  id: string;
+  kind: RuleKind;
+  pattern: string;
+}
+
+export interface RuleVerdict {
+  analysis: ApprovalAnalysis;
+  matched: MatchedRule[];
+  autoAllow: string | null;
+  whyNot: string | null;
+}
+
+export function listApprovalRules(projectId: string | null): Promise<ApprovalRule[]> {
+  return invoke<ApprovalRule[]>("approval_rules_list", { projectId });
+}
+export function addApprovalRule(
+  projectId: string | null,
+  kind: RuleKind,
+  pattern: string,
+  note: string | null,
+): Promise<ApprovalRule> {
+  return invoke<ApprovalRule>("approval_rule_add", { projectId, kind, pattern, note });
+}
+export function deleteApprovalRule(id: string): Promise<unknown> {
+  return invoke<unknown>("approval_rule_delete", { id });
+}
+export function getApprovalAuto(projectId: string): Promise<AutoMode> {
+  return invoke<AutoMode>("project_approval_auto", { projectId });
+}
+export function setApprovalAuto(projectId: string, mode: AutoMode): Promise<AutoMode> {
+  return invoke<AutoMode>("project_set_approval_auto", { projectId, mode });
+}
+/** What AAOP would do with a command, without running it. */
+export function testApprovalRule(projectId: string | null, command: string): Promise<RuleVerdict> {
+  return invoke<RuleVerdict>("approval_rule_test", { projectId, command });
 }
 
 export interface ApprovalPage {
@@ -482,6 +536,7 @@ export interface ApprovalFilter {
   sessionId?: string | null;
   taskId?: string | null;
   since?: string | null;
+  decisionSources?: DecisionSource[];
 }
 
 export function listApprovals(

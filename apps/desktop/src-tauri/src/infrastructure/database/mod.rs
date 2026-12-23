@@ -1,5 +1,6 @@
 //! SQLite system of record (TDS §9, ADR-004).
 
+pub mod approval_rules;
 pub mod approvals;
 pub mod checkpoints;
 pub mod events;
@@ -35,6 +36,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/0009_plan_review.sql"),
     include_str!("../../../migrations/0010_session_titles.sql"),
     include_str!("../../../migrations/0011_plan_automation.sql"),
+    include_str!("../../../migrations/0012_approval_rules.sql"),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

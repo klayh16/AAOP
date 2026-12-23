@@ -145,16 +145,16 @@ pub fn analyze(
 // Bash
 
 /// One simple command and how it is connected to the ones around it.
-struct Segment {
-    words: Vec<String>,
+pub(crate) struct Segment {
+    pub(crate) words: Vec<String>,
     /// Its input comes from a pipe.
-    piped_in: bool,
+    pub(crate) piped_in: bool,
     /// The command whose output it reads, when piped.
-    piped_from: Option<String>,
+    pub(crate) piped_from: Option<String>,
     /// Ends with a single `&`.
-    background: bool,
+    pub(crate) background: bool,
     /// The body of a here-document it reads, if any.
-    heredoc: Option<String>,
+    pub(crate) heredoc: Option<String>,
 }
 
 fn bash(command: &str, cwd: &str, f: &mut Findings) {
@@ -165,7 +165,7 @@ fn bash(command: &str, cwd: &str, f: &mut Findings) {
 
 /// Splits a script into simple commands. Here-document bodies are kept apart from the commands,
 /// so their text is never read as commands.
-fn segments(command: &str) -> Vec<Segment> {
+pub(crate) fn segments(command: &str) -> Vec<Segment> {
     let mut out = Vec::new();
     let mut lines = command.lines().peekable();
     let mut logical = String::new();
@@ -359,7 +359,7 @@ fn program(words: &[String]) -> Option<String> {
     command_words(words).first().map(|w| base(w).to_owned())
 }
 
-fn base(word: &str) -> &str {
+pub(crate) fn base(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
@@ -370,7 +370,7 @@ fn is_assignment(word: &str) -> bool {
 }
 
 /// The words after assignments, with redirections taken out.
-fn command_words(words: &[String]) -> Vec<String> {
+pub(crate) fn command_words(words: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut skip_next = false;
     for (i, raw) in words.iter().enumerate() {
@@ -486,7 +486,7 @@ fn write_risk(path: &str, cwd: &str, f: &mut Findings) {
     }
 }
 
-const READ_ONLY: &[&str] = &[
+pub(crate) const READ_ONLY: &[&str] = &[
     "cat", "head", "tail", "less", "grep", "egrep", "rg", "ls", "wc", "echo", "printf", "pwd",
     "which", "type", "test", "[", "true", "false", "diff", "sort", "uniq", "cut", "tr", "jq",
     "stat", "file", "tree", "du", "df", "date", "sleep", "wait", "basename", "dirname", "realpath",
