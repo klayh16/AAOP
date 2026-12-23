@@ -3,10 +3,12 @@ import { useEffect, useState } from "react";
 import { Shell } from "./app/Shell";
 import { useApp } from "./app/store";
 import { EmptyState } from "./components/aaop/EmptyState";
+import { Toaster, toastMutationCache } from "./components/aaop/Toast";
 import { describeError, getRuntimeStatus } from "./lib/api";
 
 function makeClient() {
   return new QueryClient({
+    mutationCache: toastMutationCache(),
     defaultOptions: {
       queries: {
         // Live events invalidate what changed; this is only a safety net.
@@ -66,6 +68,7 @@ export default function App({ client }: { client?: QueryClient }) {
   return (
     <QueryClientProvider client={queryClient}>
       <Runtime />
+      <Toaster />
     </QueryClientProvider>
   );
 }

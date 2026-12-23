@@ -32,7 +32,7 @@ import { DiffView } from "../tasks/DiffView";
 import { ResizablePane } from "../../components/aaop/ResizablePane";
 import { NoChecksWarning } from "./NoChecksWarning";
 import { PlanOutlineView } from "./PlanOutlineView";
-import { PlanSettingsDialog } from "./PlanSettingsDialog";
+import { PlanSettingsPage } from "./PlanSettingsPage";
 
 /** What the plan is built from, for display: document names, or "your description". */
 export function sourcesLabel(plan: Plan): string {
@@ -71,10 +71,14 @@ export function stepsNeedingYou(plan: Plan): PlanStep[] {
     .sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
 }
 
-function useAction<T>(fn: (arg: T) => Promise<unknown>) {
+function useAction<T>(fn: (arg: T) => Promise<unknown>, success?: string | ((arg: T) => string)) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: fn,
+    meta: {
+      success:
+        typeof success === "function" ? (_data, variables) => success(variables as T) : success,
+    },
     onSettled: () => void client.invalidateQueries(),
   });
 }
@@ -147,10 +151,10 @@ export function ReviewPanel({ review }: { review: StepReview }) {
 }
 
 function NeedsYouCard({ plan, step }: { plan: Plan; step: PlanStep }) {
-  const merge = useAction(() => mergePlanStep(step.id));
-  const resolve = useAction(() => resolvePlanConflict(step.id));
-  const skip = useAction(() => skipPlanStep(step.id));
-  const fix = useAction(() => fixPlanStep(step.id));
+  const merge = useAction(() => mergePlanStep(step.id), "Step merged");
+  const resolve = useAction(() => resolvePlanConflict(step.id), "Sent to the agent");
+  const skip = useAction(() => skipPlanStep(step.id), "Step skipped");
+  const fix = useAction(() => fixPlanStep(step.id), "Sent to the agent");
   const [confirmSkip, setConfirmSkip] = useState(false);
   const changesAsked = step.status === "needs_you" && step.review?.verdict === "changes_requested";
   const error = merge.error ?? resolve.error ?? skip.error ?? fix.error;
@@ -231,7 +235,10 @@ function NeedsYouCard({ plan, step }: { plan: Plan; step: PlanStep }) {
 function Discussion({ plan }: { plan: Plan }) {
   const navigate = useApp((s) => s.navigate);
   const [text, setText] = useState("");
-  const send = useAction((message: string) => discussPlan(plan.id, message));
+  const send = useAction(
+    (message: string) => discussPlan(plan.id, message),
+    "Sent to the planning agent",
+  );
   const start = useAction(() => startPlanDrafting(plan.id));
   const [confirmStart, setConfirmStart] = useState(false);
   const end = useRef<HTMLDivElement>(null);
@@ -399,7 +406,7 @@ function useWidth<T extends HTMLElement>() {
 function DraftView({ plan }: { plan: Plan }) {
   const [local, setLocal] = useState<PlanOutline | null>(null);
   const save = useAction((outline: PlanOutline) => savePlanSteps(plan.id, outline));
-  const approve = useAction(() => approvePlan(plan.id));
+  const approve = useAction(() => approvePlan(plan.id), "Plan approved");
   const [ref, width] = useWidth<HTMLDivElement>();
   const [tab, setTab] = useState<"steps" | "discussion">("steps");
   const busy = plan.status === "drafting";
@@ -546,8 +553,8 @@ const CHECK_LABEL: Record<string, string> = {
 
 function MilestoneGate({ plan, milestone }: { plan: Plan; milestone: PlanMilestone }) {
   const navigate = useApp((s) => s.navigate);
-  const approve = useAction(() => approvePlanMilestone(plan.id));
-  const recheck = useAction(() => recheckPlanMilestone(plan.id));
+  const approve = useAction(() => approvePlanMilestone(plan.id), "Milestone approved");
+  const recheck = useAction(() => recheckPlanMilestone(plan.id), "Checking the plan branch");
   const [confirm, setConfirm] = useState(false);
   const failed = milestone.checkStatus === "failed";
   const last = plan.milestones.filter((m) => !m.approvedAt).length <= 1;
@@ -632,16 +639,22 @@ function MilestoneGate({ plan, milestone }: { plan: Plan; milestone: PlanMilesto
   );
 }
 
-export function PlanDetail({ planId }: { planId: string }) {
+export function PlanDetail({ planId, view }: { planId: string; view?: "settings" | undefined }) {
   const plan = usePlan(planId);
   const projects = useProjects();
-  const approveMilestone = useAction(() => approvePlanMilestone(planId));
-  const pause = useAction((paused: boolean) => setPlanPaused(planId, paused));
-  const cancel = useAction(() => cancelPlan(planId));
+  const navigate = useApp((s) => s.navigate);
+  const approveMilestone = useAction(() => approvePlanMilestone(planId), "Milestone approved");
+  const pause = useAction(
+    (paused: boolean) => setPlanPaused(planId, paused),
+    (paused) => (paused ? "Plan paused" : "Plan resumed"),
+  );
+  const cancel = useAction(() => cancelPlan(planId), "Plan cancelled");
   const [confirmCancel, setConfirmCancel] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   if (!plan.data) return <QueryState query={plan} what="the plan" />;
   const p = plan.data;
+  if (view === "settings" && !["done", "cancelled"].includes(p.status)) {
+    return <PlanSettingsPage key={p.id} plan={p} />;
+  }
   const project = projects.data?.find((x) => x.id === p.projectId);
   const running = ["active", "paused", "milestone_review"].includes(p.status);
   const waiting = stepsNeedingYou(p);
@@ -662,7 +675,9 @@ export function PlanDetail({ planId }: { planId: string }) {
             </Button>
           ) : null}
           {!["done", "cancelled"].includes(p.status) ? (
-            <Button onClick={() => setSettingsOpen(true)}>Settings</Button>
+            <Button onClick={() => navigate({ name: "plans", planId: p.id, view: "settings" })}>
+              Settings
+            </Button>
           ) : null}
           {!["done", "cancelled"].includes(p.status) ? (
             <Button variant="ghost" onClick={() => setConfirmCancel(true)}>
@@ -683,6 +698,8 @@ export function PlanDetail({ planId }: { planId: string }) {
             up to {p.maxParallel} at a time · {p.maxAutoRetries}{" "}
             {p.maxAutoRetries === 1 ? "retry" : "retries"} per step · reviewer{" "}
             {p.reviewEnabled ? "on" : "off"}
+            {p.autoAcceptUnchecked && p.reviewEnabled ? " · auto accept" : ""}
+            {p.autoMerge ? " · auto merge" : ""}
           </span>
         </div>
         {p.statusReason ? <p className="small m-0 text-ink-muted">{p.statusReason}</p> : null}
@@ -725,9 +742,6 @@ export function PlanDetail({ planId }: { planId: string }) {
         </div>
       )}
 
-      {settingsOpen ? (
-        <PlanSettingsDialog plan={p} open={settingsOpen} onOpenChange={setSettingsOpen} />
-      ) : null}
       <ConfirmDialog
         open={confirmCancel}
         onOpenChange={setConfirmCancel}

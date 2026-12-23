@@ -35,7 +35,13 @@ function PlanRow({ plan, selected }: { plan: Plan; selected: boolean }) {
   );
 }
 
-export function PlansPage({ planId }: { planId: string | undefined }) {
+export function PlansPage({
+  planId,
+  view,
+}: {
+  planId: string | undefined;
+  view?: "settings" | undefined;
+}) {
   const plans = usePlans();
   const [creating, setCreating] = useState(false);
   const all = plans.data ?? [];
@@ -75,7 +81,7 @@ export function PlansPage({ planId }: { planId: string | undefined }) {
         </div>
       </ResizablePane>
       <section aria-label="Plan" className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {selected ? <PlanDetail planId={selected} /> : null}
+        {selected ? <PlanDetail planId={selected} view={view} /> : null}
       </section>
       <NewPlanDialog open={creating} onOpenChange={setCreating} />
     </div>

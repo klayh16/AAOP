@@ -84,6 +84,7 @@ function ProviderCard({ id }: { id: "claude_code" | "codex" | "gemini_cli" }) {
   const client = useQueryClient();
   const meta = PROVIDERS[id];
   const detect = useMutation({
+    meta: { success: "Detection finished" },
     mutationFn: (path?: string) => detectProviders(path, id),
     onSuccess: () => void client.invalidateQueries(),
   });

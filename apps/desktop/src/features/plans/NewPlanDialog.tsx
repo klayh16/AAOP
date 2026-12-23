@@ -45,6 +45,8 @@ export function NewPlanDialog({
   const [maxParallel, setMaxParallel] = useState(2);
   const [reviewEnabled, setReviewEnabled] = useState(true);
   const [maxAutoRetries, setMaxAutoRetries] = useState(3);
+  const [autoAcceptUnchecked, setAutoAccept] = useState(true);
+  const [autoMerge, setAutoMerge] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
   const project = gitProjects.find((p) => p.id === projectId) ?? gitProjects[0];
   const hasProject =
@@ -53,6 +55,7 @@ export function NewPlanDialog({
   const newPath = parentDir && name.trim() ? `${parentDir.replace(/\/$/, "")}/${name.trim()}` : "";
 
   const create = useMutation({
+    meta: { success: "Plan created" },
     mutationFn: async () => {
       const target =
         projectMode === "new" ? await createProject(parentDir, name.trim()) : (project as Project);
@@ -64,6 +67,8 @@ export function NewPlanDialog({
         maxParallel,
         maxAutoRetries,
         reviewEnabled,
+        autoAcceptUnchecked,
+        autoMerge,
       });
     },
     onSuccess: (plan) => {
@@ -273,6 +278,36 @@ export function NewPlanDialog({
                 After a step's checks pass, a read-only Claude Code agent reviews the changes. If it
                 asks for changes, the step's agent fixes them (within the retries above) before you
                 merge.
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={autoAcceptUnchecked}
+              onChange={(e) => setAutoAccept(e.target.checked)}
+            />
+            <span className="flex flex-col">
+              <span className="body">Accept steps without checks automatically</span>
+              <span className="small text-ink-faint">
+                When the project has no checks, a step the reviewer approved counts as accepted.
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={autoMerge}
+              onChange={(e) => setAutoMerge(e.target.checked)}
+            />
+            <span className="flex flex-col">
+              <span className="body">Merge automatically</span>
+              <span className="small text-ink-faint">
+                Ready steps merge and milestones are approved without you. AAOP still stops at a
+                conflict or when the plan branch fails its checks. You can change this later in the
+                plan&apos;s Settings.
               </span>
             </span>
           </label>

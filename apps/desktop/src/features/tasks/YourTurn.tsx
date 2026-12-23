@@ -28,11 +28,13 @@ export function YourTurn({ task }: { task: TaskListItem }) {
   );
   const hasChecks = (presets.data?.length ?? 0) > 0;
   const send = useMutation({
+    meta: { success: "Sent to the agent" },
     mutationFn: () => followUp(task.id, message.trim()),
     onSuccess: () => setMessage(""),
     onSettled: () => void client.invalidateQueries(),
   });
   const finish = useMutation({
+    meta: { success: "Task finished" },
     mutationFn: () => finishTask(task.id),
     onSettled: () => void client.invalidateQueries(),
   });

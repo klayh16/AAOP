@@ -107,6 +107,11 @@ pub struct Plan {
     pub max_auto_retries: i64,
     /// A reviewer agent looks at each step whose checks passed (M9.2).
     pub review_enabled: bool,
+    /// Without checks, a step the reviewer approved counts as accepted (ADR-024).
+    pub auto_accept_unchecked: bool,
+    /// Ready steps merge, and milestones whose plan-branch checks did not fail are approved,
+    /// without the user (ADR-024).
+    pub auto_merge: bool,
     /// The hidden task that checks the plan branch at milestone gates.
     pub integration_task_id: Option<String>,
     pub planner_session_id: Option<String>,
@@ -244,6 +249,10 @@ pub struct PlanSettings {
     pub max_parallel: i64,
     pub max_auto_retries: i64,
     pub review_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_accept_unchecked: bool,
+    #[serde(default)]
+    pub auto_merge: bool,
 }
 
 impl PlanSettings {
@@ -276,11 +285,15 @@ pub struct NewPlan {
     pub max_parallel: i64,
     #[serde(default = "default_retries")]
     pub max_auto_retries: i64,
-    #[serde(default = "default_review")]
+    #[serde(default = "default_true")]
     pub review_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_accept_unchecked: bool,
+    #[serde(default)]
+    pub auto_merge: bool,
 }
 
-fn default_review() -> bool {
+fn default_true() -> bool {
     true
 }
 

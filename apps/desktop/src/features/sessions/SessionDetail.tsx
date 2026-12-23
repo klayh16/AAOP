@@ -110,6 +110,7 @@ function SessionBody({ session }: { session: SessionListItem }) {
   const [seenTotal, setSeenTotal] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const stop = useMutation({
+    meta: { success: "Stop requested" },
     mutationFn: () => interruptSession(session.id),
     onMutate: () => setError(null),
     onError: (e) => setError(describeError(e)),

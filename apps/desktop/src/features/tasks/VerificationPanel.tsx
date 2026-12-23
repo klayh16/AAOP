@@ -43,6 +43,7 @@ function took(run: RunView): string {
 export function useRunVerification(taskId: string) {
   const client = useQueryClient();
   return useMutation({
+    meta: { success: "Checks started" },
     mutationFn: () => runVerification(taskId),
     onSettled: () => void client.invalidateQueries(),
   });

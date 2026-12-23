@@ -24,6 +24,7 @@ function useAddProject() {
   const client = useQueryClient();
   const navigate = useApp((s) => s.navigate);
   return useMutation({
+    meta: { success: (data) => (data ? "Project added" : null) },
     mutationFn: async () => {
       const dir = await open({
         directory: true,

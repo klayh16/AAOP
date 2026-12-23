@@ -103,6 +103,7 @@ function ChangeDialog({
     onSuccess: setPreview,
   });
   const apply = useMutation({
+    meta: { success: "Changes applied" },
     mutationFn: (p: IntegrationPreview) => applyObservation(projectId, action, p.beforeHash),
     onSuccess: onClose,
     onSettled: () => void client.invalidateQueries(),

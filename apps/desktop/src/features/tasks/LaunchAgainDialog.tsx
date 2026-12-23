@@ -57,6 +57,7 @@ export function LaunchAgainDialog({
       latest.unverified.length
     : 0;
   const launch = useMutation({
+    meta: { success: "Agent launched" },
     mutationFn: () =>
       launchSession({
         projectId: task.projectId ?? "",

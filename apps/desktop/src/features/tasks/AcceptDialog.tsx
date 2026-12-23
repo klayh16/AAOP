@@ -17,6 +17,7 @@ export function AcceptDialog({
   const client = useQueryClient();
   const [note, setNote] = useState("");
   const accept = useMutation({
+    meta: { success: "Task accepted" },
     mutationFn: () => acceptManually(taskId, note.trim()),
     onSuccess: () => {
       setNote("");

@@ -418,6 +418,7 @@ Start with one task contract, one provider, one managed session, durable state, 
 | ADR-020 | Codex runs through `codex exec --json`, not the app-server | Keeps Codex sessions detached (ADR-015); a stdio JSON-RPC server dies with the app | No interactive approvals for Codex yet; sandbox `workspace-write` in the task worktree. See `docs/adr/0020-codex-exec-not-app-server.md` |
 | ADR-021 | Tasks are conversations; the user finishes them | Real work takes several turns; a single headless turn should not end the task | A finished or stopped turn goes `waiting_for_input`; follow-ups resume the conversation (no extra attempt); Finish runs verification. See `docs/adr/0021-tasks-are-conversations.md` |
 | ADR-022 | Plans: semi-automatic orchestration with human merge gates | A design document needs milestones, dependent and parallel steps, and later steps need earlier code | A planning agent proposes, the user approves; steps run in dependency order up to `max_parallel` from the plan branch; the user merges each checked step and approves each milestone. See `docs/adr/0022-plans-semi-automatic-orchestration.md` |
+| ADR-024 | Plan automation | Without checks, every step needed a manual accept; every merge and milestone needed the user | Per-plan settings: accept unchecked steps the reviewer approved (default on); merge ready steps and approve milestones whose plan-branch checks did not fail (default off). See `docs/adr/0024-plan-automation.md` |
 | ADR-023 | Generated files are not part of the artifact | Checks that write caches were "mutated artifacts", and caches reached plan branches | Fingerprints and plan snapshots leave out a fixed list of caches and OS/editor litter (not build outputs); projects AAOP creates start with a `.gitignore`. See `docs/adr/0023-generated-files-are-not-the-artifact.md` |
 
 ### 3.1 Technology baseline
@@ -2100,7 +2101,7 @@ Keep command names typed and narrow. Exact names may follow the codebase convent
 - `plan_approve(plan_id)`: creates the plan branch and worktree and one task per step
 - `plan_merge_step(step_id)`, `plan_resolve_conflict(step_id)`, `plan_skip_step(step_id)`
 - `plan_approve_milestone(plan_id)`, `plan_set_paused(plan_id, paused)`, `plan_cancel(plan_id)`
-- `plan_update_settings(plan_id, settings)`: steps at a time (1–8), automatic retries per step (0–10, default 3), reviewer on/off. Allowed until the plan ends; applies from the next reconcile, and running steps are not stopped
+- `plan_update_settings(plan_id, settings)`: steps at a time (1–8), automatic retries per step (0–10, default 3), reviewer on/off, accept unchecked steps the reviewer approved (default on) and merge automatically (default off, ADR-024). Allowed until the plan ends; applies from the next reconcile, and running steps are not stopped
 - Event `aaop://plan-updated` `{ schemaVersion, planId }`
 
 ### 14.6 Settings/diagnostics commands

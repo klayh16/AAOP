@@ -850,3 +850,41 @@ body {
     animation: none;
   }
 }
+
+/* Toasts: short confirmations that hide on their own. */
+.ao-toaster {
+  position: fixed;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  pointer-events: none;
+}
+.ao-toast {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-200);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-popover);
+  animation: ao-toast-in 160ms ease-out;
+}
+@keyframes ao-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ao-toast {
+    animation: none;
+  }
+}

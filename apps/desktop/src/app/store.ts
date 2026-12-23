@@ -6,7 +6,7 @@ export type Route =
   | { name: "approvals" }
   | { name: "tasks"; taskId?: string; tab?: TaskListTab }
   | { name: "task-new"; projectId?: string }
-  | { name: "plans"; planId?: string }
+  | { name: "plans"; planId?: string; view?: "settings" | undefined }
   | { name: "sessions"; sessionId?: string; tab?: SessionListTab }
   | { name: "activity" }
   | { name: "projects"; projectId?: string }

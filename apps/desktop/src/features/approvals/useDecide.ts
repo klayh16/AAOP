@@ -12,6 +12,7 @@ export interface DecideInput {
 export function useDecide() {
   const client = useQueryClient();
   return useMutation({
+    meta: { success: "Decision sent" },
     mutationFn: ({ id, choice, scope = "once", message = null }: DecideInput) =>
       decideApproval(id, choice, scope, message),
     onSettled: () => void client.invalidateQueries(),

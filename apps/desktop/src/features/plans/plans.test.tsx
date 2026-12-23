@@ -7,6 +7,7 @@ import { ipc } from "../../test/tauri-mock";
 import { addFiles, baseName, NewPlanDialog } from "./NewPlanDialog";
 import { PlanDetail, sourcesLabel, stepsNeedingYou } from "./PlanDetail";
 import { placeOf } from "./PlanStepLine";
+import { useApp } from "../../app/store";
 
 vi.mock("@tauri-apps/api/core", async () => import("../../test/tauri-mock"));
 vi.mock("@tauri-apps/api/event", async () => import("../../test/tauri-mock"));
@@ -64,6 +65,8 @@ function plan(overrides: Partial<Plan> = {}): Plan {
     maxParallel: 2,
     maxAutoRetries: 2,
     reviewEnabled: true,
+    autoAcceptUnchecked: true,
+    autoMerge: false,
     integrationTaskId: "checks1",
     plannerSessionId: null,
     baseCommit: "abc",
@@ -164,6 +167,8 @@ describe("plans", () => {
           maxParallel: 2,
           maxAutoRetries: 3,
           reviewEnabled: true,
+          autoAcceptUnchecked: true,
+          autoMerge: false,
         },
       }),
     );
@@ -403,20 +408,35 @@ describe("plans", () => {
       await screen.findByText(/up to 2 at a time · 2 retries per step · reviewer on/),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.change(within(dialog).getByLabelText("Steps running at the same time"), {
+    expect(useApp.getState().route).toEqual({ name: "plans", planId: "plan1", view: "settings" });
+    cleanup();
+    render(wrap(<PlanDetail planId="plan1" view="settings" />));
+    const page = await screen.findByRole("heading", { name: "Plan settings" });
+    expect(page).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Steps running at the same time/), {
       target: { value: "3" },
     });
-    fireEvent.change(within(dialog).getByLabelText("Automatic retries per step"), {
+    fireEvent.change(screen.getByLabelText(/Automatic retries per step/), {
       target: { value: "5" },
     });
-    fireEvent.click(within(dialog).getByRole("checkbox"));
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByLabelText(/Review each step/));
+    fireEvent.click(screen.getByLabelText(/Merge automatically/));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await vi.waitFor(() =>
       expect(ipc.calls.find((c) => c.command === "plan_update_settings")?.args).toEqual({
         planId: "plan1",
-        settings: { maxParallel: 3, maxAutoRetries: 5, reviewEnabled: false },
+        settings: {
+          maxParallel: 3,
+          maxAutoRetries: 5,
+          reviewEnabled: false,
+          autoAcceptUnchecked: true,
+          autoMerge: true,
+        },
       }),
+    );
+    // Saved: back to the plan.
+    await vi.waitFor(() =>
+      expect(useApp.getState().route).toEqual({ name: "plans", planId: "plan1" }),
     );
   });
 

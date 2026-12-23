@@ -299,6 +299,7 @@ function FirstRun({ data }: { data: DashboardSummary }) {
   const client = useQueryClient();
   const providerReady = data.providers.some((p) => p.availability === "available");
   const add = useMutation({
+    meta: { success: (data) => (data ? "Project added" : null) },
     mutationFn: async () => {
       const dir = await open({
         directory: true,

@@ -17,6 +17,7 @@ export function CloseAfterCheckDialog({
   const client = useQueryClient();
   const [note, setNote] = useState("");
   const close = useMutation({
+    meta: { success: "Task closed" },
     mutationFn: () => markFailedAfterCheck(taskId, note.trim()),
     onSuccess: () => {
       setNote("");

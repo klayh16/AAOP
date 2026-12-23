@@ -67,6 +67,9 @@ export function NewTaskPage({ projectId: initialProject }: { projectId: string |
     title.trim() !== "" && objective.trim() !== "" && criteriaComplete && attemptsValid;
 
   const save = useMutation({
+    meta: {
+      success: (_data, andLaunch) => (andLaunch ? "Task created and launched" : "Task created"),
+    },
     mutationFn: async (andLaunch: boolean) => {
       const task = await createTask({
         projectId: effectiveProject || null,

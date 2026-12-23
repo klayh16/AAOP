@@ -792,6 +792,17 @@ impl PlanService {
     pub fn merge_step(&self, step_id: &str) -> AppResult<PlanDetail> {
         let plan_id = {
             let _guard = self.guard()?;
+            self.merge_step_locked(step_id, None)?
+        };
+        self.sink.plan_updated(&plan_id);
+        self.reconcile(&plan_id)?;
+        self.detail(&plan_id)
+    }
+
+    /// The merge itself; the caller holds the guard. `by_aaop` is the note kept on a step that
+    /// AAOP merged on its own (Merge automatically, ADR-024).
+    fn merge_step_locked(&self, step_id: &str, by_aaop: Option<&str>) -> AppResult<String> {
+        {
             let (plan, step, task) = self.db.with(|conn| {
                 let step = plans::step(conn, step_id)?;
                 let plan = plans::get(conn, &step.plan_id)?;
@@ -848,6 +859,9 @@ impl PlanService {
                 match &outcome {
                     MergeOutcome::Merged(merge) => {
                         plans::set_step_merged(conn, step_id, &snapshot, merge)?;
+                        if let Some(note) = by_aaop {
+                            plans::set_step_reason(conn, step_id, Some(note))?;
+                        }
                     }
                     MergeOutcome::Conflict(files) => {
                         plans::set_step_status(
@@ -890,11 +904,8 @@ the plan branch and resolve them, or skip the step.",
                     step.key
                 );
             }
-            plan.id
-        };
-        self.sink.plan_updated(&plan_id);
-        self.reconcile(&plan_id)?;
-        self.detail(&plan_id)
+            Ok(plan.id)
+        }
     }
 
     /// Writes the merged step's handoff note to `docs/plan/handoffs/<key>.md` and commits it on
@@ -1246,39 +1257,45 @@ the plan branch and resolve them, or skip the step.",
     pub fn approve_milestone(&self, plan_id: &str) -> AppResult<PlanDetail> {
         {
             let _guard = self.guard()?;
-            self.db.with(|conn| {
-                let plan = plans::get(conn, plan_id)?;
-                if plan.status != PlanStatus::MilestoneReview {
-                    return Err(AppError::InvalidInput(
-                        "no milestone is waiting for approval".into(),
-                    ));
-                }
-                let milestones = plans::milestones(conn, plan_id)?;
-                let Some(current) = milestones.iter().find(|m| m.approved_at.is_none()) else {
-                    return Err(AppError::Internal("no open milestone".into()));
-                };
-                plans::approve_milestone(conn, &current.id)?;
-                let last = milestones
-                    .iter()
-                    .filter(|m| m.approved_at.is_none())
-                    .count()
-                    == 1;
-                if last {
-                    plans::set_status(
-                        conn,
-                        plan_id,
-                        PlanStatus::Done,
-                        Some("Every milestone is merged into the plan branch."),
-                    )?;
-                } else {
-                    plans::set_status(conn, plan_id, PlanStatus::Active, None)?;
-                }
-                Ok(())
-            })?;
+            self.approve_milestone_locked(plan_id, None)?;
         }
         self.sink.plan_updated(plan_id);
         self.reconcile(plan_id)?;
         self.detail(plan_id)
+    }
+
+    /// Opens the next milestone or ends the plan; the caller holds the guard. `by_aaop` is the
+    /// reason kept on the plan when AAOP approved the milestone on its own (ADR-024).
+    fn approve_milestone_locked(&self, plan_id: &str, by_aaop: Option<&str>) -> AppResult<()> {
+        self.db.with(|conn| {
+            let plan = plans::get(conn, plan_id)?;
+            if plan.status != PlanStatus::MilestoneReview {
+                return Err(AppError::InvalidInput(
+                    "no milestone is waiting for approval".into(),
+                ));
+            }
+            let milestones = plans::milestones(conn, plan_id)?;
+            let Some(current) = milestones.iter().find(|m| m.approved_at.is_none()) else {
+                return Err(AppError::Internal("no open milestone".into()));
+            };
+            plans::approve_milestone(conn, &current.id)?;
+            let last = milestones
+                .iter()
+                .filter(|m| m.approved_at.is_none())
+                .count()
+                == 1;
+            if last {
+                plans::set_status(
+                    conn,
+                    plan_id,
+                    PlanStatus::Done,
+                    Some("Every milestone is merged into the plan branch."),
+                )?;
+            } else {
+                plans::set_status(conn, plan_id, PlanStatus::Active, by_aaop)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn pause(&self, plan_id: &str, paused: bool) -> AppResult<PlanDetail> {
@@ -1415,10 +1432,45 @@ the plan branch and resolve them, or skip the step.",
         }
         let mut changed = false;
 
+        // 0. Merge automatically (ADR-024): a milestone whose plan-branch checks did not fail
+        //    is approved without the user.
+        if plan.status == PlanStatus::MilestoneReview && plan.auto_merge {
+            let milestones = self.db.with(|conn| plans::milestones(conn, plan_id))?;
+            if let Some(current) = milestones.iter().find(|m| m.approved_at.is_none())
+                && !matches!(current.check_status.as_deref(), Some("failed" | "running"))
+            {
+                let note = format!(
+                    "Milestone \"{}\" approved by AAOP (Merge automatically is on).",
+                    current.name
+                );
+                self.approve_milestone_locked(plan_id, Some(&note))?;
+                self.reconcile_locked(plan_id)?;
+                return Ok(true);
+            }
+        }
+
         // 1. Each step follows its task.
         let steps = self.db.with(|conn| plans::steps(conn, plan_id))?;
         for step in &steps {
             changed |= self.sync_step(&plan, step)?;
+        }
+
+        // 1b. Merge automatically (ADR-024): ready steps go into the plan branch.
+        if plan.auto_merge && plan.status == PlanStatus::Active {
+            let ready: Vec<String> = self.db.with(|conn| {
+                Ok(plans::steps(conn, plan_id)?
+                    .into_iter()
+                    .filter(|s| s.status == StepStatus::AwaitingMerge)
+                    .map(|s| s.id)
+                    .collect())
+            })?;
+            for step_id in ready {
+                self.merge_step_locked(
+                    &step_id,
+                    Some("Merged by AAOP (Merge automatically is on)."),
+                )?;
+                changed = true;
+            }
         }
 
         // 2. The current milestone: when all its steps are settled, the user approves it.
@@ -1792,6 +1844,23 @@ the plan branch and resolve them, or skip the step.",
             }
             // No checks to run: the reviewer is then the only automatic look at the work.
             T::CompletedUnverified => match (stored_review(step), &step.review_session_id) {
+                // Accept steps without checks automatically (ADR-024): the reviewer's approval
+                // is the evidence, and the note says so on the task.
+                (Some(review), _)
+                    if review.verdict == "approve"
+                        && plan.auto_accept_unchecked
+                        && plan.status == PlanStatus::Active =>
+                {
+                    let Some(verifier) = self.verifier.get() else {
+                        return Ok(false);
+                    };
+                    verifier.accept_manual(
+                        task_id,
+                        "accepted by AAOP for the plan: the project has no checks and the reviewer approved"
+                            .into(),
+                    )?;
+                    return Ok(true);
+                }
                 (Some(_), _) => return Ok(false),
                 (None, Some(session_id)) => {
                     let session_id = session_id.clone();
@@ -1956,6 +2025,8 @@ mod tests {
             max_parallel: 2,
             max_auto_retries: 2,
             review_enabled: true,
+            auto_accept_unchecked: true,
+            auto_merge: false,
             integration_task_id: None,
             planner_session_id: None,
             base_commit: None,

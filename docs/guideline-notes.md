@@ -95,16 +95,23 @@ References: Milestone 9.1, ADR-022, commits `21f0231` and `fe8f7db`.
 
 ### Plan settings
 
-- **Settings** in a plan's header changes, at any time until the plan ends:
-  - steps running at the same time;
-  - automatic retries per step (default **3**);
-  - the reviewer.
+- **Settings** in a plan's header opens the plan's settings screen (‹ Back to plan returns). They change at any time until the plan ends:
+  - **Running:** steps at the same time; automatic retries per step (default **3**).
+  - **Review:** the reviewer.
+  - **Automation** (ADR-024):
+    - **Accept steps without checks automatically** (default on): with no checks, a step the reviewer approved is accepted by AAOP, and the task's note says so. Without a reviewer the step still waits for you.
+    - **Merge automatically** (default off): ready steps merge, and milestones are approved and the next one opened, without you. AAOP still stops at a conflict, when the plan branch fails its checks, and while the plan is paused.
 - **When the changes take effect:**
   - More steps at a time starts waiting steps at once.
   - Fewer steps at a time stops nothing; no new step starts until the count is below the new limit.
   - Retries apply to later failures. A step that already used up its retries waits for **Ask the agent to fix**.
   - Turning the reviewer off lets a review already under way finish.
-- The header line shows the current settings: "up to N at a time · M retries per step · reviewer on/off".
+- The header line shows the current settings: "up to N at a time · M retries per step · reviewer on/off", plus "auto accept" and "auto merge" when on.
+
+### Toasts
+
+- A successful action shows a short confirmation with an icon in the bottom-right corner, for about 2 seconds. For example: plan created, settings saved, step merged, task accepted, follow-up sent.
+- Errors still show where they happened and stay until the next attempt, so nothing important disappears on its own.
 - **Why here and not on the project:** they belong to one plan; project settings (checks, worktree setup) apply to everything in the project.
 
 ## 4. Creating a plan

@@ -147,6 +147,7 @@ function TaskHeader({ task }: { task: TaskListItem }) {
   const relaunch = task.status !== "ready";
   const budgetLeft = task.budgetMaxAttempts === null || task.attemptsUsed < task.budgetMaxAttempts;
   const launch = useMutation({
+    meta: { success: "Agent launched" },
     mutationFn: () => {
       if (!task.projectId) throw new Error("The task has no project.");
       return launchSession({ projectId: task.projectId, taskId: task.id });
@@ -156,6 +157,7 @@ function TaskHeader({ task }: { task: TaskListItem }) {
     onSettled: () => void client.invalidateQueries(),
   });
   const stop = useMutation({
+    meta: { success: "Stop requested" },
     mutationFn: (sessionId: string) => interruptSession(sessionId),
     onError: (e) => setError(describeError(e)),
     onSettled: () => void client.invalidateQueries(),
@@ -378,6 +380,7 @@ function Worktree({ task }: { task: TaskListItem }) {
     enabled: Boolean(task.worktreeSetupLogPath),
   });
   const remove = useMutation({
+    meta: { success: "Worktree removed" },
     mutationFn: (force: boolean) => removeTaskWorktree(task.id, force),
     onSuccess: () => {
       setConfirm("none");
@@ -605,6 +608,7 @@ export function StallSetting({ task }: { task: TaskListItem }) {
   const value = Number(minutes);
   const valid = Number.isInteger(value) && value >= 1 && value <= 1440;
   const save = useMutation({
+    meta: { success: "Saved" },
     mutationFn: () => setStallAfter(task.id, value * 60),
     onSettled: () => void client.invalidateQueries(),
   });

@@ -105,6 +105,7 @@ function SetupEditor({
   );
   const [minutes, setMinutes] = useState(String(Math.round(initial.timeoutSeconds / 60)));
   const save = useMutation({
+    meta: { success: "Worktree setup saved" },
     mutationFn: () =>
       setWorktreeSetup(projectId, {
         copyFiles: files

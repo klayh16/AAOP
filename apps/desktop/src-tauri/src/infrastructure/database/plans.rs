@@ -12,8 +12,8 @@ use crate::error::{AppError, AppResult};
 
 const PLAN_COLUMNS: &str =
     "id, project_id, title, source_path, notes, documents_json, provider, status,
-    status_reason, max_parallel, max_auto_retries, review_enabled, integration_task_id,
-    planner_session_id, base_commit, branch_name, worktree_path, created_at, updated_at";
+    status_reason, max_parallel, max_auto_retries, review_enabled, auto_accept_unchecked, auto_merge,
+    integration_task_id, planner_session_id, base_commit, branch_name, worktree_path, created_at, updated_at";
 
 fn plan_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
     Ok(Plan {
@@ -29,6 +29,8 @@ fn plan_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
         max_parallel: row.get("max_parallel")?,
         max_auto_retries: row.get("max_auto_retries")?,
         review_enabled: row.get::<_, i64>("review_enabled")? != 0,
+        auto_accept_unchecked: row.get::<_, i64>("auto_accept_unchecked")? != 0,
+        auto_merge: row.get::<_, i64>("auto_merge")? != 0,
         integration_task_id: row.get("integration_task_id")?,
         planner_session_id: row.get("planner_session_id")?,
         base_commit: row.get("base_commit")?,
@@ -88,8 +90,8 @@ pub fn insert(conn: &Connection, record: &PlanRecord<'_>) -> AppResult<Plan> {
     conn.execute(
         "INSERT INTO plans (id, project_id, title, source_path, notes, documents_json, provider,
             status, max_parallel, max_auto_retries, base_commit, branch_name, worktree_path,
-            created_at, updated_at, review_enabled)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'draft', ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)",
+            created_at, updated_at, review_enabled, auto_accept_unchecked, auto_merge)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'draft', ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16)",
         params![
             id,
             input.project_id,
@@ -104,7 +106,9 @@ pub fn insert(conn: &Connection, record: &PlanRecord<'_>) -> AppResult<Plan> {
             record.branch,
             record.worktree,
             now,
-            input.review_enabled
+            input.review_enabled,
+            input.auto_accept_unchecked,
+            input.auto_merge
         ],
     )?;
     get(conn, &id)
@@ -428,6 +432,15 @@ pub fn set_step_merged(
     Ok(())
 }
 
+/// A note on a step without changing its status (e.g. who merged it).
+pub fn set_step_reason(conn: &Connection, step_id: &str, reason: Option<&str>) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plan_steps SET status_reason = ?2, updated_at = ?3 WHERE id = ?1",
+        params![step_id, reason, now_utc()],
+    )?;
+    Ok(())
+}
+
 pub fn set_step_review(
     conn: &Connection,
     step_id: &str,
@@ -523,12 +536,14 @@ pub fn update_settings(
     }
     conn.execute(
         "UPDATE plans SET max_parallel = ?2, max_auto_retries = ?3, review_enabled = ?4,
-            updated_at = ?5 WHERE id = ?1",
+            auto_accept_unchecked = ?5, auto_merge = ?6, updated_at = ?7 WHERE id = ?1",
         params![
             plan_id,
             settings.max_parallel,
             settings.max_auto_retries,
             settings.review_enabled,
+            settings.auto_accept_unchecked,
+            settings.auto_merge,
             now_utc()
         ],
     )?;

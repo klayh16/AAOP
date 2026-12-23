@@ -50,6 +50,7 @@ export function CheckpointPanel({ task }: { task: TaskListItem }) {
   const [draft, setDraft] = useState<CheckpointEdit | null>(null);
   const latest = versions.data?.[0];
   const save = useMutation({
+    meta: { success: "Checkpoint saved" },
     mutationFn: (edit: CheckpointEdit) => saveCheckpoint(task.id, latest?.version ?? 0, edit),
     onSuccess: () => {
       setDraft(null);

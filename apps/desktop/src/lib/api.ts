@@ -856,6 +856,10 @@ export interface Plan {
   maxAutoRetries: number;
   /** A reviewer agent looks at each step whose checks passed (M9.2). */
   reviewEnabled: boolean;
+  /** Without checks, a step the reviewer approved counts as accepted (ADR-024). */
+  autoAcceptUnchecked: boolean;
+  /** Ready steps merge and milestones are approved without the user (ADR-024). */
+  autoMerge: boolean;
   /** The hidden task that checks the plan branch at milestone gates. */
   integrationTaskId: string | null;
   plannerSessionId: string | null;
@@ -965,6 +969,8 @@ export interface NewPlan {
   maxParallel?: number;
   maxAutoRetries?: number;
   reviewEnabled?: boolean;
+  autoAcceptUnchecked?: boolean;
+  autoMerge?: boolean;
 }
 
 export function listPlans(): Promise<PlanDetail[]> {
@@ -1012,6 +1018,8 @@ export interface PlanSettings {
   maxParallel: number;
   maxAutoRetries: number;
   reviewEnabled: boolean;
+  autoAcceptUnchecked: boolean;
+  autoMerge: boolean;
 }
 
 /** Steps at a time, automatic retries and the reviewer, after the plan is created. */

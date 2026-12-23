@@ -51,6 +51,7 @@ export function VerificationPresets({ projectId }: { projectId: string }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [deleting, setDeleting] = useState<VerificationCommand | null>(null);
   const save = useMutation({
+    meta: { success: "Check saved" },
     mutationFn: (d: Draft) =>
       saveVerificationCommand(projectId, {
         id: d.id,
@@ -65,6 +66,7 @@ export function VerificationPresets({ projectId }: { projectId: string }) {
     onSettled: () => void client.invalidateQueries(),
   });
   const remove = useMutation({
+    meta: { success: "Check removed" },
     mutationFn: (id: string) => deleteVerificationCommand(id),
     onSuccess: () => setDeleting(null),
     onSettled: () => void client.invalidateQueries(),

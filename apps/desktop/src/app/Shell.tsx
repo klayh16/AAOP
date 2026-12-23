@@ -69,7 +69,7 @@ function Page({ route }: { route: Route }) {
     case "task-new":
       return <NewTaskPage projectId={route.projectId} />;
     case "plans":
-      return <PlansPage planId={route.planId} />;
+      return <PlansPage planId={route.planId} view={route.view} />;
     case "sessions":
       return <SessionsPage sessionId={route.sessionId} tab={route.tab ?? "all"} />;
     case "activity":
