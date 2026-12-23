@@ -70,6 +70,18 @@ export function TaskRow({
 
 export const SESSION_COLUMNS = "20px minmax(0,1fr) 150px 120px 56px 48px";
 
+/**
+ * What a session row says after its title: the project, the task when its name differs from
+ * the title, and the turn of the task's conversation. Never the title again.
+ */
+export function sessionSubtitle(session: SessionListItem, turn?: number): string {
+  const parts = [session.projectName ?? "no project"];
+  if (session.taskTitle && session.taskTitle !== session.title) parts.push(session.taskTitle);
+  if (turn !== undefined) parts.push(`Turn ${turn}`);
+  else if (!session.taskId) parts.push("no task");
+  return parts.join(" · ");
+}
+
 /** For narrow places such as the task panel: status, title, origin, duration. */
 export const COMPACT_SESSION_COLUMNS = "20px minmax(0,1fr) auto 56px";
 
@@ -132,7 +144,7 @@ export function SessionRow({
         {session.title ?? "Untitled session"}
         <span className="ao-faint" style={{ fontWeight: 400 }}>
           {" · "}
-          {session.taskTitle ?? "unassigned"}
+          {sessionSubtitle(session, turn)}
         </span>
       </div>
       <div className="ao-row-flex">

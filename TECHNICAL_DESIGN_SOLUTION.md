@@ -23,6 +23,11 @@
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
 - User-facing behaviour after the MVP is recorded in `docs/guideline-notes.md`, the source for the user guide. Keep it current with every product change.
+- Agent sessions screens:
+  - Sessions without a task get short titles: "Planning: …", "Plan discussion: …", "Review: …" (`LaunchOptions.title`; migration 0010 renames older ones).
+  - The list filters by project, pages to fit the window, and its subtitles show the project, the task when it differs and the turn.
+  - The session screen pages its timeline newest first (50 per page).
+  - The header shows the full title with Stop beside it, the status as a prominent badge, and the status reason in plain words.
 - Plan steps without checks (ADR-022): a step that finishes unverified is reviewed too, then waits for the user to accept it. The orchestrator finishes turns with the note "finished by AAOP for the plan".
 - Generated files (ADR-023, §11.4): fingerprints and plan snapshots leave out caches and OS/editor litter (`infrastructure/generated.rs`); projects AAOP creates start with a `.gitignore`.
 - Milestone 9.2 (ADR-022): migration 0009 adds:
@@ -2067,6 +2072,7 @@ Keep command names typed and narrow. Exact names may follow the codebase convent
 - `session_interrupt(session_id)`
 - `session_resume(input)`
 - `session_get_events(session_id, cursor, limit)`
+- `session_events_page(session_id, filter, offset, limit)`: one timeline page, newest first, with the total that matches the filter (`all`, `all_with_hooks`, `tools`, `messages`, `app`, `hooks`)
 - `session_get_logs(session_id, stream, offset, limit)`
 - `session_get_capabilities(session_id)`
 

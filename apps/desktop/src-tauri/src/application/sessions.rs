@@ -86,6 +86,8 @@ pub struct LaunchOptions {
     pub working_dir: Option<PathBuf>,
     /// For a session without a task: continue this earlier session's conversation.
     pub resume_session_id: Option<String>,
+    /// The session's title; otherwise the task's title, or the prompt's first line.
+    pub title: Option<String>,
 }
 
 struct Watch {
@@ -220,6 +222,7 @@ impl Supervisor {
             policy,
             working_dir,
             resume_session_id,
+            title: title_override,
         } = options;
         let (project, task, installation) = self.db.with(|conn| {
             let project = projects::get(conn, &input.project_id)?;
@@ -459,9 +462,8 @@ impl Supervisor {
         };
         let stdout_file = dir.join("stdout.log");
         let stderr_file = dir.join("stderr.log");
-        let title = task
-            .as_ref()
-            .map(|t| t.contract.title.clone())
+        let title = title_override
+            .or_else(|| task.as_ref().map(|t| t.contract.title.clone()))
             .unwrap_or_else(|| session_title(&prompt));
         let cwd_text = path_string(&cwd);
 

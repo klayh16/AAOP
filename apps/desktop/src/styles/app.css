@@ -291,6 +291,13 @@ body {
   font-weight: 500;
   white-space: nowrap;
 }
+/* A status that heads a screen: bigger, with a border in its own tone. */
+.ao-badge-prominent {
+  height: 24px;
+  padding: 0 8px 0 6px;
+  font-size: 13px;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+}
 .ao-badge-plain {
   background: none;
   padding: 0;

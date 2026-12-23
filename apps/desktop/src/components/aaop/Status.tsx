@@ -128,6 +128,8 @@ export interface StatusBadgeProps {
   reason?: string | null | undefined;
   iconOnly?: boolean;
   plain?: boolean;
+  /** Heads a screen (session or task detail): bigger and outlined. */
+  prominent?: boolean;
 }
 
 /** Icon + label in the status tone. The reason, when known, is the tooltip (TDS §13.7). */
@@ -137,12 +139,18 @@ export function StatusBadge({
   reason,
   iconOnly = false,
   plain = false,
+  prominent = false,
 }: StatusBadgeProps) {
   const info = statusInfo(status);
   const text = label ?? info.label;
   return (
     <span
-      className={cn("ao-badge", `ao-tone-${info.tone}`, plain && "ao-badge-plain")}
+      className={cn(
+        "ao-badge",
+        `ao-tone-${info.tone}`,
+        plain && "ao-badge-plain",
+        prominent && "ao-badge-prominent",
+      )}
       title={reason ? `${text}: ${reason}` : text}
       aria-label={iconOnly ? text : undefined}
       role={iconOnly ? "img" : undefined}

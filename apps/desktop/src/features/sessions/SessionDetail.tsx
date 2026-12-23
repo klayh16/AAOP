@@ -15,13 +15,18 @@ import {
   interruptSession,
   type AgentEvent,
   type SessionListItem,
+  type TimelineQuery,
 } from "../../lib/api";
 import { clock, duration, homePath } from "../../lib/format";
-import { useApprovals, useSession, useSessionEvents } from "../../lib/queries";
+import { useApprovals, useSession, useSessionEventsPage } from "../../lib/queries";
+import { Pager } from "../../components/aaop/Pager";
 import { approvalInput, remaining, useNow } from "../../components/aaop/ApprovalCard";
 import { ACTIVE_SESSION_STATUSES, includes } from "../../lib/status";
 
 type TimelineFilter = "all" | "tools" | "messages" | "app" | "hooks";
+
+/** Timeline events per page. */
+export const TIMELINE_PAGE = 50;
 
 export function matchesFilter(event: AgentEvent, filter: TimelineFilter, managed = true): boolean {
   switch (filter) {
@@ -37,6 +42,14 @@ export function matchesFilter(event: AgentEvent, filter: TimelineFilter, managed
     case "app":
       return event.source === "app" || event.source === "recovery";
   }
+}
+
+/** A session's status reason in plain words; the provider's own phrases need context. */
+export function describeSessionReason(status: string, reason: string): string {
+  if (status === "completed" && reason === "provider reported success") {
+    return "The agent's run ended normally (its CLI reported success). This is not proof the work is right; the task's checks are.";
+  }
+  return reason;
 }
 
 /** The session's own controls, built from its capability snapshot (TDS §7.9). */
@@ -59,6 +72,10 @@ export function sessionActions(
   }
   if (live) {
     actions.push({
+      title:
+        caps.send_message_to_running_session !== "supported"
+          ? "Stops the agent's run. Instructions cannot be sent while it runs (headless runs take no input)."
+          : undefined,
       label: stopping || session.status === "interrupting" ? "Stopping…" : "Stop",
       onRun: stop,
       variant: "danger",
@@ -68,14 +85,6 @@ export function sessionActions(
         caps.interrupt_managed_process === "supported"
           ? "the process is not recorded yet"
           : "not supported by this provider",
-    });
-  }
-  if (live && caps.send_message_to_running_session !== "supported") {
-    actions.push({
-      label: "Send instruction",
-      onRun: () => undefined,
-      supported: false,
-      reason: "headless runs take no input while running",
     });
   }
   return actions;
@@ -96,8 +105,9 @@ export function SessionDetail({ sessionId }: { sessionId: string }) {
 function SessionBody({ session }: { session: SessionListItem }) {
   const navigate = useApp((s) => s.navigate);
   const client = useQueryClient();
-  const events = useSessionEvents(session.id);
-  const [filter, setFilter] = useState<TimelineFilter>("all");
+  const [filter, setFilterState] = useState<TimelineFilter>("all");
+  const [page, setPage] = useState(0);
+  const [seenTotal, setSeenTotal] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const stop = useMutation({
     mutationFn: () => interruptSession(session.id),
@@ -107,8 +117,23 @@ function SessionBody({ session }: { session: SessionListItem }) {
   });
   const live = includes(ACTIVE_SESSION_STATUSES, session.status);
   const observed = session.origin !== "managed";
-  const shown = (events.data ?? []).filter((e) => matchesFilter(e, filter, !observed));
-  const hasHooks = (events.data ?? []).some((e) => e.source === "hook");
+  const query: TimelineQuery = filter === "all" && observed ? "all_with_hooks" : filter;
+  const events = useSessionEventsPage(session.id, query, page, TIMELINE_PAGE);
+  const hooks = useSessionEventsPage(session.id, "hooks", 0, 1);
+  const hasHooks = (hooks.data?.total ?? 0) > 0;
+  const total = events.data?.total ?? 0;
+  const shown = events.data?.events ?? [];
+  // On an older page, new events do not move the list; say how many arrived.
+  const arrived = page > 0 && seenTotal !== null ? Math.max(0, total - seenTotal) : 0;
+  const setFilter = (next: TimelineFilter) => {
+    setFilterState(next);
+    setPage(0);
+    setSeenTotal(null);
+  };
+  const goTo = (next: number) => {
+    setPage(next);
+    setSeenTotal(next > 0 ? (seenTotal ?? total) : null);
+  };
   const usage = session.usage as {
     estimated_cost_usd?: number | null;
     num_turns?: number | null;
@@ -136,9 +161,14 @@ function SessionBody({ session }: { session: SessionListItem }) {
             </>
           ) : null}
         </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="title m-0">{session.title ?? "Untitled session"}</h1>
-          <StatusBadge status={session.status} reason={session.statusReason} />
+        <div className="flex items-start gap-3">
+          <h1 className="title m-0 min-w-0 flex-1 break-words">
+            {session.title ?? "Untitled session"}
+          </h1>
+          <ActionBar actions={sessionActions(session, () => stop.mutate(), stop.isPending)} />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge status={session.status} reason={session.statusReason} prominent />
           <Chip>{providerName(session.provider)}</Chip>
           <Chip>{session.origin === "managed" ? "Managed" : "Observed"}</Chip>
           {session.taskId ? null : <Chip title="Not linked to a task">Unassigned</Chip>}
@@ -155,11 +185,11 @@ function SessionBody({ session }: { session: SessionListItem }) {
               Resumed from previous session
             </button>
           ) : null}
-          <div className="flex-1" />
-          <ActionBar actions={sessionActions(session, () => stop.mutate(), stop.isPending)} />
         </div>
         {session.statusReason ? (
-          <p className="small m-0 text-ink-muted">{session.statusReason}</p>
+          <p className="small m-0 text-ink-muted">
+            {describeSessionReason(session.status, session.statusReason)}
+          </p>
         ) : null}
         {error ? (
           <p role="alert" className="small m-0 text-failed">
@@ -190,7 +220,7 @@ function SessionBody({ session }: { session: SessionListItem }) {
               <h2 className="heading m-0">Timeline</h2>
               <span className="small text-ink-faint">
                 {live ? "Live · " : ""}
-                {events.data?.length ?? 0} events
+                {total} events · newest first
               </span>
               <div className="flex-1" />
               <Segmented
@@ -206,9 +236,32 @@ function SessionBody({ session }: { session: SessionListItem }) {
                 ]}
               />
             </div>
+            {arrived > 0 ? (
+              <button type="button" className="ao-banner text-left" onClick={() => goTo(0)}>
+                {arrived} new event{arrived === 1 ? "" : "s"} · Show newest
+              </button>
+            ) : null}
             {events.data ? (
               shown.length ? (
-                <TimelineBox events={shown} showRaw />
+                <>
+                  <Pager
+                    page={page}
+                    pageSize={TIMELINE_PAGE}
+                    total={total}
+                    onPage={goTo}
+                    newer="Newer"
+                    older="Older"
+                  />
+                  <TimelineBox events={shown} showRaw newestFirst />
+                  <Pager
+                    page={page}
+                    pageSize={TIMELINE_PAGE}
+                    total={total}
+                    onPage={goTo}
+                    newer="Newer"
+                    older="Older"
+                  />
+                </>
               ) : (
                 <p className="small m-0 text-ink-faint">
                   No events{filter === "all" ? " yet" : " of this kind"}.
@@ -296,6 +349,12 @@ function SessionBody({ session }: { session: SessionListItem }) {
                         : session.permissionBridge === "static"
                           ? "Static policy (no prompts)"
                           : "None",
+                  ],
+                  [
+                    "Instructions while running",
+                    session.capabilitiesSnapshot.send_message_to_running_session === "supported"
+                      ? "Supported"
+                      : "Not supported: headless runs take no input; send a follow-up after the turn",
                   ],
                   ["Duration", duration(session.startedAt ?? session.createdAt, session.endedAt)],
                   ...(observed

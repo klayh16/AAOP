@@ -569,6 +569,7 @@ impl PlanService {
                 policy: Some(planner_policy()),
                 working_dir: plan.worktree_path.as_ref().map(PathBuf::from),
                 resume_session_id: None,
+                title: Some(format!("Planning: {}", plan.title)),
             },
         )?;
         let plan = self.db.with(|conn| {
@@ -620,6 +621,7 @@ impl PlanService {
                 policy: Some(planner_policy()),
                 working_dir: plan.worktree_path.as_ref().map(PathBuf::from),
                 resume_session_id: None,
+                title: Some(format!("Plan discussion: {}", plan.title)),
             };
             let input = |prompt: String| LaunchInput {
                 project_id: plan.project_id.clone(),
@@ -1076,6 +1078,7 @@ the plan branch and resolve them, or skip the step.",
                     policy: Some(planner_policy()),
                     working_dir: Some(PathBuf::from(&worktree)),
                     resume_session_id: None,
+                    title: Some(format!("Review: {}", step.title)),
                 },
             )
         });

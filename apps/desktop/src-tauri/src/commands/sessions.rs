@@ -110,6 +110,22 @@ pub async fn events_list(
         .await?)
 }
 
+/// One page of a session's timeline, newest first (`limit` at most 200).
+#[tauri::command]
+pub async fn session_events_page(
+    db: State<'_, Db>,
+    session_id: String,
+    filter: events::EventFilter,
+    offset: u32,
+    limit: u32,
+) -> Result<events::EventPage, ApiError> {
+    Ok(db
+        .call(move |conn| {
+            events::page_for_session(conn, &session_id, filter, offset, limit.clamp(1, 200))
+        })
+        .await?)
+}
+
 #[tauri::command]
 pub async fn session_get_events(
     db: State<'_, Db>,

@@ -179,7 +179,7 @@ function TaskHeader({ task }: { task: TaskListItem }) {
     <header className="flex flex-none flex-col gap-2 border-b border-line px-6 pb-3 pt-4">
       <div className="flex flex-wrap items-center gap-2">
         <span className="mono-small text-ink-faint">{shortId(task.id)}</span>
-        <StatusBadge status={task.status} reason={task.statusReason} />
+        <StatusBadge status={task.status} reason={task.statusReason} prominent />
         <div className="flex-1" />
         {stoppable ? (
           <Button

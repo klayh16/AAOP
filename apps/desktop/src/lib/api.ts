@@ -747,6 +747,25 @@ export function listEvents(
   return invoke<AgentEvent[]>("events_list", { filters, before, limit });
 }
 
+/** The session screen's timeline filter. `all_with_hooks` is All for an observed session. */
+export type TimelineQuery = "all" | "all_with_hooks" | "tools" | "messages" | "app" | "hooks";
+
+export interface EventPage {
+  events: AgentEvent[];
+  /** Events that match the filter, on every page. */
+  total: number;
+}
+
+/** One page of a session's timeline, newest first. */
+export function getSessionEventsPage(
+  sessionId: string,
+  filter: TimelineQuery,
+  offset: number,
+  limit: number,
+): Promise<EventPage> {
+  return invoke<EventPage>("session_events_page", { sessionId, filter, offset, limit });
+}
+
 export function getSessionEvents(
   sessionId: string,
   afterSequenceNo = 0,

@@ -2,6 +2,8 @@ import { Button } from "./Controls";
 import { StatusBadge } from "./Status";
 
 export interface Action {
+  /** A tooltip, for example what the session cannot do while it runs. */
+  title?: string | undefined;
   label: string;
   onRun: () => void;
   variant?: "secondary" | "primary" | "ghost" | "danger";
@@ -26,6 +28,7 @@ export function ActionBar({ actions }: { actions: Action[] }) {
               variant={a.variant ?? "secondary"}
               kbd={a.kbd}
               disabled={a.busy}
+              title={a.title}
               onClick={a.onRun}
             >
               {a.label}

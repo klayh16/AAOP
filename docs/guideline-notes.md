@@ -274,6 +274,26 @@ Reference: commit `888b79a`.
 - The reviewer needs Claude Code installed, even when the plan's steps run on another provider. Turn it off with "Review each step with a reviewer agent".
 - Every retry is a new turn of the step's agent and costs tokens.
 
+## 9b. Agent sessions screens
+
+**Behaviour**
+- **The list:**
+  - Tabs Active / Failed or unknown / All, plus a **Project** filter.
+  - Rows are paged to fit the window.
+  - Each row shows the session's title and then the project, the task when its name differs, and **Turn N** for a task's conversation.
+- **Titles:** sessions AAOP starts for plans are named after their job: **Planning: <plan>**, **Plan discussion: <plan>**, **Review: <step>**. A task's turns carry the task's title.
+- **A session's screen:**
+  - **Header:** the full title (it wraps), with **Stop** beside it while the run is live; its tooltip says instructions cannot be sent to a running headless run.
+  - **Next row:** the status as a prominent badge, then provider, origin and model.
+  - **Status reason:** in plain words. **Completed** means the run ended normally (the CLI reported success); that is **not** proof the work is right, since the task's checks are.
+  - **Timeline:** newest first, 50 events per page, with Newer/Older. On an older page, new events show as "N new events · Show newest".
+
+**Why**
+- The timeline put the newest event last and loaded everything at once.
+- Titles were cut prompt lines, and the subtitle repeated the title.
+- Stop sat far from the title, next to a confusing "Send instruction unavailable".
+- "provider reported success" read like a verdict.
+
 ## 10. Good practice and common pitfalls
 
 - **Add verification presets to the project** (Projects → Verification), for example `npm test`. Without them, steps stop at "Finished without checks", and each one must be accepted by hand from its task before it can be merged.

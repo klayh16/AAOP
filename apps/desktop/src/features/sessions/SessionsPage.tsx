@@ -4,7 +4,9 @@ import { EmptyState, QueryState } from "../../components/aaop/EmptyState";
 import { PageHeader, Spacer, Title } from "../../components/aaop/Layout";
 import { SESSION_COLUMNS, SessionRow } from "../../components/aaop/Rows";
 import type { SessionListItem } from "../../lib/api";
-import { useSessions } from "../../lib/queries";
+import { useEffect, useRef, useState } from "react";
+import { Pager } from "../../components/aaop/Pager";
+import { useProjects, useSessions } from "../../lib/queries";
 import { ACTIVE_SESSION_STATUSES, includes } from "../../lib/status";
 import { SessionDetail } from "./SessionDetail";
 
@@ -33,11 +35,59 @@ export function SessionsPage({
   return <SessionList tab={tab} />;
 }
 
+/** Rows that fit the list's height (at least `MIN_ROWS`), measured as the window resizes. */
+const MIN_ROWS = 10;
+const ROW_PX = 48;
+
+function useRowsThatFit<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [rows, setRows] = useState(MIN_ROWS);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      const row = el.querySelector<HTMLElement>(".ao-session-row")?.offsetHeight || ROW_PX;
+      // Leave room for the column header and the pager.
+      setRows(Math.max(MIN_ROWS, Math.floor((entry.contentRect.height - 80) / row)));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, rows] as const;
+}
+
+/** The turn of its task's conversation each session was, by start time (ADR-021). */
+export function turnsByTask(sessions: SessionListItem[]): Map<string, number> {
+  const turns = new Map<string, number>();
+  const byTask = new Map<string, SessionListItem[]>();
+  for (const s of sessions) {
+    if (!s.taskId) continue;
+    byTask.set(s.taskId, [...(byTask.get(s.taskId) ?? []), s]);
+  }
+  for (const list of byTask.values()) {
+    [...list]
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .forEach((s, i) => turns.set(s.id, i + 1));
+  }
+  return turns;
+}
+
 function SessionList({ tab }: { tab: SessionListTab }) {
   const navigate = useApp((s) => s.navigate);
-  const sessions = useSessions();
-  const all = sessions.data ?? [];
+  // Up to 1,000 sessions, paged here: plenty for one person's local history.
+  const sessions = useSessions({}, 1_000);
+  const projects = useProjects();
+  const [projectId, setProjectId] = useState("");
+  const [page, setPage] = useState(0);
+  const [listRef, pageSize] = useRowsThatFit<HTMLDivElement>();
+  const inProject = (sessions.data ?? []).filter((s) => !projectId || s.projectId === projectId);
+  const all = inProject;
   const shown = filterSessions(all, tab);
+  const turns = turnsByTask(sessions.data ?? []);
+  const lastPage = Math.max(0, Math.ceil(shown.length / pageSize) - 1);
+  const current = Math.min(page, lastPage);
+  const pageRows = shown.slice(current * pageSize, (current + 1) * pageSize);
   return (
     <>
       <PageHeader>
@@ -47,11 +97,14 @@ function SessionList({ tab }: { tab: SessionListTab }) {
         </span>
         <Spacer />
       </PageHeader>
-      <div className="border-b border-line px-6 py-2">
+      <div className="flex flex-wrap items-center gap-3 border-b border-line px-6 py-2">
         <Segmented
           label="Session filter"
           value={tab}
-          onChange={(value) => navigate({ name: "sessions", tab: value })}
+          onChange={(value) => {
+            setPage(0);
+            navigate({ name: "sessions", tab: value });
+          }}
           options={[
             { value: "active", label: `Active · ${filterSessions(all, "active").length}` },
             {
@@ -61,8 +114,27 @@ function SessionList({ tab }: { tab: SessionListTab }) {
             { value: "all", label: `All · ${all.length}` },
           ]}
         />
+        <select
+          aria-label="Project"
+          className="ao-field"
+          style={{ width: "auto", minWidth: 180, maxWidth: 280 }}
+          value={projectId}
+          onChange={(e) => {
+            setProjectId(e.target.value);
+            setPage(0);
+          }}
+        >
+          <option value="">All projects</option>
+          {(projects.data ?? []).map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        <div className="flex-1" />
+        <Pager page={current} pageSize={pageSize} total={shown.length} onPage={setPage} />
       </div>
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div ref={listRef} className="min-h-0 flex-1 overflow-auto">
         <QueryState query={sessions} what="sessions" />
         {sessions.data && all.length === 0 ? (
           <div className="p-6">
@@ -100,10 +172,11 @@ function SessionList({ tab }: { tab: SessionListTab }) {
                 Active
               </span>
             </div>
-            {shown.map((s) => (
+            {pageRows.map((s) => (
               <SessionRow
                 key={s.id}
                 session={s}
+                turn={turns.get(s.id)}
                 onOpen={() => navigate({ name: "sessions", sessionId: s.id, tab })}
               />
             ))}

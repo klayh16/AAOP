@@ -26,6 +26,8 @@ import {
   onTaskUpdated,
   onPlanUpdated,
   listPlans,
+  getSessionEventsPage,
+  type TimelineQuery,
   getPlan,
   type ApprovalFilter,
   type EventFilter,
@@ -73,13 +75,28 @@ export const useTask = (id: string | undefined) =>
   });
 export const useTaskEvents = (id: string) =>
   useQuery({ queryKey: keys.taskEvents(id), queryFn: () => getTaskEvents(id) });
-export const useSessions = (filter: SessionFilter = {}) =>
-  useQuery({ queryKey: keys.sessions(filter), queryFn: () => listSessions(filter) });
+export const useSessions = (filter: SessionFilter = {}, limit?: number) =>
+  useQuery({
+    queryKey: [...keys.sessions(filter), limit ?? null] as const,
+    queryFn: () => listSessions(filter, limit),
+  });
 export const useSession = (id: string | undefined) =>
   useQuery({
     queryKey: keys.session(id ?? ""),
     queryFn: () => getSession(id ?? ""),
     enabled: Boolean(id),
+  });
+/** A timeline page; its key starts with the session's events key, so live events refresh it. */
+export const useSessionEventsPage = (
+  id: string,
+  filter: TimelineQuery,
+  page: number,
+  pageSize: number,
+) =>
+  useQuery({
+    queryKey: [...keys.sessionEvents(id), "page", filter, page, pageSize] as const,
+    queryFn: () => getSessionEventsPage(id, filter, page * pageSize, pageSize),
+    placeholderData: (previous) => previous,
   });
 export const useSessionEvents = (id: string) =>
   useQuery({ queryKey: keys.sessionEvents(id), queryFn: () => getSessionEvents(id, 0, 2000) });

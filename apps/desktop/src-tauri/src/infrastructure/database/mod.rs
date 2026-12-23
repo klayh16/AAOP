@@ -33,6 +33,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/0007_plan_documents.sql"),
     include_str!("../../../migrations/0008_plan_messages.sql"),
     include_str!("../../../migrations/0009_plan_review.sql"),
+    include_str!("../../../migrations/0010_session_titles.sql"),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -297,5 +298,63 @@ mod tests {
         let err = insert(Some(&task.id), None, "provider_tool_permission")
             .expect_err("tool permission needs a session");
         assert!(err.to_string().contains("CHECK"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod title_migration_tests {
+    use super::*;
+
+    #[test]
+    fn old_plan_session_titles_become_short_ones() {
+        let conn = open_in_memory().expect("db");
+        let session = |id: &str, title: &str, cwd: &str| {
+            let mut s = sessions::fixtures::managed();
+            s.id = id.into();
+            s.title = Some(title.into());
+            s.working_directory = Some(cwd.into());
+            sessions::insert(&conn, &s).expect("session");
+        };
+        session(
+            "r1",
+            "You are reviewing one step of a plan before the user merges it.",
+            "/wt/step",
+        );
+        session(
+            "p1",
+            "You are planning the implementation of a software project.",
+            "/wt/plan",
+        );
+        session("d1", "The user's message about the plan:", "/wt/plan");
+        session(
+            "x1",
+            "You are planning the implementation of something",
+            "/elsewhere",
+        );
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, root_path, display_path, is_git, created_at, updated_at)
+               VALUES ('pr', 'p', '/tmp/p', '/tmp/p', 1, 't', 't');
+             INSERT INTO plans (id, project_id, title, source_path, status, created_at, updated_at, worktree_path)
+               VALUES ('pl', 'pr', 'MVP', 'docs/plan/BRIEF.md', 'draft', 't', 't', '/wt/plan');
+             INSERT INTO tasks (id, project_id, title, objective, status, created_at, updated_at, worktree_path)
+               VALUES ('t', 'pr', 'Database', 'o', 'ready', 't', 't', '/wt/step');",
+        )
+        .expect("plan");
+        conn.execute_batch(include_str!("../../../migrations/0010_session_titles.sql"))
+            .expect("migration");
+        let title = |id: &str| {
+            sessions::get(&conn, id)
+                .expect("s")
+                .title
+                .unwrap_or_default()
+        };
+        assert_eq!(title("r1"), "Review: Database");
+        assert_eq!(title("p1"), "Planning: MVP");
+        assert_eq!(title("d1"), "Plan discussion: MVP");
+        assert_eq!(
+            title("x1"),
+            "You are planning the implementation of something",
+            "no source, unchanged"
+        );
     }
 }

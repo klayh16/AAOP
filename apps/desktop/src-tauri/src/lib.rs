@@ -326,6 +326,7 @@ pub fn run() {
             commands::sessions::session_list,
             commands::sessions::session_get,
             commands::sessions::session_get_events,
+            commands::sessions::session_events_page,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AAOP");

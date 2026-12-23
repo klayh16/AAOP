@@ -1426,3 +1426,50 @@ fn without_checks_requested_changes_are_still_retried() {
     });
     assert_eq!(retries_of(&env, &id, "a"), 1);
 }
+
+#[test]
+fn plan_sessions_get_short_titles() {
+    let env = setup(&["true"]);
+    let first = outline(vec![(
+        "M1",
+        vec![step("a", "scenario=ok review=approve", &[])],
+    )]);
+    std::fs::write(
+        env.repo.join("aaop-plan.json"),
+        serde_json::to_string(&first).expect("json"),
+    )
+    .expect("plan file");
+    git(&env.repo, &["add", "aaop-plan.json"]);
+    git(&env.repo, &["commit", "-q", "-m", "plan fixture"]);
+    let id = env.plan_with("scenario=plan", 1, 0, true);
+    env.plans.start_drafting(&id).expect("draft");
+    env.until(&id, "the proposal", |d| d.plan.status == PlanStatus::Draft);
+    env.plans
+        .discuss(&id, "Looks good? scenario=ok")
+        .expect("discuss");
+    let d = env.until(&id, "the answer", |d| d.plan.status == PlanStatus::Draft);
+    env.plans.approve(&id).expect("approve");
+    let d2 = env.until(&id, "a reviewed", |d| {
+        Env::statuses(d, &["a"], StepStatus::AwaitingMerge)
+    });
+    let title = |sid: &str| {
+        env.db
+            .with(|c| aaop_desktop_lib::infrastructure::database::sessions::get(c, sid))
+            .expect("session")
+            .title
+            .unwrap_or_default()
+    };
+    let planner = d
+        .messages
+        .iter()
+        .find(|m| m.role == "agent")
+        .and_then(|m| m.session_id.clone())
+        .expect("planner");
+    assert_eq!(title(&planner), "Planning: Build it");
+    assert_eq!(
+        title(d.plan.planner_session_id.as_deref().expect("discussion")),
+        "Plan discussion: Build it"
+    );
+    let reviewer = d2.steps[0].review_session_id.clone().expect("reviewer");
+    assert_eq!(title(&reviewer), "Review: Step a");
+}
