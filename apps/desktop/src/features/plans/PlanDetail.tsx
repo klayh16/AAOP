@@ -30,6 +30,7 @@ import {
 import { usePlan, useProjects, useTaskDiff } from "../../lib/queries";
 import { DiffView } from "../tasks/DiffView";
 import { ResizablePane } from "../../components/aaop/ResizablePane";
+import { NoChecksWarning } from "./NoChecksWarning";
 import { PlanOutlineView } from "./PlanOutlineView";
 
 /** What the plan is built from, for display: document names, or "your description". */
@@ -675,6 +676,9 @@ export function PlanDetail({ planId }: { planId: string }) {
           ) : null}
         </div>
         {p.statusReason ? <p className="small m-0 text-ink-muted">{p.statusReason}</p> : null}
+        {!["done", "cancelled"].includes(p.status) ? (
+          <NoChecksWarning projectId={p.projectId} />
+        ) : null}
         {error ? (
           <p role="alert" className="small m-0 text-failed">
             {describeError(error)}

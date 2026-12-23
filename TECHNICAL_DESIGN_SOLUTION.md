@@ -23,6 +23,7 @@
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
 - User-facing behaviour after the MVP is recorded in `docs/guideline-notes.md`, the source for the user guide. Keep it current with every product change.
+- Plan steps without checks (ADR-022): a step that finishes unverified is reviewed too, then waits for the user to accept it. The orchestrator finishes turns with the note "finished by AAOP for the plan".
 - Generated files (ADR-023, §11.4): fingerprints and plan snapshots leave out caches and OS/editor litter (`infrastructure/generated.rs`); projects AAOP creates start with a `.gitignore`.
 - Milestone 9.2 (ADR-022): migration 0009 adds:
   - `tasks.kind` (`work` | `integration`, the hidden plan-branch checks task);

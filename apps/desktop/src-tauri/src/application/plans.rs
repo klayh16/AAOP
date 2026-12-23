@@ -287,6 +287,66 @@ the checks and the user's approval.\n",
 }
 
 /// The plan outline a planning session reported, if any.
+fn reviewing_reason(verified: bool) -> &'static str {
+    if verified {
+        "Checks passed. A reviewer agent is looking at the changes."
+    } else {
+        "No checks are set up. A reviewer agent is looking at the changes."
+    }
+}
+
+/// How a review ended, for the step's status and reason.
+enum ReviewEnd {
+    Approved,
+    ChangesRequested,
+    NoVerdict,
+    NoReviewer,
+}
+
+/// Where a reviewed step goes. Without checks (`verified` false) it always waits for the user
+/// to accept the task: a reviewer's verdict is advice, not evidence (ADR-022).
+fn after_review(verified: bool, end: ReviewEnd) -> (StepStatus, String) {
+    let accept = "Accept the task to make it mergeable.";
+    match (verified, end) {
+        (true, ReviewEnd::Approved) => (
+            StepStatus::AwaitingMerge,
+            "Checks passed and the reviewer approved. Review the changes, then merge them into the plan branch.".into(),
+        ),
+        (false, ReviewEnd::Approved) => (
+            StepStatus::NeedsYou,
+            format!("No checks are set up; the reviewer approved. {accept}"),
+        ),
+        (true, ReviewEnd::ChangesRequested) => (
+            StepStatus::NeedsYou,
+            "The reviewer asked for changes. Ask the agent to fix them, or merge anyway (the checks passed).".into(),
+        ),
+        (false, ReviewEnd::ChangesRequested) => (
+            StepStatus::NeedsYou,
+            "No checks are set up and the reviewer asked for changes. Ask the agent to fix them, or accept the task and merge anyway.".into(),
+        ),
+        (true, ReviewEnd::NoVerdict) => (
+            StepStatus::AwaitingMerge,
+            "Checks passed; the reviewer gave no verdict. Review the changes, then merge.".into(),
+        ),
+        (false, ReviewEnd::NoVerdict) => (
+            StepStatus::NeedsYou,
+            format!(
+                "Finished without checks and the reviewer gave no verdict. Look at the changes. {accept}"
+            ),
+        ),
+        (true, ReviewEnd::NoReviewer) => (
+            StepStatus::AwaitingMerge,
+            "Checks passed; no reviewer could run. Review the changes, then merge.".into(),
+        ),
+        (false, ReviewEnd::NoReviewer) => (
+            StepStatus::NeedsYou,
+            format!(
+                "Finished without checks and no reviewer could run. Look at the changes. {accept}"
+            ),
+        ),
+    }
+}
+
 /// The review stored on a step: approve, changes_requested, or none (no verdict).
 pub fn stored_review(step: &PlanStep) -> Option<crate::application::review::Review> {
     step.review
@@ -747,9 +807,14 @@ impl PlanService {
                     matches!(t.status, TaskStatus::Succeeded | TaskStatus::AcceptedManual)
                 });
             if step.status != StepStatus::AwaitingMerge && !reviewed_but_not_approved {
-                return Err(AppError::InvalidInput(
-                    "only a step whose checks passed can be merged".into(),
-                ));
+                let unverified = task
+                    .as_ref()
+                    .is_some_and(|t| t.status == TaskStatus::CompletedUnverified);
+                return Err(AppError::InvalidInput(if unverified {
+                    "the step has no checks: accept its task first, then merge".into()
+                } else {
+                    "only a step whose checks passed can be merged".into()
+                }));
             }
             if plan.status.is_finished() {
                 return Err(AppError::InvalidInput("the plan has ended".into()));
@@ -980,6 +1045,10 @@ the plan branch and resolve them, or skip the step.",
         task: &crate::domain::task::Task,
     ) -> AppResult<bool> {
         let worktree = task.worktree_path.clone().unwrap_or_default();
+        let verified = matches!(
+            task.status,
+            TaskStatus::Succeeded | TaskStatus::AcceptedManual
+        );
         let prepared = (|| -> AppResult<String> {
             let handoff = self
                 .db
@@ -1018,7 +1087,7 @@ the plan branch and resolve them, or skip the step.",
                         conn,
                         &step.id,
                         StepStatus::Reviewing,
-                        Some("Checks passed. A reviewer agent is looking at the changes."),
+                        Some(reviewing_reason(verified)),
                     )?;
                 }
                 Err(e) => {
@@ -1028,14 +1097,8 @@ the plan branch and resolve them, or skip the step.",
                         "findings": []
                     });
                     plans::set_step_review(conn, &step.id, Some(&review))?;
-                    plans::set_step_status(
-                        conn,
-                        &step.id,
-                        StepStatus::AwaitingMerge,
-                        Some(
-                            "Checks passed; no reviewer could run. Review the changes, then merge.",
-                        ),
-                    )?;
+                    let (status, reason) = after_review(verified, ReviewEnd::NoReviewer);
+                    plans::set_step_status(conn, &step.id, status, Some(&reason))?;
                 }
             }
             Ok(true)
@@ -1044,11 +1107,19 @@ the plan branch and resolve them, or skip the step.",
 
     /// Reads the reviewer's verdict once its session has ended.
     fn finish_review(&self, plan: &Plan, step: &PlanStep, session_id: &str) -> AppResult<bool> {
-        let (ended, block) = self.db.with(|conn| {
+        let (ended, block, verified) = self.db.with(|conn| {
             let session = sessions::get(conn, session_id)?;
+            let verified = match &step.task_id {
+                Some(id) => matches!(
+                    tasks::get(conn, id)?.status,
+                    TaskStatus::Succeeded | TaskStatus::AcceptedManual
+                ),
+                None => false,
+            };
             Ok((
                 session.status.is_terminal(),
                 reported_block(conn, session_id, REVIEW_FENCE)?,
+                verified,
             ))
         })?;
         if !ended {
@@ -1057,7 +1128,7 @@ the plan branch and resolve them, or skip the step.",
                     conn,
                     &step.id,
                     StepStatus::Reviewing,
-                    Some("Checks passed. A reviewer agent is looking at the changes."),
+                    Some(reviewing_reason(verified)),
                 )
             });
         }
@@ -1071,12 +1142,8 @@ the plan branch and resolve them, or skip the step.",
             });
             return self.db.with(|conn| {
                 plans::set_step_review(conn, &step.id, Some(&review))?;
-                plans::set_step_status(
-                    conn,
-                    &step.id,
-                    StepStatus::AwaitingMerge,
-                    Some("Checks passed; the reviewer gave no verdict. Review the changes, then merge."),
-                )
+                let (status, reason) = after_review(verified, ReviewEnd::NoVerdict);
+                plans::set_step_status(conn, &step.id, status, Some(&reason))
             });
         };
         review.session_id = Some(session_id.to_owned());
@@ -1085,17 +1152,10 @@ the plan branch and resolve them, or skip the step.",
         self.db
             .with(|conn| plans::set_step_review(conn, &step.id, Some(&stored)))?;
         if review.approves() {
-            return self.db.with(|conn| {
-                plans::set_step_status(
-                    conn,
-                    &step.id,
-                    StepStatus::AwaitingMerge,
-                    Some(&format!(
-                        "Checks passed and the reviewer approved: {}",
-                        review.summary
-                    )),
-                )
-            });
+            let (status, reason) = after_review(verified, ReviewEnd::Approved);
+            return self
+                .db
+                .with(|conn| plans::set_step_status(conn, &step.id, status, Some(&reason)));
         }
         if plan.status == PlanStatus::Active && step.auto_retries_used < plan.max_auto_retries {
             let reason = format!(
@@ -1111,17 +1171,9 @@ the plan branch and resolve them, or skip the step.",
             )?;
             return Ok(true);
         }
-        self.db.with(|conn| {
-            plans::set_step_status(
-                conn,
-                &step.id,
-                StepStatus::NeedsYou,
-                Some(&format!(
-                    "The reviewer asked for changes: {} Ask the agent to fix them, or merge anyway (the checks passed).",
-                    review.summary
-                )),
-            )
-        })
+        let (status, reason) = after_review(verified, ReviewEnd::ChangesRequested);
+        self.db
+            .with(|conn| plans::set_step_status(conn, &step.id, status, Some(&reason)))
     }
 
     /// Leaves a step out. A running step must be stopped first.
@@ -1660,7 +1712,14 @@ the plan branch and resolve them, or skip the step.",
             T::WaitingForInput => {
                 if ours && plan.status == PlanStatus::Active {
                     // The orchestrator presses Finish for turns it started; checks run next.
-                    if self.sup.finish(task_id).is_ok() {
+                    if self
+                        .sup
+                        .finish_with_note(
+                            task_id,
+                            "finished by AAOP for the plan (the agent's turn ended)",
+                        )
+                        .is_ok()
+                    {
                         return Ok(true);
                     }
                 }
@@ -1702,13 +1761,27 @@ the plan branch and resolve them, or skip the step.",
                     ),
                 }
             }
-            T::CompletedUnverified => (
-                StepStatus::NeedsYou,
-                Some(
-                    "Finished without checks. Look at the changes and accept the task to make it mergeable."
-                        .into(),
+            // No checks to run: the reviewer is then the only automatic look at the work.
+            T::CompletedUnverified => match (stored_review(step), &step.review_session_id) {
+                (Some(_), _) => return Ok(false),
+                (None, Some(session_id)) => {
+                    let session_id = session_id.clone();
+                    return self.finish_review(plan, step, &session_id);
+                }
+                (None, None) if plan.review_enabled => {
+                    if plan.status == PlanStatus::Paused {
+                        return Ok(false);
+                    }
+                    return self.start_review(plan, step, &task);
+                }
+                (None, None) => (
+                    StepStatus::NeedsYou,
+                    Some(
+                        "Finished without checks. Look at the changes and accept the task to make it mergeable."
+                            .into(),
+                    ),
                 ),
-            ),
+            },
             // A failed attempt goes back to the agent while retries are left (M9.2).
             T::Failed
                 if ours

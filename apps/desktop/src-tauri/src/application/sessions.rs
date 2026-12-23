@@ -737,6 +737,12 @@ impl Supervisor {
 
     /// The user ends the conversation: checks run if the project has presets (TDS §11).
     pub fn finish(&self, task_id: &str) -> AppResult<Task> {
+        self.finish_with_note(task_id, "finished by you")
+    }
+
+    /// Like `finish`, saying who finished the task (a plan's orchestrator does it for the turns
+    /// it started).
+    pub fn finish_with_note(&self, task_id: &str, note: &str) -> AppResult<Task> {
         let task = self.db.with(|conn| {
             let task = tasks::get(conn, task_id)?;
             if task.status != TaskStatus::WaitingForInput {
@@ -756,7 +762,7 @@ impl Supervisor {
             } else {
                 TaskStatus::CompletedUnverified
             };
-            tasks::transition(conn, task_id, &user_request(to, Some("finished by you")))
+            tasks::transition(conn, task_id, &user_request(to, Some(note)))
         })?;
         self.after_task_change(&task);
         Ok(task)

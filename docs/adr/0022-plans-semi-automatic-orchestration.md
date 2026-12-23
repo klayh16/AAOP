@@ -92,6 +92,8 @@ A reviewer's verdict is advice; verification evidence remains the proof (§11).
 - **Plan-branch checks:** each plan has a hidden `integration` task (`tasks.kind`) on the plan worktree, so the milestone gate runs the project's presets on the merged plan branch through the normal verification service.
   - A failing gate offers **Re-run checks** and **Approve anyway**, with a confirmation.
   - New task edges `ready | succeeded | accepted_manual → verifying` (user, "check the current artifact") make this possible for any task.
+- **When the project has no checks,** a step finishes unverified and the reviewer still runs: it is then the only automatic look at the work. An approval leaves the step waiting for the user to accept the task, since a verdict is not evidence; requested changes are retried as usual.
+- **Turns the orchestrator finishes** are recorded as "finished by AAOP for the plan", not "finished by you".
 - The reviewer's verdict is advice; the evidence of success remains verification bound to the fingerprint.
 
 ## Consequences

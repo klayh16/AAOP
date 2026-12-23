@@ -7,6 +7,7 @@ import { Button, Segmented } from "../../components/aaop/Controls";
 import { Field } from "../../components/aaop/Layout";
 import { createPlan, createProject, describeError, type Project } from "../../lib/api";
 import { useProjects } from "../../lib/queries";
+import { NoChecksWarning } from "./NoChecksWarning";
 
 /** The file name at the end of a path. */
 export function baseName(path: string): string {
@@ -163,6 +164,10 @@ export function NewPlanDialog({
             </div>
           )}
 
+          <NoChecksWarning
+            projectId={projectMode === "existing" ? project?.id : undefined}
+            newProject={projectMode === "new"}
+          />
           <Field label="Title" htmlFor="plan-title">
             <input
               id="plan-title"

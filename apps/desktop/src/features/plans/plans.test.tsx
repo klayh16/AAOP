@@ -383,4 +383,16 @@ describe("plans", () => {
       expect(ipc.calls.some((c) => c.command === "plan_approve_milestone")).toBe(true),
     );
   });
+  it("warns when the project has no checks", async () => {
+    const running = plan({ status: "active", steps: [step("a", { status: "running" })] });
+    ipc.respond = (command) => {
+      if (command === "plan_get") return Promise.resolve(running);
+      if (command === "project_list_verification_commands") return Promise.resolve([]);
+      return Promise.resolve([]);
+    };
+    render(wrap(<PlanDetail planId="plan1" />));
+    const banner = await screen.findByRole("status", { name: "No checks" });
+    expect(banner).toHaveTextContent("Steps finish unverified");
+    expect(within(banner).getByRole("button", { name: "Add checks" })).toBeInTheDocument();
+  });
 });

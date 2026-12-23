@@ -244,6 +244,11 @@ Reference: commit `888b79a`.
 ## 9a. Reviewer, automatic retries and plan-branch checks (M9.2)
 
 **Behaviour**
+- **Without checks:** if the project has no verification presets, a step finishes unverified.
+  - The reviewer still runs, since it is the only automatic look at the work.
+  - When it approves, the step still waits for you to **accept** its task (a verdict is not evidence); then it can be merged.
+  - New plan and the plan header warn when the project has no checks, with **Add checks**.
+  - Turns AAOP finishes for a plan say "finished by AAOP for the plan".
 - **Reviewer:** when a step's checks pass, a read-only reviewer agent (Claude Code) reviews the changes against the objective, the criteria and the constraints, with the handoff note and the diff. The step shows **Reviewing** meanwhile. The verdict, summary and findings (blocker/major/minor) appear on the step card and in the step's task.
   - **Approve:** the step becomes Ready to merge.
   - **Changes requested:** the step's agent fixes them automatically while retries are left. After that the step Needs you, with **Ask the agent to fix** (spends no retry) and **Merge anyway** (the checks passed).

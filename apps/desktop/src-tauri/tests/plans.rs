@@ -1346,3 +1346,83 @@ fn a_check_that_writes_a_cache_is_still_evidence_and_caches_stay_off_the_plan_br
     assert!(files.contains("a.txt"));
     assert!(!files.contains(".DS_Store"), "{files}");
 }
+
+#[test]
+fn without_checks_the_reviewer_still_looks_and_the_user_accepts() {
+    let env = setup(&[]);
+    let id = env.plan_with("", 1, 2, true);
+    let o = outline(vec![(
+        "M1",
+        vec![step("a", "scenario=ok write=a.txt review=approve", &[])],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    let d = env.until(&id, "a reviewed", |d| {
+        Env::statuses(d, &["a"], StepStatus::NeedsYou)
+            && d.steps.iter().any(|s| s.key == "a" && s.review.is_some())
+    });
+    let a = d.steps.iter().find(|s| s.key == "a").expect("a");
+    assert_eq!(review_of(&env, &id, "a")["verdict"], "approve");
+    assert!(
+        a.status_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("No checks are set up; the reviewer approved")
+    );
+    let reviewer = a.review_session_id.clone().expect("reviewer");
+    let task = env.task(&id, "a");
+    assert_eq!(task.status, TaskStatus::CompletedUnverified);
+    assert!(env.plans.merge_step(&a.id).is_err(), "no evidence yet");
+
+    // Who pressed Finish is recorded.
+    let notes: Vec<String> = env
+        .db
+        .with(|c| {
+            let mut stmt = c.prepare("SELECT payload_json FROM task_events WHERE task_id = ?1")?;
+            let rows = stmt.query_map([&task.id], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .expect("events");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("finished by AAOP for the plan")),
+        "{notes:?}"
+    );
+    assert!(!notes.iter().any(|n| n.contains("finished by you")));
+
+    // The user accepts: the step goes to the merge gate without a second review.
+    env.verifier
+        .accept_manual(&task.id, "Looked at it; fine.".into())
+        .expect("accept");
+    let d = env.until(&id, "a mergeable", |d| {
+        Env::statuses(d, &["a"], StepStatus::AwaitingMerge)
+    });
+    let a = d.steps.iter().find(|s| s.key == "a").expect("a");
+    assert_eq!(a.review_session_id.as_deref(), Some(reviewer.as_str()));
+    env.plans.merge_step(&a.id).expect("merge");
+}
+
+#[test]
+fn without_checks_requested_changes_are_still_retried() {
+    let env = setup(&[]);
+    let id = env.plan_with("", 1, 2, true);
+    let o = outline(vec![(
+        "M1",
+        vec![step(
+            "a",
+            "scenario=ok write=a.txt review=changes-once",
+            &[],
+        )],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    env.until(&id, "a approved after a retry", |d| {
+        d.steps.iter().any(|s| {
+            s.key == "a"
+                && s.status == StepStatus::NeedsYou
+                && s.review.as_ref().is_some_and(|r| r["verdict"] == "approve")
+        })
+    });
+    assert_eq!(retries_of(&env, &id, "a"), 1);
+}
