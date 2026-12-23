@@ -23,6 +23,7 @@
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
 - User-facing behaviour after the MVP is recorded in `docs/guideline-notes.md`, the source for the user guide. Keep it current with every product change.
+- Generated files (ADR-023, §11.4): fingerprints and plan snapshots leave out caches and OS/editor litter (`infrastructure/generated.rs`); projects AAOP creates start with a `.gitignore`.
 - Milestone 9.2 (ADR-022): migration 0009 adds:
   - `tasks.kind` (`work` | `integration`, the hidden plan-branch checks task);
   - `plans.review_enabled`, `plans.integration_task_id`;
@@ -411,6 +412,7 @@ Start with one task contract, one provider, one managed session, durable state, 
 | ADR-020 | Codex runs through `codex exec --json`, not the app-server | Keeps Codex sessions detached (ADR-015); a stdio JSON-RPC server dies with the app | No interactive approvals for Codex yet; sandbox `workspace-write` in the task worktree. See `docs/adr/0020-codex-exec-not-app-server.md` |
 | ADR-021 | Tasks are conversations; the user finishes them | Real work takes several turns; a single headless turn should not end the task | A finished or stopped turn goes `waiting_for_input`; follow-ups resume the conversation (no extra attempt); Finish runs verification. See `docs/adr/0021-tasks-are-conversations.md` |
 | ADR-022 | Plans: semi-automatic orchestration with human merge gates | A design document needs milestones, dependent and parallel steps, and later steps need earlier code | A planning agent proposes, the user approves; steps run in dependency order up to `max_parallel` from the plan branch; the user merges each checked step and approves each milestone. See `docs/adr/0022-plans-semi-automatic-orchestration.md` |
+| ADR-023 | Generated files are not part of the artifact | Checks that write caches were "mutated artifacts", and caches reached plan branches | Fingerprints and plan snapshots leave out a fixed list of caches and OS/editor litter (not build outputs); projects AAOP creates start with a `.gitignore`. See `docs/adr/0023-generated-files-are-not-the-artifact.md` |
 
 ### 3.1 Technology baseline
 
@@ -1816,6 +1818,7 @@ Before verification, calculate a fingerprint for the artifact under test:
   - the sorted list of untracked, non-ignored files (`git ls-files --others --exclude-standard -z`) with a content hash of each. Files above a size limit (default 5 MB) are hashed by size + mtime and flagged as such.
   - Fingerprint = hash of the three parts above; keep the parts in metadata for diagnostics.
 - If no Git: deterministic hash of relevant files may be used; avoid reading huge/unbounded directories.
+- Generated files (caches and OS/editor litter such as `__pycache__/`, `node_modules/`, `.pytest_cache/`, `.DS_Store`) are not part of the artifact in either case (ADR-023), so a check that only writes caches is still evidence.
 
 Capture the fingerprint **before** the verification command runs and **again after** it exits. If they differ (the command itself changed files, such as a formatter or snapshot update), record status `mutated_artifact`: the run is kept as history but is not valid evidence for either fingerprint.
 

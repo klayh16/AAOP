@@ -393,7 +393,26 @@ pub fn snapshot_commit(worktree: &Path, message: &str, ref_name: &str) -> AppRes
     let env = [("GIT_INDEX_FILE".into(), index.clone().into_os_string())];
     let result = (|| -> AppResult<String> {
         run_ok_env(worktree, &["read-tree", "HEAD"], QUICK, &env)?;
-        run_ok_env(worktree, &["add", "-A", "--", "."], CHECKOUT, &env)?;
+        // Changes to tracked files, then new files that are not caches (ADR-023).
+        run_ok_env(worktree, &["add", "-u", "--", "."], CHECKOUT, &env)?;
+        let excludes = crate::infrastructure::generated::exclude_args();
+        let mut ls = vec!["ls-files", "--others", "--exclude-standard", "-z"];
+        ls.extend(excludes.iter().map(String::as_str));
+        let new_files = run_ok(worktree, &ls, CHECKOUT)?;
+        if !new_files.trim_matches('\0').is_empty() {
+            let list = index.with_extension("paths");
+            std::fs::write(&list, new_files.as_bytes())
+                .map_err(|e| AppError::Git(format!("cannot write the file list: {e}")))?;
+            let list_arg = format!("--pathspec-from-file={}", list.to_string_lossy());
+            let added = run_ok_env(
+                worktree,
+                &["add", &list_arg, "--pathspec-file-nul"],
+                CHECKOUT,
+                &env,
+            );
+            let _ = std::fs::remove_file(&list);
+            added?;
+        }
         let tree = run_ok_env(worktree, &["write-tree"], QUICK, &env)?
             .trim()
             .to_owned();
@@ -419,14 +438,21 @@ pub fn snapshot_commit(worktree: &Path, message: &str, ref_name: &str) -> AppRes
     Ok(commit)
 }
 
-/// Creates a repository in `dir` on branch `main` with an empty first commit, so worktrees
-/// can branch from it (a new project, ADR-022).
+/// Creates a repository in `dir` on branch `main` whose first commit holds a starter
+/// `.gitignore` (caches and secrets), so worktrees can branch from it (a new project, ADR-022,
+/// ADR-023).
 pub fn init_repo(dir: &Path) -> AppResult<String> {
     run_ok(dir, &["init", "-q", "-b", "main"], QUICK)?;
+    std::fs::write(
+        dir.join(".gitignore"),
+        crate::infrastructure::generated::starter_gitignore(),
+    )
+    .map_err(|e| AppError::Git(format!("cannot write .gitignore: {e}")))?;
+    run_ok(dir, &["add", "--", ".gitignore"], QUICK)?;
     let identity = commit_identity(dir)?;
     run_ok_env(
         dir,
-        &["commit", "-q", "--allow-empty", "-m", "Initial commit"],
+        &["commit", "-q", "-m", "Initial commit"],
         QUICK,
         &identity,
     )?;
@@ -569,6 +595,44 @@ mod plan_git_tests {
             snapshot_commit(clean.path(), "s", "refs/aaop/test/clean").expect("snap"),
             h
         );
+    }
+
+    #[test]
+    fn a_snapshot_leaves_caches_out_and_keeps_real_changes() {
+        let dir = repo();
+        let p = dir.path();
+        std::fs::write(p.join("README.md"), "edited\n").expect("edit");
+        std::fs::create_dir_all(p.join("src")).expect("src");
+        std::fs::write(p.join("src/app.py"), "x = 1\n").expect("new");
+        std::fs::create_dir_all(p.join("src/__pycache__")).expect("cache");
+        std::fs::write(p.join("src/__pycache__/app.cpython-314.pyc"), "bytecode").expect("pyc");
+        std::fs::create_dir_all(p.join("node_modules/x")).expect("nm");
+        std::fs::write(p.join("node_modules/x/i.js"), "1").expect("js");
+        std::fs::write(p.join(".DS_Store"), "x").expect("ds");
+        let snap = snapshot_commit(p, "s", "refs/aaop/test/caches").expect("snapshot");
+        let files = git(p, &["ls-tree", "-r", "--name-only", &snap]);
+        assert!(files.contains("src/app.py") && files.contains("README.md"));
+        assert_eq!(git(p, &["show", &format!("{snap}:README.md")]), "edited");
+        assert!(!files.contains("__pycache__"), "{files}");
+        assert!(!files.contains("node_modules") && !files.contains(".DS_Store"));
+
+        // Only caches changed: the snapshot is HEAD itself.
+        let clean = repo();
+        std::fs::write(clean.path().join(".DS_Store"), "x").expect("ds");
+        let h = head(clean.path()).expect("head");
+        assert_eq!(
+            snapshot_commit(clean.path(), "s", "refs/aaop/test/only-caches").expect("snap"),
+            h
+        );
+    }
+
+    #[test]
+    fn a_new_repository_starts_with_a_gitignore() {
+        let dir = tempfile::tempdir().expect("tmp");
+        init_repo(dir.path()).expect("init");
+        let files = git(dir.path(), &["ls-tree", "-r", "--name-only", "HEAD"]);
+        assert_eq!(files, ".gitignore");
+        assert!(git(dir.path(), &["show", "HEAD:.gitignore"]).contains("__pycache__/"));
     }
 
     #[test]

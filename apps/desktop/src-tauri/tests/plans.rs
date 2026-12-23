@@ -1318,3 +1318,31 @@ fn a_milestone_whose_merged_steps_break_the_checks_waits_for_the_user() {
     let done = env.plans.approve_milestone(&id).expect("approve anyway");
     assert_eq!(done.plan.status, PlanStatus::Done);
 }
+
+#[test]
+fn a_check_that_writes_a_cache_is_still_evidence_and_caches_stay_off_the_plan_branch() {
+    // The check leaves litter behind, as `python -m unittest` leaves __pycache__ (ADR-023).
+    let env = setup(&["touch", ".DS_Store"]);
+    let id = env.plan("", 1);
+    let o = outline(vec![(
+        "M1",
+        vec![step("a", "scenario=ok write=a.txt", &[])],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    env.until(&id, "a checked", |d| {
+        Env::statuses(d, &["a"], StepStatus::AwaitingMerge)
+    });
+    assert_eq!(
+        env.task(&id, "a").status,
+        TaskStatus::Succeeded,
+        "not a mutated artifact"
+    );
+    let a_tree = PathBuf::from(env.task(&id, "a").worktree_path.expect("worktree"));
+    assert!(a_tree.join(".DS_Store").is_file(), "the check did write it");
+    let d = env.plans.merge_step(&env.step_id(&id, "a")).expect("merge");
+    let branch = d.plan.branch_name.clone().expect("branch");
+    let files = git(&env.repo, &["ls-tree", "-r", "--name-only", &branch]);
+    assert!(files.contains("a.txt"));
+    assert!(!files.contains(".DS_Store"), "{files}");
+}

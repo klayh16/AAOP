@@ -3,6 +3,7 @@
 pub mod claude_settings;
 pub mod database;
 pub mod fingerprint;
+pub mod generated;
 pub mod git;
 pub mod ipc;
 pub mod process;

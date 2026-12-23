@@ -129,7 +129,11 @@ pub fn of_git_worktree(dir: &Path) -> AppResult<Fingerprint> {
     )?;
     let mut partial = diff.len() as u64 >= 64 * 1024 * 1024;
     let diff_hash = sha(&diff);
-    let listing = git_bytes(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    // Caches and other generated files are not part of the artifact (ADR-023).
+    let excludes = crate::infrastructure::generated::exclude_args();
+    let mut ls = vec!["ls-files", "--others", "--exclude-standard", "-z"];
+    ls.extend(excludes.iter().map(String::as_str));
+    let listing = git_bytes(dir, &ls)?;
     let mut names: Vec<String> = listing
         .split(|b| *b == 0)
         .filter(|n| !n.is_empty())
@@ -175,10 +179,13 @@ pub fn of_folder(root: &Path) -> AppResult<Fingerprint> {
             };
             let name = entry.file_name().to_string_lossy().into_owned();
             if kind.is_dir() {
-                if !SKIP_DIRS.contains(&name.as_str()) {
+                if !SKIP_DIRS.contains(&name.as_str())
+                    && !crate::infrastructure::generated::GENERATED_DIRS.contains(&name.as_str())
+                {
                     stack.push(entry.path());
                 }
-            } else if kind.is_file() {
+            } else if kind.is_file() && !crate::infrastructure::generated::is_generated_file(&name)
+            {
                 if files.len() >= MAX_WALK_FILES {
                     partial = true;
                     break;
@@ -214,6 +221,60 @@ pub fn of_folder(root: &Path) -> AppResult<Fingerprint> {
 mod tests {
     use super::*;
     use crate::infrastructure::git::test_repo;
+
+    #[test]
+    fn generated_files_do_not_change_the_fingerprint() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let p = dir.path();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "f@example.invalid"],
+            vec!["config", "user.name", "f"],
+            vec!["config", "core.excludesFile", "/dev/null"],
+        ] {
+            std::process::Command::new("git")
+                .args(&args)
+                .current_dir(p)
+                .output()
+                .expect("git");
+        }
+        std::fs::write(p.join("a.py"), "x = 1\n").expect("a");
+        std::process::Command::new("git")
+            .args(["add", "."])
+            .current_dir(p)
+            .output()
+            .expect("add");
+        std::process::Command::new("git")
+            .args(["commit", "-qm", "i"])
+            .current_dir(p)
+            .output()
+            .expect("commit");
+        let before = of_git_worktree(p).expect("fp").value;
+        std::fs::create_dir_all(p.join("__pycache__")).expect("dir");
+        std::fs::write(p.join("__pycache__/a.cpython-314.pyc"), "bytecode").expect("pyc");
+        std::fs::create_dir_all(p.join("node_modules/x")).expect("nm");
+        std::fs::write(p.join("node_modules/x/i.js"), "1").expect("js");
+        std::fs::write(p.join(".DS_Store"), "x").expect("ds");
+        assert_eq!(
+            of_git_worktree(p).expect("fp").value,
+            before,
+            "caches are not the artifact"
+        );
+        std::fs::write(p.join("b.py"), "y = 2\n").expect("b");
+        assert_ne!(
+            of_git_worktree(p).expect("fp").value,
+            before,
+            "real files still count"
+        );
+
+        let folder = tempfile::tempdir().expect("tmp");
+        std::fs::write(folder.path().join("a.py"), "x").expect("a");
+        let f_before = of_folder(folder.path()).expect("walk").value;
+        std::fs::create_dir_all(folder.path().join("__pycache__")).expect("dir");
+        std::fs::write(folder.path().join("__pycache__/a.pyc"), "b").expect("pyc");
+        std::fs::write(folder.path().join(".DS_Store"), "x").expect("ds");
+        assert_eq!(of_folder(folder.path()).expect("walk").value, f_before);
+    }
 
     #[test]
     fn untracked_and_tracked_changes_change_the_fingerprint_but_ignored_files_do_not() {

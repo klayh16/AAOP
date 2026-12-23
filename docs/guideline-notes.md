@@ -276,6 +276,10 @@ Reference: commit `888b79a`.
 - **Step agents run with `acceptEdits`:** they edit files without asking, and anything else, such as shell commands, goes to Approvals.
 - **Keep steps that run in parallel on different files** to avoid merge conflicts.
 - **Merge the plan branch into `main` yourself** when the plan is done.
+- **Caches are ignored for you, but keep a `.gitignore`:**
+  - AAOP leaves common caches and litter (`__pycache__`, `node_modules`, `.pytest_cache`, `.DS_Store`…) out of fingerprints and plan merges (ADR-023), so a check that writes a cache still counts.
+  - Build outputs such as `dist/` are not on that list; ignore them in the project's `.gitignore`.
+  - Projects AAOP creates start with one.
 - **Release builds always use the real app data.** The `AAOP_DATA_DIR` override works only in debug builds.
 
 ## 11. Deferred and planned
