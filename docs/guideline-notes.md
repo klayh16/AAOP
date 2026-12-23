@@ -1,0 +1,263 @@
+# Guideline notes (source material for the AAOP user guide)
+
+These notes record how AAOP behaves after the MVP, why it changed (the user feedback behind it) and how to use it. They are the raw material for a future user guide, not the guide itself.
+
+Decisions and rationale live in the TDS and ADRs; this file is about what a user sees and does. **Update it whenever product behaviour changes.**
+
+Each section has four parts:
+- **Behaviour:** what AAOP does now.
+- **Why:** the feedback that led to it.
+- **How to use:** what the user clicks or types.
+- **Caveats:** limits and things to watch.
+
+---
+
+## 1. A task is a conversation
+
+References: ADR-021, commits `9be8bc5` and `b933074`.
+
+**Behaviour**
+- When the agent finishes a turn, the task shows **Your turn**. It does not end.
+- The panel shows:
+  - the agent's last reply, without its checkpoint block;
+  - a follow-up box with **Send** (⌘↵);
+  - **Finish task**.
+- **Finish task** runs the project's verification presets:
+  - if presets exist, the task becomes Succeeded or Failed;
+  - if there are none, it becomes Completed · unverified.
+- Follow-ups do not count as new attempts.
+- **Stop** ends the current turn and hands the task back (Your turn). It does not cancel the task.
+- A failed or crashed turn still makes the task Failed.
+
+**Why**
+- A task used to end with its first turn, with no way to keep working in it.
+- The user wanted one task to carry a large job, or several jobs in a row, until they decide it is finished.
+
+**How to use**
+1. Launch the task.
+2. Read the reply in Your turn.
+3. Send the next instruction, as often as needed.
+4. Press **Finish task** when the work is done.
+
+**Caveats**
+- Claude Code continues the same conversation (`--resume`).
+- Codex and Gemini cannot resume from AAOP yet. Their next turn starts a new conversation from the task, its checkpoint and the request; the panel says so.
+- Each turn is a separate detached process, so turns survive AAOP quitting.
+
+## 2. Task or plan?
+
+**Behaviour**
+- A **task** is one clear piece of work on one branch, with a conversation.
+- A **plan** turns documents or a description into milestones and steps. Each step is a task, and the steps run in dependency order.
+
+**Why:** the user found tasks suited to small, already-planned work, and asked how to build something the size of the TDS.
+
+**How to use**
+- **Use a task for:** a bug, a feature or a refactor that fits one branch.
+- **Use a plan for:** a design document with milestones, or a new application.
+- **Without a plan, a large job can still be one task per milestone:**
+  1. Give the task the objective "Implement milestone N per `<doc>` §…".
+  2. Turn 1: "read the document and propose a plan, no code".
+  3. Approve the plan in follow-ups, then ask for "backend", "UI" and "fix X".
+  4. Press Finish.
+  5. Merge the branch by hand before creating the next task.
+
+## 3. Plans: how they run
+
+References: Milestone 9.1, ADR-022, commits `21f0231` and `fe8f7db`.
+
+**Behaviour**
+- **The plan branch:** a plan has its own branch, `aaop/plan-<title>-<id>`, with its own worktree.
+- **Starting steps:** steps start when the steps they depend on are merged or skipped and their milestone is open. At most N run at a time; the user chooses N, from 1 to 4 in the dialog.
+- **Where a step runs:** each step runs as a task in its own worktree, created from the plan branch as it is at that moment, so it sees the code of every merged step.
+- **After a turn:** AAOP presses Finish for turns it started, so the checks run. Then the step:
+  - is **Ready to merge** when the checks pass;
+  - **Needs you** when it failed, is blocked or finished unverified;
+  - is **With you** when the user is talking to its agent.
+- **Merge gate:** the user presses **Merge into `<plan branch>`**. AAOP records the step's worktree as a snapshot commit without touching it, so its verification stays valid, and merges it with `--no-ff`.
+- **Conflict:** the merge is aborted and the step shows **Conflict**. **Ask the agent to resolve** has the step's agent merge the plan branch into its own branch and fix the conflict; then the checks run again.
+- **Milestone gate:** when every step of a milestone is merged or skipped, the user presses **Approve milestone** to open the next one. Approving the last milestone finishes the plan.
+- **Branches:** AAOP never merges on its own and never touches the repository's own branches. Merging the plan branch into `main` is the user's job.
+- **Restarts:** the orchestrator reads its state from the database, so a plan carries on after AAOP restarts.
+
+**Why**
+- Large documents need milestones, dependent and parallel steps, and later steps need earlier code.
+- The user chose a semi-automatic level: the agent proposes and the user approves merges and milestones.
+
+**Caveats**
+- A step's task cannot be launched by hand while the step is pending.
+- **Needs you** collects everything waiting for the user:
+  - merges;
+  - milestone approval;
+  - conflicts;
+  - failed or unverified steps;
+  - steps waiting with the user.
+
+## 4. Creating a plan
+
+Reference: commit `9eb8afb`.
+
+**Behaviour**
+- **Project:**
+  - **Existing project:** a Git project already added.
+  - **New project:** choose a parent folder and a name. AAOP creates the folder with an empty Git repository on `main` and an empty first commit, and never reuses an existing folder.
+- **What to build:** import documents, describe the work directly, or both. At least one is required.
+  - **Import files…** takes several files from anywhere: up to 10 MB each and 30 MB together.
+  - **Describe it** is the direct description. It is saved as `docs/plan/BRIEF.md`.
+- On creation, AAOP creates the plan branch and commits the documents to `docs/plan/` on it, so every step and every provider can read them. They travel with the code when the plan branch is merged.
+
+**Why**
+- The file picker only accepted files inside the project and failed silently.
+- Only one file could be chosen.
+- The notes field was secondary, although people without a planning document need to type the description.
+- There was no way to start a brand-new project.
+
+**How to use**
+1. Choose New plan.
+2. Pick a project, or create one.
+3. Enter a title.
+4. Import files and/or describe the work.
+5. Choose the number of steps that may run at the same time.
+6. Press Create plan.
+
+## 5. Reviewing and discussing the draft
+
+Reference: commit `f498763`.
+
+**Behaviour**
+- **Ask the planning agent:** a read-only Claude Code session reads `docs/plan/` and proposes milestones and steps. It runs in the plan worktree and does not occupy the project folder.
+- **Reading the draft:**
+  - each milestone is a section;
+  - each step is a card that opens to show the full objective, the acceptance criteria as a list, what to read first and the constraints;
+  - **Expand all / Collapse all**.
+- **Editing:** **Edit** on a card opens a form for that step only; **Save step** saves the whole outline at once. Add, remove and move steps, and rename milestones, from the same view.
+- **Discussing:** **Discuss with the planning agent** sits beside the draft.
+  - Each message continues the planning conversation and carries the current outline, so the agent sees manual edits.
+  - A request for changes replaces the draft and notes what changed, for example "Updated the plan: +2 steps, −2 removed, 2 changed". A question gets an answer and leaves the outline as it is.
+  - One message at a time: the steps are locked while the agent works.
+- **Start over:** re-runs the planning agent from scratch and replaces the draft, including manual edits, so it asks for confirmation.
+- **Panes:** the plan list, the task list and the discussion panel can be resized by dragging the edge or with ←/→ on it; double-click resets. Widths are remembered. When the plan area is narrow, the draft shows **Steps / Discussion** tabs.
+- **Approve plan:** creates one task per step and starts the plan. It is disabled while the outline has problems: a cycle, an unknown dependency, or a dependency on a later milestone.
+
+**Why**
+- The draft was a wall of input fields: steps ran into each other and the objective boxes were short.
+- There was nowhere to talk to the agent about the plan.
+- The list pane could not be resized.
+
+## 6. What each field in the plan screens means
+
+**New plan dialog**
+- **Project:** an existing Git project, or a new one.
+- **Title:** names the plan and its branch.
+- **Documents:** files copied to `docs/plan/`.
+- **Describe it:** saved as `BRIEF.md`.
+- **Steps running at the same time:** how many steps may run at once.
+
+**Plan header**
+- the status badge;
+- the project;
+- what the plan was built from (document names or "your description");
+- the plan branch;
+- progress ("x/y steps merged");
+- the reason for the current status.
+
+**A step**
+- **Key:** a short id used in dependencies.
+- **Title:** also the task title.
+- **Objective:** what the agent builds; the core of its prompt.
+- **Depends on:** keys that must be merged first.
+- **Read first:** documents or sections the agent must read before it starts.
+- **Acceptance criteria:** they become the task's AC1, AC2… for review. They are **not** checks; the checks are the project's verification presets.
+- **Constraints:** limits the agent must respect.
+
+**A running plan**
+- **Pause / Resume** and **Cancel plan**;
+- **Needs you**: merge, conflict, skip and milestone approval;
+- the steps per milestone, with **Open task**.
+
+## 7. Cancel and Pause
+
+**Behaviour**
+- **Cancel plan:**
+  - stops running step agents (process group). A step that is still starting is stopped once it has started;
+  - cancels every step that is not merged, and its task;
+  - keeps the plan branch, including merged work, and the step worktrees. Nothing is deleted and `main` is untouched.
+- **Pause:**
+  - does **not** stop running agents; they finish their current turn;
+  - no new steps start;
+  - turns that finish wait for the user (With you) instead of being finished automatically.
+- **To stop one agent now:** open its task and press **Stop**.
+
+**Caveats:** users may expect Pause to stop agents. Say clearly that it does not.
+
+## 8. Checkpoints
+
+**Behaviour**
+- A checkpoint is a task's summary of what is known, not its transcript. It holds four lists, and each entry records its source: app, agent or user.
+
+  | List | Content |
+  |---|---|
+  | **Confirmed** | AAOP adds "Last session", "Changed files" (up to 30) and the verification verdict. |
+  | **Rejected hypotheses** | Ideas tried and ruled out. |
+  | **Next steps** | Work suggested next. |
+  | **Open questions** | Questions still open. |
+
+- **When it is written:**
+  - after every turn, AAOP's facts plus the agent's `aaop_checkpoint` block (20 items per list, 500 characters per item);
+  - after every verification;
+  - when the user edits it in the task's Checkpoint tab. Saves are optimistic: a newer version wins over a stale edit.
+- **Where it is stored:** every write adds a new version in SQLite (table `checkpoints`); old versions are kept.
+- **Agent entries** are shown as unverified until the user confirms them.
+- **Where it is used:**
+  - a fresh relaunch (Launch again);
+  - follow-ups on providers that cannot resume;
+  - plan handoffs (section 9).
+
+## 9. Handoffs between plan steps
+
+Reference: commit `888b79a`.
+
+**Behaviour**
+- **The handoff note:** when a step is merged, its note is committed as `docs/plan/handoffs/<key>.md` on the plan branch. It contains:
+  - what was done;
+  - files changed;
+  - known facts, ruled-out ideas, open questions and what was left for later. Agent entries are marked unverified;
+  - the check verdict.
+- **A step's prompt carries:**
+  - the full notes of its **direct** dependencies;
+  - short summaries of its **indirect** ancestors (nearest first, each once);
+  - a pointer to `docs/plan/handoffs/`.
+- **Budget:** about 6,000 characters; what does not fit is named, with a pointer to the files. Example: for A → B → C, step C gets B's full note and A's summary.
+- **Also shared:** the merged code (the plan branch) and `docs/plan/`.
+- **Not shared:**
+  - other agents' conversations;
+  - code of steps still running in parallel;
+  - agent-to-agent messages (deferred, TDS §1.4).
+
+**Why**
+- Step prompts used to carry at most five "confirmed" lines from direct dependencies only.
+- Two of those five lines were AAOP's own bookkeeping.
+- Ruled-out ideas and open questions were lost.
+
+**Caveats:** steps merged before `888b79a` have no handoff file, but later prompts still build their notes from the checkpoints.
+
+## 10. Good practice and common pitfalls
+
+- **Add verification presets to the project** (Projects → Verification), for example `npm test`. Without them, steps stop at "Finished without checks", and each one must be accepted by hand from its task before it can be merged.
+- **Automatic drafting runs on Claude Code only.** With Codex or Gemini, write the steps yourself.
+- **Step agents run with `acceptEdits`:** they edit files without asking, and anything else, such as shell commands, goes to Approvals.
+- **Keep steps that run in parallel on different files** to avoid merge conflicts.
+- **Merge the plan branch into `main` yourself** when the plan is done.
+- **Release builds always use the real app data.** The `AAOP_DATA_DIR` override works only in debug builds.
+
+## 11. Deferred and planned
+
+- **M9.2:**
+  - a read-only reviewer agent before the merge gate;
+  - automatic retries within a budget (failed checks, requested changes, conflicts);
+  - verification of the plan branch at milestone gates.
+- **Codex and Gemini** are experimental: not yet verified with a live run (no accounts), and no resume from AAOP.
+- **Still deferred by design:**
+  - automatic merging;
+  - a graph editor for dependencies;
+  - agent-to-agent messaging.

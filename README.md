@@ -84,4 +84,5 @@ docs/provider-notes/     Verified provider CLI behavior
 
 - [Technical Design Solution (v1.2)](TECHNICAL_DESIGN_SOLUTION.md): the source of truth for the implementation.
 - [Diagrams](docs/diagrams/): rendered PNGs of every mermaid diagram in the design.
+- [Guideline notes](docs/guideline-notes.md): how AAOP behaves and why, after the MVP. Source material for the user guide.
 - [Provider notes: Claude Code](docs/provider-notes/claude-code.md): Milestone 0 spike results on CLI 2.1.353.

@@ -22,6 +22,7 @@
 - UI design recorded (§13.0): design system and app screens, provisionally approved; to be reviewed again against the implementation.
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
+- User-facing behaviour after the MVP is recorded in `docs/guideline-notes.md`, the source for the user guide. Keep it current with every product change.
 - Plan handoffs (ADR-022, §10.3 applied to plans): a merged step's handoff note is committed as `docs/plan/handoffs/<key>.md` on the plan branch. A step's prompt carries the full notes of its direct dependencies and summaries of indirect ones, within about 6,000 characters, with a pointer to the files for the rest.
 - Plan discussion (ADR-022): migration 0008 adds `plan_messages` (`role` user/agent, `text`, `note` describing what a reply changed, `session_id`).
 - Plan documents (ADR-022): migration 0007 adds `plans.documents_json` (paths under `docs/plan/` on the plan branch). The plan branch and worktree are created with the plan, and the planning agent runs in that worktree.
