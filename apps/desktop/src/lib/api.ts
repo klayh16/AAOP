@@ -835,6 +835,10 @@ export interface Plan {
   statusReason: string | null;
   maxParallel: number;
   maxAutoRetries: number;
+  /** A reviewer agent looks at each step whose checks passed (M9.2). */
+  reviewEnabled: boolean;
+  /** The hidden task that checks the plan branch at milestone gates. */
+  integrationTaskId: string | null;
   plannerSessionId: string | null;
   baseCommit: string | null;
   branchName: string | null;
@@ -849,6 +853,9 @@ export interface PlanMilestone {
   position: number;
   name: string;
   approvedAt: string | null;
+  /** Checks of the plan branch at this milestone's gate. */
+  checkStatus: "running" | "passed" | "failed" | "skipped" | null;
+  checkNote: string | null;
 }
 
 export interface PlanStep {
@@ -870,8 +877,22 @@ export interface PlanStep {
   orchestratedSessionId: string | null;
   snapshotCommit: string | null;
   mergeCommit: string | null;
-  review: unknown;
+  review: StepReview | null;
+  reviewSessionId: string | null;
   updatedAt: string;
+}
+
+/** The reviewer's verdict on a step (advice; the checks are the evidence). */
+export interface StepReview {
+  verdict: "approve" | "changes_requested" | "none";
+  summary: string;
+  findings: {
+    file: string;
+    line: number | null;
+    severity: "blocker" | "major" | "minor";
+    summary: string;
+  }[];
+  sessionId?: string | null;
 }
 
 export interface PlanDetail extends Plan {
@@ -924,6 +945,7 @@ export interface NewPlan {
   provider?: ProviderInstallation["provider"];
   maxParallel?: number;
   maxAutoRetries?: number;
+  reviewEnabled?: boolean;
 }
 
 export function listPlans(): Promise<PlanDetail[]> {
@@ -949,6 +971,14 @@ export function mergePlanStep(stepId: string): Promise<PlanDetail> {
 }
 export function resolvePlanConflict(stepId: string): Promise<PlanDetail> {
   return invoke<PlanDetail>("plan_resolve_conflict", { stepId });
+}
+/** The step's agent fixes what the reviewer found (no automatic retry is spent). */
+export function fixPlanStep(stepId: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_fix_step", { stepId });
+}
+/** Runs the plan branch's checks again at the milestone gate. */
+export function recheckPlanMilestone(planId: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_recheck_milestone", { planId });
 }
 export function skipPlanStep(stepId: string): Promise<PlanDetail> {
   return invoke<PlanDetail>("plan_skip_step", { stepId });

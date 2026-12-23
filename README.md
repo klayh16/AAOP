@@ -22,6 +22,10 @@ A local-first desktop command center for developers who run several AI coding ag
 - Steps start when the steps they depend on are merged, up to N at a time, from the plan branch `aaop/plan-…`.
 - AAOP finishes each turn so the checks run. You merge each checked step into the plan branch and approve each milestone.
 - A conflict stops at the merge; you can ask the step's agent to resolve it.
+- **Reviewer, retries and milestone checks (M9.2):**
+  - A reviewer agent reviews each step whose checks pass.
+  - Failed checks, requested changes and conflicts go back to the step's agent automatically, a few times at most.
+  - The merged plan branch is checked at every milestone gate.
 - Each merged step leaves a handoff note in `docs/plan/handoffs/` (what it did, files, facts, ruled-out ideas, open questions). Later steps get the notes of the steps they depend on in their prompt, plus short summaries of earlier ones.
 - AAOP never touches your own branches: merging the plan branch into main is up to you.
 

@@ -42,6 +42,8 @@ export function NewPlanDialog({
   const [documents, setDocuments] = useState<string[]>([]);
   const [brief, setBrief] = useState("");
   const [maxParallel, setMaxParallel] = useState(2);
+  const [reviewEnabled, setReviewEnabled] = useState(true);
+  const [maxAutoRetries, setMaxAutoRetries] = useState(2);
   const [pickError, setPickError] = useState<string | null>(null);
   const project = gitProjects.find((p) => p.id === projectId) ?? gitProjects[0];
   const hasProject =
@@ -59,6 +61,8 @@ export function NewPlanDialog({
         documents,
         brief,
         maxParallel,
+        maxAutoRetries,
+        reviewEnabled,
       });
     },
     onSuccess: (plan) => {
@@ -221,20 +225,52 @@ export function NewPlanDialog({
             </label>
           </section>
 
-          <Field label="Steps running at the same time" htmlFor="plan-parallel">
-            <select
-              id="plan-parallel"
-              className="ao-field"
-              value={maxParallel}
-              onChange={(e) => setMaxParallel(Number(e.target.value))}
-            >
-              {[1, 2, 3, 4].map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Steps running at the same time" htmlFor="plan-parallel">
+              <select
+                id="plan-parallel"
+                className="ao-field"
+                value={maxParallel}
+                onChange={(e) => setMaxParallel(Number(e.target.value))}
+              >
+                {[1, 2, 3, 4].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Automatic retries per step" htmlFor="plan-retries">
+              <select
+                id="plan-retries"
+                className="ao-field"
+                value={maxAutoRetries}
+                onChange={(e) => setMaxAutoRetries(Number(e.target.value))}
+              >
+                {[0, 1, 2, 3].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={reviewEnabled}
+              onChange={(e) => setReviewEnabled(e.target.checked)}
+            />
+            <span className="flex flex-col">
+              <span className="body">Review each step with a reviewer agent</span>
+              <span className="small text-ink-faint">
+                After a step's checks pass, a read-only Claude Code agent reviews the changes. If it
+                asks for changes, the step's agent fixes them (within the retries above) before you
+                merge.
+              </span>
+            </span>
+          </label>
 
           {pickError || create.error ? (
             <p role="alert" className="small m-0 text-failed">

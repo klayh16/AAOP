@@ -1,4 +1,5 @@
 import { useApp } from "../../app/store";
+import { ReviewPanel } from "./PlanDetail";
 import type { PlanDetail, PlanStep } from "../../lib/api";
 import { usePlans } from "../../lib/queries";
 
@@ -51,6 +52,16 @@ export function PlanStepLine({ place }: { place: StepPlace }) {
         · milestone {place.milestone}/{place.milestones} · step {place.index}/{place.count}
       </span>
       {place.step.status === "pending" ? <span>· starts when the plan reaches it</span> : null}
+      {place.step.autoRetriesUsed > 0 ? (
+        <span>
+          · automatic retry {place.step.autoRetriesUsed}/{place.plan.maxAutoRetries}
+        </span>
+      ) : null}
+      {place.step.review ? (
+        <div className="mt-1 w-full">
+          <ReviewPanel review={place.step.review} />
+        </div>
+      ) : null}
     </div>
   );
 }

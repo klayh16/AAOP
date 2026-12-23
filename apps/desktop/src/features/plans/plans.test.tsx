@@ -44,6 +44,7 @@ function step(key: string, overrides: Partial<PlanStep> = {}): PlanStep {
     snapshotCommit: null,
     mergeCommit: null,
     review: null,
+    reviewSessionId: null,
     updatedAt: "2026-12-22T00:00:00.000Z",
     ...overrides,
   };
@@ -62,6 +63,8 @@ function plan(overrides: Partial<Plan> = {}): Plan {
     statusReason: null,
     maxParallel: 2,
     maxAutoRetries: 2,
+    reviewEnabled: true,
+    integrationTaskId: "checks1",
     plannerSessionId: null,
     baseCommit: "abc",
     branchName: "aaop/plan-build-it-123456",
@@ -69,8 +72,24 @@ function plan(overrides: Partial<Plan> = {}): Plan {
     createdAt: "2026-12-22T00:00:00.000Z",
     updatedAt: "2026-12-22T00:00:00.000Z",
     milestones: [
-      { id: "m1", planId: "plan1", position: 0, name: "Base", approvedAt: null },
-      { id: "m2", planId: "plan1", position: 1, name: "More", approvedAt: null },
+      {
+        id: "m1",
+        planId: "plan1",
+        position: 0,
+        name: "Base",
+        approvedAt: null,
+        checkStatus: null,
+        checkNote: null,
+      },
+      {
+        id: "m2",
+        planId: "plan1",
+        position: 1,
+        name: "More",
+        approvedAt: null,
+        checkStatus: null,
+        checkNote: null,
+      },
     ],
     steps: [],
     problems: [],
@@ -143,6 +162,8 @@ describe("plans", () => {
           documents: ["/Users/me/specs/a.md"],
           brief: "Keep it small.",
           maxParallel: 2,
+          maxAutoRetries: 2,
+          reviewEnabled: true,
         },
       }),
     );
@@ -282,5 +303,84 @@ describe("plans", () => {
       }),
     );
     expect(screen.getByText("1/2 merged · current")).toBeInTheDocument();
+  });
+  it("shows the reviewer's findings and lets the user fix or merge anyway", async () => {
+    const running = plan({
+      status: "active",
+      steps: [
+        step("a", {
+          status: "needs_you",
+          statusReason: "The reviewer asked for changes.",
+          autoRetriesUsed: 2,
+          review: {
+            verdict: "changes_requested",
+            summary: "Missing index",
+            findings: [{ file: "db.sql", line: 9, severity: "major", summary: "add an index" }],
+          },
+        }),
+      ],
+    });
+    ipc.respond = (command) => Promise.resolve(command === "project_list" ? [] : running);
+    render(wrap(<PlanDetail planId="plan1" />));
+    const card = await screen.findByRole("group", { name: "Step a" });
+    expect(within(card).getByText("Reviewer asked for changes")).toBeInTheDocument();
+    expect(within(card).getByText("retry 2/2")).toBeInTheDocument();
+    expect(within(card).getByText("db.sql:9")).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "Ask the agent to fix" }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_fix_step")?.args).toEqual({ stepId: "s-a" }),
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "Merge anyway" }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_merge_step")?.args).toEqual({
+        stepId: "s-a",
+      }),
+    );
+  });
+
+  it("asks before approving a milestone whose plan-branch checks fail", async () => {
+    const gate = plan({
+      status: "milestone_review",
+      milestones: [
+        {
+          id: "m1",
+          planId: "plan1",
+          position: 0,
+          name: "Base",
+          approvedAt: null,
+          checkStatus: "failed",
+          checkNote: "The plan branch fails its checks (failed).",
+        },
+        {
+          id: "m2",
+          planId: "plan1",
+          position: 1,
+          name: "More",
+          approvedAt: null,
+          checkStatus: null,
+          checkNote: null,
+        },
+      ],
+      steps: [step("a", { status: "merged" })],
+    });
+    ipc.respond = (command) => Promise.resolve(command === "project_list" ? [] : gate);
+    render(wrap(<PlanDetail planId="plan1" />));
+    const card = await screen.findByRole("group", { name: "Milestone gate" });
+    expect(
+      within(card).getByText("The plan branch fails its checks (failed)."),
+    ).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: "Approve milestone" })).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Re-run checks" }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_recheck_milestone")?.args).toEqual({
+        planId: "plan1",
+      }),
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "Approve anyway" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve anyway" }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.some((c) => c.command === "plan_approve_milestone")).toBe(true),
+    );
   });
 });

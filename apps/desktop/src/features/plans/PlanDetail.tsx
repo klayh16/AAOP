@@ -12,6 +12,8 @@ import {
   cancelPlan,
   describeError,
   discussPlan,
+  fixPlanStep,
+  recheckPlanMilestone,
   mergePlanStep,
   outlineOf,
   resolvePlanConflict,
@@ -21,7 +23,9 @@ import {
   startPlanDrafting,
   type PlanDetail as Plan,
   type PlanOutline,
+  type PlanMilestone,
   type PlanStep,
+  type StepReview,
 } from "../../lib/api";
 import { usePlan, useProjects, useTaskDiff } from "../../lib/queries";
 import { DiffView } from "../tasks/DiffView";
@@ -98,13 +102,57 @@ function StepChanges({ taskId }: { taskId: string }) {
   );
 }
 
+const SEVERITY_TONE: Record<string, string> = {
+  blocker: "text-failed",
+  major: "text-attention",
+  minor: "text-ink-faint",
+};
+
+/** The reviewer's verdict, summary and findings (advice; the checks are the evidence). */
+export function ReviewPanel({ review }: { review: StepReview }) {
+  const label =
+    review.verdict === "approve"
+      ? "Reviewer approved"
+      : review.verdict === "changes_requested"
+        ? "Reviewer asked for changes"
+        : "No verdict from the reviewer";
+  return (
+    <div className="flex flex-col gap-1 rounded-md bg-bg-100 px-3 py-2" aria-label="Review">
+      <span className="label text-ink-muted">{label}</span>
+      {review.summary ? (
+        <p className="small m-0">
+          <Inline text={review.summary} />
+        </p>
+      ) : null}
+      {review.findings.length ? (
+        <ul className="small m-0 flex flex-col gap-0.5 pl-4">
+          {review.findings.map((f, i) => (
+            <li key={i}>
+              <span className={`font-medium ${SEVERITY_TONE[f.severity] ?? ""}`}>{f.severity}</span>{" "}
+              {f.file ? (
+                <code className="mono-small">
+                  {f.file}
+                  {f.line ? `:${f.line}` : ""}
+                </code>
+              ) : null}{" "}
+              <Inline text={f.summary} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 function NeedsYouCard({ plan, step }: { plan: Plan; step: PlanStep }) {
   const merge = useAction(() => mergePlanStep(step.id));
   const resolve = useAction(() => resolvePlanConflict(step.id));
   const skip = useAction(() => skipPlanStep(step.id));
+  const fix = useAction(() => fixPlanStep(step.id));
   const [confirmSkip, setConfirmSkip] = useState(false);
-  const error = merge.error ?? resolve.error ?? skip.error;
-  const busy = merge.isPending || resolve.isPending || skip.isPending;
+  const changesAsked = step.status === "needs_you" && step.review?.verdict === "changes_requested";
+  const error = merge.error ?? resolve.error ?? skip.error ?? fix.error;
+  const busy = merge.isPending || resolve.isPending || skip.isPending || fix.isPending;
   return (
     <div
       className="flex flex-col gap-2 rounded-md border border-line p-3"
@@ -115,11 +163,18 @@ function NeedsYouCard({ plan, step }: { plan: Plan; step: PlanStep }) {
         <StatusBadge status={step.status} />
         <span className="mono small text-ink-faint">{step.key}</span>
         <span className="body truncate">{step.title}</span>
+        {step.autoRetriesUsed > 0 ? (
+          <span className="small text-ink-faint">
+            retry {step.autoRetriesUsed}/{plan.maxAutoRetries}
+          </span>
+        ) : null}
         <div className="flex-1" />
         <OpenTask taskId={step.taskId} />
       </div>
       {step.statusReason ? <p className="small m-0 text-ink-muted">{step.statusReason}</p> : null}
-      {step.taskId && (step.status === "awaiting_merge" || step.status === "conflict") ? (
+      {step.review ? <ReviewPanel review={step.review} /> : null}
+      {step.taskId &&
+      (step.status === "awaiting_merge" || step.status === "conflict" || changesAsked) ? (
         <StepChanges taskId={step.taskId} />
       ) : null}
       {error ? (
@@ -137,6 +192,16 @@ function NeedsYouCard({ plan, step }: { plan: Plan; step: PlanStep }) {
           <Button variant="primary" disabled={busy} onClick={() => resolve.mutate(undefined)}>
             Ask the agent to resolve
           </Button>
+        ) : null}
+        {changesAsked ? (
+          <>
+            <Button variant="primary" disabled={busy} onClick={() => fix.mutate(undefined)}>
+              Ask the agent to fix
+            </Button>
+            <Button disabled={busy} onClick={() => merge.mutate(undefined)}>
+              {merge.isPending ? "Merging…" : "Merge anyway"}
+            </Button>
+          </>
         ) : null}
         {step.status !== "with_you" ? (
           <Button variant="ghost" disabled={busy} onClick={() => setConfirmSkip(true)}>
@@ -447,6 +512,14 @@ function StepList({ plan }: { plan: Plan }) {
                 <StatusBadge status={s.status} iconOnly reason={s.statusReason ?? undefined} />
                 <span className="mono small w-[90px] truncate text-ink-faint">{s.key}</span>
                 <span className="body min-w-0 flex-1 truncate">{s.title}</span>
+                {s.review?.verdict === "approve" ? (
+                  <span className="small text-ink-faint" title={s.review.summary}>
+                    reviewed
+                  </span>
+                ) : null}
+                {s.autoRetriesUsed > 0 ? (
+                  <span className="small text-ink-faint">retry {s.autoRetriesUsed}</span>
+                ) : null}
                 {s.dependsOn.length ? (
                   <span className="small truncate text-ink-faint" title="Depends on">
                     after {s.dependsOn.join(", ")}
@@ -458,6 +531,101 @@ function StepList({ plan }: { plan: Plan }) {
           </section>
         );
       })}
+    </div>
+  );
+}
+
+const CHECK_LABEL: Record<string, string> = {
+  passed: "The plan branch passes its checks.",
+  failed: "The plan branch fails its checks.",
+  skipped: "No checks are set up, so the plan branch was not checked.",
+  running: "Checking the plan branch…",
+};
+
+function MilestoneGate({ plan, milestone }: { plan: Plan; milestone: PlanMilestone }) {
+  const navigate = useApp((s) => s.navigate);
+  const approve = useAction(() => approvePlanMilestone(plan.id));
+  const recheck = useAction(() => recheckPlanMilestone(plan.id));
+  const [confirm, setConfirm] = useState(false);
+  const failed = milestone.checkStatus === "failed";
+  const last = plan.milestones.filter((m) => !m.approvedAt).length <= 1;
+  const approveLabel = last ? "Approve and finish the plan" : "Approve milestone";
+  const error = approve.error ?? recheck.error;
+  return (
+    <div
+      className="flex flex-col gap-2 rounded-md border border-line p-3"
+      aria-label="Milestone gate"
+      role="group"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusBadge
+          status={failed ? "failed" : "milestone_review"}
+          label={failed ? "Checks failed" : "Milestone review"}
+        />
+        <span className="body">
+          Every step of "{milestone.name}" is merged into the plan branch.
+        </span>
+      </div>
+      {milestone.checkStatus ? (
+        <p className={failed ? "small m-0 text-failed" : "small m-0 text-ink-muted"}>
+          {milestone.checkNote ?? CHECK_LABEL[milestone.checkStatus]}
+        </p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="small m-0 text-failed">
+          {describeError(error)}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {failed ? (
+          <>
+            <Button
+              variant="primary"
+              disabled={recheck.isPending}
+              onClick={() => recheck.mutate(undefined)}
+            >
+              {recheck.isPending ? "Starting…" : "Re-run checks"}
+            </Button>
+            <Button disabled={approve.isPending} onClick={() => setConfirm(true)}>
+              Approve anyway
+            </Button>
+          </>
+        ) : (
+          <Button
+            variant="primary"
+            disabled={approve.isPending}
+            onClick={() => approve.mutate(undefined)}
+          >
+            {approveLabel}
+          </Button>
+        )}
+        {plan.integrationTaskId && milestone.checkStatus && milestone.checkStatus !== "skipped" ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() =>
+              plan.integrationTaskId
+                ? navigate({ name: "tasks", taskId: plan.integrationTaskId, tab: "all" })
+                : undefined
+            }
+          >
+            Open the checks
+          </Button>
+        ) : null}
+      </div>
+      <ConfirmDialog
+        open={confirm}
+        onOpenChange={setConfirm}
+        title="Approve the milestone although its checks fail?"
+        body="The plan branch fails the project's checks. The next milestone starts from this branch as it is."
+        confirmLabel="Approve anyway"
+        danger
+        busy={approve.isPending}
+        onConfirm={() => {
+          setConfirm(false);
+          approve.mutate(undefined);
+        }}
+      />
     </div>
   );
 }
@@ -524,22 +692,7 @@ export function PlanDetail({ planId }: { planId: string }) {
                 meta={waiting.length ? `${waiting.length} step(s)` : undefined}
               />
               {p.status === "milestone_review" && current ? (
-                <div className="flex flex-wrap items-center gap-2 rounded-md border border-line p-3">
-                  <StatusBadge status="milestone_review" />
-                  <span className="body">
-                    Every step of "{current.name}" is merged into the plan branch.
-                  </span>
-                  <div className="flex-1" />
-                  <Button
-                    variant="primary"
-                    disabled={approveMilestone.isPending}
-                    onClick={() => approveMilestone.mutate(undefined)}
-                  >
-                    {p.milestones.filter((m) => !m.approvedAt).length > 1
-                      ? "Approve milestone"
-                      : "Approve and finish the plan"}
-                  </Button>
-                </div>
+                <MilestoneGate plan={p} milestone={current} />
               ) : null}
               {waiting.map((s) => (
                 <NeedsYouCard key={s.id} plan={p} step={s} />
