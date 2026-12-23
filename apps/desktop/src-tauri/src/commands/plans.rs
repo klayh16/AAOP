@@ -101,6 +101,24 @@ pub async fn plan_resolve_conflict(
     blocking(&plans, move |p| p.resolve_conflict(&step_id)).await
 }
 
+/// The step's agent fixes what the reviewer found (M9.2).
+#[tauri::command]
+pub async fn plan_fix_step(
+    plans: State<'_, Arc<PlanService>>,
+    step_id: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.fix_step(&step_id)).await
+}
+
+/// Runs the plan branch's checks again at the milestone gate (M9.2).
+#[tauri::command]
+pub async fn plan_recheck_milestone(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.recheck_milestone(&plan_id)).await
+}
+
 #[tauri::command]
 pub async fn plan_skip_step(
     plans: State<'_, Arc<PlanService>>,

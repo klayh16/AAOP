@@ -59,6 +59,7 @@ fn services(db: &Db, data: &Path) -> (Arc<Supervisor>, Arc<VerificationService>,
     let verifier = VerificationService::new(db.clone(), Arc::new(Quiet), data);
     sup.set_verifier(verifier.clone());
     let plans = PlanService::new(db.clone(), Arc::clone(&sup), Arc::new(Quiet), data);
+    plans.set_verifier(verifier.clone());
     (sup, verifier, plans)
 }
 
@@ -149,8 +150,13 @@ fn outline(milestones: Vec<(&str, Vec<StepOutline>)>) -> PlanOutline {
 }
 
 impl Env {
-    /// A plan importing the repository's DESIGN.md; `brief` is what the user typed.
+    /// A plan importing the repository's DESIGN.md; `brief` is what the user typed. M9.1
+    /// behaviour: no reviewer, no automatic retries (see `plan_with`).
     fn plan(&self, brief: &str, max_parallel: i64) -> String {
+        self.plan_with(brief, max_parallel, 0, false)
+    }
+
+    fn plan_with(&self, brief: &str, max_parallel: i64, retries: i64, review: bool) -> String {
         self.plans
             .create(NewPlan {
                 project_id: self.project_id.clone(),
@@ -159,7 +165,8 @@ impl Env {
                 brief: brief.into(),
                 provider: Provider::ClaudeCode,
                 max_parallel,
-                max_auto_retries: 2,
+                max_auto_retries: retries,
+                review_enabled: review,
             })
             .expect("plan")
             .id
@@ -686,6 +693,7 @@ fn imported_documents_and_the_brief_are_committed_on_the_plan_branch_only() {
             provider: Provider::ClaudeCode,
             max_parallel: 2,
             max_auto_retries: 2,
+            review_enabled: false,
         })
         .expect("plan");
     assert_eq!(
@@ -740,6 +748,7 @@ fn a_plan_needs_documents_or_a_description() {
         provider: Provider::ClaudeCode,
         max_parallel: 2,
         max_auto_retries: 2,
+        review_enabled: false,
     };
     assert!(env.plans.create(base.clone()).is_err());
     let missing = NewPlan {
@@ -801,6 +810,7 @@ fn a_plan_can_start_a_brand_new_project() {
             provider: Provider::ClaudeCode,
             max_parallel: 1,
             max_auto_retries: 2,
+            review_enabled: false,
         })
         .expect("plan");
     let o = outline(vec![(
@@ -1036,4 +1046,275 @@ fn a_step_gets_full_handoffs_from_direct_dependencies_and_summaries_from_earlier
         argv.contains("- Step a (`docs/plan/handoffs/a.md`): known: parser handles empty input")
     );
     assert!(argv.contains("Handoff notes of every merged step are in `docs/plan/handoffs/`."));
+}
+
+fn review_of(env: &Env, plan: &str, key: &str) -> serde_json::Value {
+    env.detail(plan)
+        .steps
+        .into_iter()
+        .find(|s| s.key == key)
+        .and_then(|s| s.review)
+        .unwrap_or_default()
+}
+
+fn retries_of(env: &Env, plan: &str, key: &str) -> i64 {
+    env.detail(plan)
+        .steps
+        .into_iter()
+        .find(|s| s.key == key)
+        .map(|s| s.auto_retries_used)
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_reviewer_approves_before_the_merge_gate_and_the_plan_branch_is_checked() {
+    let env = setup(&["true"]);
+    let id = env.plan_with("", 1, 2, true);
+    let o = outline(vec![(
+        "M1",
+        vec![step("a", "scenario=ok write=a.txt review=approve", &[])],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    let d = env.until(&id, "a reviewed", |d| {
+        Env::statuses(d, &["a"], StepStatus::AwaitingMerge)
+    });
+    let a = d.steps.iter().find(|s| s.key == "a").expect("a");
+    assert_eq!(review_of(&env, &id, "a")["verdict"], "approve");
+    assert!(
+        a.status_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("the reviewer approved")
+    );
+    let reviewer = env
+        .db
+        .with(|c| {
+            aaop_desktop_lib::infrastructure::database::sessions::get(
+                c,
+                a.review_session_id.as_deref().expect("reviewer"),
+            )
+        })
+        .expect("session");
+    assert_eq!(
+        reviewer.working_directory.clone(),
+        env.task(&id, "a").worktree_path,
+        "the reviewer reads the step's worktree"
+    );
+
+    // The hidden checks task is not a task in the list.
+    let checks_id = d.plan.integration_task_id.clone().expect("checks task");
+    let listed = env
+        .db
+        .with(|c| tasks::list(c, &tasks::TaskFilter::default()))
+        .expect("list");
+    assert!(listed.iter().all(|t| t.id != checks_id));
+    assert_eq!(
+        env.db
+            .with(|c| tasks::get(c, &checks_id))
+            .expect("checks")
+            .kind
+            .as_str(),
+        "integration"
+    );
+
+    env.plans.merge_step(&a.id).expect("merge");
+    let d = env.until(&id, "milestone review", |d| {
+        d.plan.status == PlanStatus::MilestoneReview
+    });
+    assert_eq!(d.milestones[0].check_status.as_deref(), Some("passed"));
+    assert!(
+        d.plan
+            .status_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("passes its checks")
+    );
+}
+
+#[test]
+fn requested_changes_are_retried_automatically_then_approved() {
+    let env = setup(&["true"]);
+    let id = env.plan_with("", 1, 2, true);
+    let o = outline(vec![(
+        "M1",
+        vec![step(
+            "a",
+            "scenario=ok write=a.txt review=changes-once",
+            &[],
+        )],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    env.until(&id, "a approved after a retry", |d| {
+        Env::statuses(d, &["a"], StepStatus::AwaitingMerge)
+    });
+    assert_eq!(retries_of(&env, &id, "a"), 1);
+    assert_eq!(review_of(&env, &id, "a")["verdict"], "approve");
+}
+
+#[test]
+fn when_retries_run_out_the_user_fixes_or_merges_anyway() {
+    let env = setup(&["true"]);
+    let id = env.plan_with("", 1, 1, true);
+    let o = outline(vec![(
+        "M1",
+        vec![step("a", "scenario=ok write=a.txt review=changes", &[])],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    let d = env.until(&id, "a needs the user", |d| {
+        Env::statuses(d, &["a"], StepStatus::NeedsYou)
+    });
+    let a = d.steps.iter().find(|s| s.key == "a").expect("a");
+    assert_eq!(a.auto_retries_used, 1);
+    assert!(
+        a.status_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("asked for changes")
+    );
+    assert_eq!(
+        review_of(&env, &id, "a")["findings"][0]["summary"],
+        "fake finding"
+    );
+    // Merge anyway: the checks passed.
+    env.plans.merge_step(&a.id).expect("merge anyway");
+    assert_eq!(env.step_status(&id, "a"), StepStatus::Merged);
+}
+
+#[test]
+fn asking_the_agent_to_fix_findings_spends_no_retry() {
+    let env = setup(&["true"]);
+    let id = env.plan_with("", 1, 0, true);
+    let o = outline(vec![(
+        "M1",
+        vec![step("a", "scenario=ok review=changes", &[])],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    let d = env.until(&id, "a needs the user", |d| {
+        Env::statuses(d, &["a"], StepStatus::NeedsYou)
+    });
+    let a = d.steps.iter().find(|s| s.key == "a").expect("a");
+    let fixed = env.plans.fix_step(&a.id).expect("fix");
+    let a = fixed.steps.iter().find(|s| s.key == "a").expect("a");
+    assert_eq!(a.status, StepStatus::Running);
+    assert_eq!(a.auto_retries_used, 0);
+    assert_eq!(a.review, None, "the new work gets a new review");
+    env.until(&id, "reviewed again", |d| {
+        Env::statuses(d, &["a"], StepStatus::NeedsYou)
+    });
+}
+
+#[test]
+fn failed_checks_are_retried_with_the_failure_and_pass() {
+    let env = setup(&["test", "-f", "ok.txt"]);
+    let id = env.plan_with("", 1, 2, false);
+    let o = outline(vec![(
+        "M1",
+        vec![step("a", "scenario=ok write_on_retry=ok.txt", &[])],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    env.until(&id, "a passes after a retry", |d| {
+        Env::statuses(d, &["a"], StepStatus::AwaitingMerge)
+    });
+    assert_eq!(retries_of(&env, &id, "a"), 1);
+}
+
+#[test]
+fn without_retries_a_failed_step_waits_for_the_user() {
+    let env = setup(&["test", "-f", "ok.txt"]);
+    let id = env.plan_with("", 1, 0, false);
+    let o = outline(vec![(
+        "M1",
+        vec![step("a", "scenario=ok write_on_retry=ok.txt", &[])],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    env.until(&id, "a needs the user", |d| {
+        Env::statuses(d, &["a"], StepStatus::NeedsYou)
+    });
+    assert_eq!(retries_of(&env, &id, "a"), 0);
+    assert_eq!(env.task(&id, "a").status, TaskStatus::Failed);
+}
+
+#[test]
+fn a_conflict_goes_back_to_the_agent_while_retries_are_left() {
+    let env = setup(&["true"]);
+    let id = env.plan_with("", 2, 2, false);
+    let o = outline(vec![(
+        "M1",
+        vec![
+            step("a", "scenario=ok write=same.txt", &[]),
+            step("b", "scenario=ok write=same.txt", &[]),
+        ],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    env.until(&id, "both checked", |d| {
+        Env::statuses(d, &["a", "b"], StepStatus::AwaitingMerge)
+    });
+    env.plans
+        .merge_step(&env.step_id(&id, "a"))
+        .expect("merge a");
+    let d = env
+        .plans
+        .merge_step(&env.step_id(&id, "b"))
+        .expect("merge b");
+    let b = d.steps.iter().find(|s| s.key == "b").expect("b");
+    assert_eq!(b.status, StepStatus::Running, "resolving at once");
+    assert_eq!(b.auto_retries_used, 1);
+    assert!(
+        b.status_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("conflicts with the plan branch")
+    );
+}
+
+#[test]
+fn a_milestone_whose_merged_steps_break_the_checks_waits_for_the_user() {
+    // Each step alone passes; together they fail.
+    let env = setup(&["test", "!", "-f", "x.txt", "-o", "!", "-f", "y.txt"]);
+    let id = env.plan_with("", 2, 0, false);
+    let o = outline(vec![(
+        "M1",
+        vec![
+            step("x", "scenario=ok write=x.txt", &[]),
+            step("y", "scenario=ok write=y.txt", &[]),
+        ],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    env.until(&id, "both checked", |d| {
+        Env::statuses(d, &["x", "y"], StepStatus::AwaitingMerge)
+    });
+    env.plans
+        .merge_step(&env.step_id(&id, "x"))
+        .expect("merge x");
+    env.plans
+        .merge_step(&env.step_id(&id, "y"))
+        .expect("merge y");
+    let d = env.until(&id, "milestone review", |d| {
+        d.plan.status == PlanStatus::MilestoneReview
+    });
+    assert_eq!(d.milestones[0].check_status.as_deref(), Some("failed"));
+    assert!(
+        d.plan
+            .status_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("fails its checks")
+    );
+
+    // Re-run: still failing. Approving anyway is the user's call.
+    env.plans.recheck_milestone(&id).expect("recheck");
+    let d = env.until(&id, "milestone review again", |d| {
+        d.plan.status == PlanStatus::MilestoneReview
+    });
+    assert_eq!(d.milestones[0].check_status.as_deref(), Some("failed"));
+    let done = env.plans.approve_milestone(&id).expect("approve anyway");
+    assert_eq!(done.plan.status, PlanStatus::Done);
 }

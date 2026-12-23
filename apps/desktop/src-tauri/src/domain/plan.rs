@@ -105,6 +105,10 @@ pub struct Plan {
     pub status_reason: Option<String>,
     pub max_parallel: i64,
     pub max_auto_retries: i64,
+    /// A reviewer agent looks at each step whose checks passed (M9.2).
+    pub review_enabled: bool,
+    /// The hidden task that checks the plan branch at milestone gates.
+    pub integration_task_id: Option<String>,
     pub planner_session_id: Option<String>,
     pub base_commit: Option<String>,
     pub branch_name: Option<String>,
@@ -121,6 +125,9 @@ pub struct PlanMilestone {
     pub position: i64,
     pub name: String,
     pub approved_at: Option<String>,
+    /// Checks of the plan branch at this milestone's gate: running, passed, failed or skipped.
+    pub check_status: Option<String>,
+    pub check_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,6 +153,7 @@ pub struct PlanStep {
     pub snapshot_commit: Option<String>,
     pub merge_commit: Option<String>,
     pub review: Option<serde_json::Value>,
+    pub review_session_id: Option<String>,
     pub updated_at: String,
 }
 
@@ -247,6 +255,12 @@ pub struct NewPlan {
     pub max_parallel: i64,
     #[serde(default = "default_retries")]
     pub max_auto_retries: i64,
+    #[serde(default = "default_review")]
+    pub review_enabled: bool,
+}
+
+fn default_review() -> bool {
+    true
 }
 
 fn default_parallel() -> i64 {

@@ -1,6 +1,6 @@
 # ADR-022: Plans, semi-automatic orchestration with human merge gates
 
-- Status: accepted (M9.1 implemented; reviewer agent and automatic retries are M9.2)
+- Status: accepted (M9.1 and M9.2 implemented)
 - Date: 2026-12-22
 - Related: TDS §1.4, §19 Milestone 9, ADR-013 (worktrees), ADR-021 (conversation tasks)
 
@@ -71,6 +71,28 @@ A reviewer's verdict is advice; verification evidence remains the proof (§11).
   - one-line summaries of its indirect ancestors (nearest first, each once).
 - **Budget:** about 6,000 characters. What does not fit is named, with a pointer to `docs/plan/handoffs/`.
 - **Before:** a step got at most five "confirmed" lines from its direct dependencies only.
+
+### M9.2: reviewer, automatic retries, plan-branch checks
+
+- **Reviewer:** when a step's checks pass, a read-only reviewer (Claude Code, the planner's policy, in the step's worktree) reads:
+  - the objective, the criteria and the constraints;
+  - the handoff note;
+  - the diff, cut to about 30 KB.
+
+  It answers with an `aaop_review` block: `approve` or `changes_requested`, a summary, and findings with a severity.
+  - `approve` sends the step to the merge gate.
+  - `changes_requested` goes back to the step's agent while retries are left; after that, the user asks the agent to fix it (no retry spent) or merges anyway, since the checks passed.
+  - No verdict, or no reviewer able to run, still reaches the merge gate, with a note.
+  - Plans choose `review_enabled` (default on).
+- **Automatic retries,** up to `max_auto_retries` per step:
+  - failed checks: the follow-up carries the failing command, its exit code and the end of its output;
+  - requested changes: the follow-up carries the findings;
+  - merge conflicts: the resolve flow starts by itself.
+  - Blocked steps and steps the user is talking to are not retried.
+- **Plan-branch checks:** each plan has a hidden `integration` task (`tasks.kind`) on the plan worktree, so the milestone gate runs the project's presets on the merged plan branch through the normal verification service.
+  - A failing gate offers **Re-run checks** and **Approve anyway**, with a confirmation.
+  - New task edges `ready | succeeded | accepted_manual → verifying` (user, "check the current artifact") make this possible for any task.
+- The reviewer's verdict is advice; the evidence of success remains verification bound to the fingerprint.
 
 ## Consequences
 

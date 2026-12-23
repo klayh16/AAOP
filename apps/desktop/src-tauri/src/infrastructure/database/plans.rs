@@ -12,8 +12,8 @@ use crate::error::{AppError, AppResult};
 
 const PLAN_COLUMNS: &str =
     "id, project_id, title, source_path, notes, documents_json, provider, status,
-    status_reason, max_parallel, max_auto_retries, planner_session_id, base_commit, branch_name,
-    worktree_path, created_at, updated_at";
+    status_reason, max_parallel, max_auto_retries, review_enabled, integration_task_id,
+    planner_session_id, base_commit, branch_name, worktree_path, created_at, updated_at";
 
 fn plan_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
     Ok(Plan {
@@ -28,6 +28,8 @@ fn plan_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
         status_reason: row.get("status_reason")?,
         max_parallel: row.get("max_parallel")?,
         max_auto_retries: row.get("max_auto_retries")?,
+        review_enabled: row.get::<_, i64>("review_enabled")? != 0,
+        integration_task_id: row.get("integration_task_id")?,
         planner_session_id: row.get("planner_session_id")?,
         base_commit: row.get("base_commit")?,
         branch_name: row.get("branch_name")?,
@@ -40,7 +42,7 @@ fn plan_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
 const STEP_COLUMNS: &str = "id, plan_id, milestone_id, position, key, title, objective,
     sections_json, constraints_json, acceptance_json, task_id, status, status_reason,
     auto_retries_used, orchestrated_session_id, snapshot_commit, merge_commit, review_json,
-    updated_at";
+    review_session_id, updated_at";
 
 fn step_row(row: &Row<'_>) -> rusqlite::Result<PlanStep> {
     Ok(PlanStep {
@@ -63,6 +65,7 @@ fn step_row(row: &Row<'_>) -> rusqlite::Result<PlanStep> {
         snapshot_commit: row.get("snapshot_commit")?,
         merge_commit: row.get("merge_commit")?,
         review: optional_json_column(row, "review_json")?,
+        review_session_id: row.get("review_session_id")?,
         updated_at: row.get("updated_at")?,
     })
 }
@@ -85,8 +88,8 @@ pub fn insert(conn: &Connection, record: &PlanRecord<'_>) -> AppResult<Plan> {
     conn.execute(
         "INSERT INTO plans (id, project_id, title, source_path, notes, documents_json, provider,
             status, max_parallel, max_auto_retries, base_commit, branch_name, worktree_path,
-            created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'draft', ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+            created_at, updated_at, review_enabled)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'draft', ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)",
         params![
             id,
             input.project_id,
@@ -100,7 +103,8 @@ pub fn insert(conn: &Connection, record: &PlanRecord<'_>) -> AppResult<Plan> {
             record.base_commit,
             record.branch,
             record.worktree,
-            now
+            now,
+            input.review_enabled
         ],
     )?;
     get(conn, &id)
@@ -191,8 +195,8 @@ pub fn set_planner_session(conn: &Connection, id: &str, session_id: &str) -> App
 
 pub fn milestones(conn: &Connection, plan_id: &str) -> AppResult<Vec<PlanMilestone>> {
     let mut stmt = conn.prepare(
-        "SELECT id, plan_id, position, name, approved_at FROM plan_milestones
-         WHERE plan_id = ?1 ORDER BY position",
+        "SELECT id, plan_id, position, name, approved_at, check_status, check_note
+         FROM plan_milestones WHERE plan_id = ?1 ORDER BY position",
     )?;
     let rows = stmt.query_map([plan_id], |row| {
         Ok(PlanMilestone {
@@ -201,6 +205,8 @@ pub fn milestones(conn: &Connection, plan_id: &str) -> AppResult<Vec<PlanMilesto
             position: row.get(2)?,
             name: row.get(3)?,
             approved_at: row.get(4)?,
+            check_status: row.get(5)?,
+            check_note: row.get(6)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -472,4 +478,37 @@ pub fn messages(conn: &Connection, plan_id: &str) -> AppResult<Vec<PlanMessage>>
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn set_integration_task(conn: &Connection, plan_id: &str, task_id: &str) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plans SET integration_task_id = ?2, updated_at = ?3 WHERE id = ?1",
+        params![plan_id, task_id, now_utc()],
+    )?;
+    Ok(())
+}
+
+pub fn set_milestone_check(
+    conn: &Connection,
+    milestone_id: &str,
+    status: Option<&str>,
+    note: Option<&str>,
+) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plan_milestones SET check_status = ?2, check_note = ?3 WHERE id = ?1",
+        params![milestone_id, status, note],
+    )?;
+    Ok(())
+}
+
+pub fn set_step_review_session(
+    conn: &Connection,
+    step_id: &str,
+    session_id: Option<&str>,
+) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plan_steps SET review_session_id = ?2, updated_at = ?3 WHERE id = ?1",
+        params![step_id, session_id, now_utc()],
+    )?;
+    Ok(())
 }

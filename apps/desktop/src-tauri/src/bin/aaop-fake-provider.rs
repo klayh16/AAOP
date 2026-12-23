@@ -22,6 +22,13 @@
 //! `write=<file>` (any scenario) first writes `<file>` in the working directory, so tests can
 //! check which worktree a session ran in. `hold=<ms>` waits before the final result.
 //!
+//! Milestone 9.2:
+//! - `review=approve|changes|changes-once` (any scenario): when the prompt is a reviewer's (it
+//!   asks for an `aaop_review` block), report that verdict; `changes-once` asks for changes the
+//!   first time per working directory, then approves
+//! - `write_on_retry=<file>`: the first run in a working directory writes nothing, later runs
+//!   write `<file>` (a step that passes its checks only after a retry)
+//!
 //! Milestone 9:
 //! - `plan`: a planning agent: reports the outline in `aaop-plan.json` (working directory) as an
 //!   `aaop_plan` block
@@ -86,6 +93,50 @@ fn main() {
     let delay = Duration::from_millis(setting("delay").and_then(|v| v.parse().ok()).unwrap_or(100));
     if let Some(name) = setting("argv") {
         let _ = std::fs::write(std::env::temp_dir().join(name), args.join("\n"));
+    }
+    let marker = |tag: &str| {
+        let cwd = std::env::current_dir()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut hash: u64 = 1469598103934665603;
+        for b in cwd.bytes().chain(tag.bytes()) {
+            hash = (hash ^ u64::from(b)).wrapping_mul(1099511628211);
+        }
+        std::env::temp_dir().join(format!("aaop-fake-{tag}-{hash:x}"))
+    };
+    if prompt.contains("```aaop_review")
+        && let Some(mode) = setting("review")
+    {
+        let verdict = match mode.as_str() {
+            "approve" => "approve",
+            "changes-once" if marker("review").exists() => "approve",
+            "changes-once" => {
+                let _ = std::fs::write(marker("review"), "");
+                "changes_requested"
+            }
+            _ => "changes_requested",
+        };
+        let mut out = Out {
+            initialized: false,
+            hold: None,
+            session_id: session_id.clone(),
+            next_id: 0,
+        };
+        out.init();
+        let text = format!(
+            "Reviewed.\n```aaop_review\n{{\"verdict\": \"{verdict}\", \"summary\": \"fake review: {verdict}\", \"findings\": [{{\"file\": \"a.txt\", \"line\": 1, \"severity\": \"major\", \"summary\": \"fake finding\"}}]}}\n```"
+        );
+        let quoted = serde_json::to_string(&text).unwrap_or_default();
+        out.result_text(false, &quoted[1..quoted.len() - 1]);
+        return;
+    }
+    // A retry's prompt is only the follow-up, so the file name is kept in the marker.
+    if let Ok(name) = std::fs::read_to_string(marker("retry")) {
+        if !name.is_empty() {
+            let _ = std::fs::write(&name, format!("written by session {session_id}\n"));
+        }
+    } else if let Some(name) = setting("write_on_retry") {
+        let _ = std::fs::write(marker("retry"), name);
     }
     if let Some(name) = setting("write") {
         let _ = std::fs::write(&name, format!("written by session {session_id}\n"));

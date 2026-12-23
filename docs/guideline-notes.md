@@ -241,6 +241,34 @@ Reference: commit `888b79a`.
 
 **Caveats:** steps merged before `888b79a` have no handoff file, but later prompts still build their notes from the checkpoints.
 
+## 9a. Reviewer, automatic retries and plan-branch checks (M9.2)
+
+**Behaviour**
+- **Reviewer:** when a step's checks pass, a read-only reviewer agent (Claude Code) reviews the changes against the objective, the criteria and the constraints, with the handoff note and the diff. The step shows **Reviewing** meanwhile. The verdict, summary and findings (blocker/major/minor) appear on the step card and in the step's task.
+  - **Approve:** the step becomes Ready to merge.
+  - **Changes requested:** the step's agent fixes them automatically while retries are left. After that the step Needs you, with **Ask the agent to fix** (spends no retry) and **Merge anyway** (the checks passed).
+  - **No verdict, or the reviewer could not run:** the step still reaches the merge gate, with a note.
+- **Automatic retries** ("Automatic retries per step", 0–3, default 2):
+  - failed checks go back to the agent with the failing command and the end of its output;
+  - requested changes go back with the findings;
+  - merge conflicts are resolved by the step's agent automatically.
+  - The step shows "Automatic retry 1/2: …" while it runs.
+  - Not retried: blocked steps (environment problems) and steps you are talking to.
+- **Plan-branch checks:** when every step of a milestone is merged, AAOP runs the project's checks on the merged plan branch before the milestone gate.
+  - **Pass:** **Approve milestone**.
+  - **Fail:** **Re-run checks**, or **Approve anyway** after a confirmation.
+  - **No presets:** the gate says the branch was not checked.
+  - **Open the checks** shows the runs.
+
+**Why**
+- The user chose semi-automatic orchestration with a reviewer: an agent reviews each step and fixes what fails, within a budget, while the user still decides every merge and milestone.
+- Steps that pass alone can break when merged; the milestone checks catch that.
+
+**Caveats**
+- The reviewer's verdict is advice; the checks are the evidence.
+- The reviewer needs Claude Code installed, even when the plan's steps run on another provider. Turn it off with "Review each step with a reviewer agent".
+- Every retry is a new turn of the step's agent and costs tokens.
+
 ## 10. Good practice and common pitfalls
 
 - **Add verification presets to the project** (Projects → Verification), for example `npm test`. Without them, steps stop at "Finished without checks", and each one must be accepted by hand from its task before it can be merged.
@@ -252,10 +280,6 @@ Reference: commit `888b79a`.
 
 ## 11. Deferred and planned
 
-- **M9.2:**
-  - a read-only reviewer agent before the merge gate;
-  - automatic retries within a budget (failed checks, requested changes, conflicts);
-  - verification of the plan branch at milestone gates.
 - **Codex and Gemini** are experimental: not yet verified with a live run (no accounts), and no resume from AAOP.
 - **Still deferred by design:**
   - automatic merging;

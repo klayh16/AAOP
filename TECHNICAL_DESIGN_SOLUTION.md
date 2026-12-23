@@ -23,6 +23,13 @@
 - Navigation gains **Approvals** (§13.1), so pending permission requests have their own inbox.
 - UI stack fixed: Tailwind CSS + shadcn/ui (Radix) themed from the design system tokens (ADR-017).
 - User-facing behaviour after the MVP is recorded in `docs/guideline-notes.md`, the source for the user guide. Keep it current with every product change.
+- Milestone 9.2 (ADR-022): migration 0009 adds:
+  - `tasks.kind` (`work` | `integration`, the hidden plan-branch checks task);
+  - `plans.review_enabled`, `plans.integration_task_id`;
+  - `plan_milestones.check_status` / `check_note`;
+  - `plan_steps.review_session_id`.
+
+  Commands `plan_fix_step` and `plan_recheck_milestone`. A step whose checks passed is reviewed (`reviewing`) before the merge gate. Failed checks, requested changes and conflicts are retried automatically up to `max_auto_retries`.
 - Plan handoffs (ADR-022, §10.3 applied to plans): a merged step's handoff note is committed as `docs/plan/handoffs/<key>.md` on the plan branch. A step's prompt carries the full notes of its direct dependencies and summaries of indirect ones, within about 6,000 characters, with a pointer to the files for the rest.
 - Plan discussion (ADR-022): migration 0008 adds `plan_messages` (`role` user/agent, `text`, `note` describing what a reply changed, `session_id`).
 - Plan documents (ADR-022): migration 0007 adds `plans.documents_json` (paths under `docs/plan/` on the plan branch). The plan branch and worktree are created with the plan, and the planning agent runs in that worktree.
@@ -948,6 +955,9 @@ stateDiagram-v2
   completed_unverified --> accepted_manual: user accepts with note
   completed_unverified --> queued: user requests another run
   completed_unverified --> verifying: user re-runs checks
+  ready --> verifying: user checks without a launch (plan branch)
+  succeeded --> verifying: user re-checks the current artifact
+  accepted_manual --> verifying: user re-checks the current artifact
   failed --> verifying: user re-runs checks
   failed --> queued: explicit retry
   stalled --> queued: explicit retry
@@ -2606,7 +2616,7 @@ Potential scope:
 
 Every new orchestration component must solve a demonstrated failure and have measurable acceptance tests.
 
-Status: started after the MVP at a semi-automatic level (ADR-022).
+Status: M9.1 and M9.2 done after the MVP, at a semi-automatic level (ADR-022).
 - **M9.1:**
   - plans, outlines proposed by a planning agent and approved by the user;
   - dependency order and parallel steps;

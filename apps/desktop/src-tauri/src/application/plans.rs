@@ -27,7 +27,7 @@ use crate::domain::task::{
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::database::{Db, plans, projects, sessions, tasks};
 use crate::infrastructure::git::{self, MergeOutcome};
-use crate::providers::checkpoint_block::PLAN_FENCE;
+use crate::providers::checkpoint_block::{PLAN_FENCE, REVIEW_FENCE};
 
 /// A plan with everything the plan screen shows.
 #[derive(Debug, Clone, Serialize)]
@@ -50,6 +50,8 @@ pub struct PlanService {
     sup: Arc<Supervisor>,
     sink: Arc<dyn EventSink>,
     data_dir: PathBuf,
+    /// Runs the checks of the plan branch at milestone gates (M9.2).
+    verifier: std::sync::OnceLock<Arc<crate::application::verification::VerificationService>>,
     /// One reconcile or plan action at a time, so a step is never launched twice.
     lock: Mutex<()>,
 }
@@ -285,6 +287,39 @@ the checks and the user's approval.\n",
 }
 
 /// The plan outline a planning session reported, if any.
+/// The review stored on a step: approve, changes_requested, or none (no verdict).
+pub fn stored_review(step: &PlanStep) -> Option<crate::application::review::Review> {
+    step.review
+        .as_ref()
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+}
+
+fn conflict_message(branch: &str, reason: &str) -> String {
+    format!(
+        "Your work could not be merged into the plan branch `{branch}`: {reason}\n\
+Commit your current work on your own branch, then run `git merge {branch}` in this worktree. \
+Resolve the conflicts so that both your change and the plan branch's changes are kept, check \
+that everything still works, and commit the merge. Do not push."
+    )
+}
+
+/// A structured block (`aaop_plan`, `aaop_review`) a session reported.
+fn reported_block(conn: &Connection, session_id: &str, fence: &str) -> AppResult<Option<Value>> {
+    let mut stmt = conn.prepare(
+        "SELECT payload_json FROM agent_events WHERE session_id = ?1
+           AND event_type IN ('session.completed', 'session.failed', 'assistant.message')
+         ORDER BY sequence_no DESC LIMIT 20",
+    )?;
+    let payloads: Vec<String> = stmt
+        .query_map([session_id], |r| r.get(0))?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(payloads
+        .iter()
+        .filter_map(|p| serde_json::from_str::<Value>(p).ok())
+        .find_map(|v| v.pointer(&format!("/aaop_blocks/{fence}")).cloned()))
+}
+
 /// The planning agent's reply without its plan block (what the discussion shows).
 fn reported_reply(conn: &Connection, session_id: &str) -> AppResult<String> {
     let mut stmt = conn.prepare(
@@ -346,8 +381,16 @@ impl PlanService {
             sup,
             sink,
             data_dir: data_dir.to_path_buf(),
+            verifier: std::sync::OnceLock::new(),
             lock: Mutex::new(()),
         })
+    }
+
+    pub fn set_verifier(
+        &self,
+        verifier: Arc<crate::application::verification::VerificationService>,
+    ) {
+        let _ = self.verifier.set(verifier);
     }
 
     fn guard(&self) -> AppResult<std::sync::MutexGuard<'_, ()>> {
@@ -646,6 +689,34 @@ impl PlanService {
                     // The task stays ready; only the orchestrator launches it (ADR-022).
                     plans::set_step_task(conn, &step.id, &task.id)?;
                 }
+                // The hidden task that checks the plan branch at milestone gates (M9.2).
+                let checks = crate::application::tasks::create(
+                    conn,
+                    NewTask {
+                        project_id: Some(plan.project_id.clone()),
+                        contract: TaskContract {
+                            title: format!("Plan branch checks: {}", plan.title),
+                            description: String::new(),
+                            objective: "Run the project's checks on the plan branch at each milestone gate."
+                                .into(),
+                            constraints: Vec::new(),
+                            acceptance_criteria: Vec::new(),
+                            delivery_requirements: Vec::new(),
+                        },
+                        priority: TaskPriority::Normal,
+                        budget_max_attempts: None,
+                        budget_max_duration_seconds: None,
+                        budget_max_cost_usd: None,
+                        permission_policy: PermissionPolicy::default(),
+                        provider: plan.provider,
+                    },
+                )?;
+                conn.execute(
+                    "UPDATE tasks SET kind = 'integration', worktree_path = ?2, branch_name = ?3,
+                        base_ref = ?4 WHERE id = ?1",
+                    rusqlite::params![checks.id, plan.worktree_path, plan.branch_name, plan.base_commit],
+                )?;
+                plans::set_integration_task(conn, plan_id, &checks.id)?;
                 plans::set_status(conn, plan_id, PlanStatus::Active, None)
             })?;
         }
@@ -669,7 +740,13 @@ impl PlanService {
                     .transpose()?;
                 Ok((plan, step, task))
             })?;
-            if step.status != StepStatus::AwaitingMerge {
+            // A step the reviewer did not approve can still be merged: its checks passed.
+            let reviewed_but_not_approved = step.status == StepStatus::NeedsYou
+                && stored_review(&step).is_some_and(|r| r.verdict == "changes_requested")
+                && task.as_ref().is_some_and(|t| {
+                    matches!(t.status, TaskStatus::Succeeded | TaskStatus::AcceptedManual)
+                });
+            if step.status != StepStatus::AwaitingMerge && !reviewed_but_not_approved {
                 return Err(AppError::InvalidInput(
                     "only a step whose checks passed can be merged".into(),
                 ));
@@ -720,6 +797,23 @@ the plan branch and resolve them, or skip the step.",
                 }
                 Ok(())
             })?;
+            // A conflict goes back to the step's agent while retries are left (M9.2).
+            if matches!(outcome, MergeOutcome::Conflict(_))
+                && plan.status == PlanStatus::Active
+                && step.auto_retries_used < plan.max_auto_retries
+            {
+                let step = self.db.with(|conn| plans::step(conn, step_id))?;
+                let message = conflict_message(
+                    plan.branch_name.as_deref().unwrap_or(""),
+                    step.status_reason.as_deref().unwrap_or(""),
+                );
+                let reason = format!(
+                    "Automatic retry {}/{}: conflicts with the plan branch",
+                    step.auto_retries_used + 1,
+                    plan.max_auto_retries
+                );
+                self.restart_step(&step, &message, &reason, true)?;
+            }
             if matches!(outcome, MergeOutcome::Merged(_))
                 && let Err(e) = self.commit_handoff(&plan_tree, step_id)
             {
@@ -773,42 +867,261 @@ the plan branch and resolve them, or skip the step.",
             if step.status != StepStatus::Conflict {
                 return Err(AppError::InvalidInput("the step has no conflict".into()));
             }
-            let task_id = step
-                .task_id
-                .clone()
-                .ok_or_else(|| AppError::Internal("step without task".into()))?;
-            let branch = plan.branch_name.clone().unwrap_or_default();
-            self.db.with(|conn| {
-                let task = tasks::get(conn, &task_id)?;
-                if matches!(
-                    task.status,
-                    TaskStatus::Succeeded | TaskStatus::AcceptedManual
-                ) {
-                    tasks::transition(
-                        conn,
-                        &task_id,
-                        &user_request(TaskStatus::Ready, Some("conflict with the plan branch")),
-                    )?;
-                }
-                Ok(())
-            })?;
-            let message = format!(
-                "Your work could not be merged into the plan branch `{branch}`: {}\n\
-Commit your current work on your own branch, then run `git merge {branch}` in this worktree. \
-Resolve the conflicts so that both your change and the plan branch's changes are kept, check \
-that everything still works, and commit the merge. Do not push.",
-                step.status_reason.clone().unwrap_or_default()
+            let message = conflict_message(
+                plan.branch_name.as_deref().unwrap_or(""),
+                step.status_reason.as_deref().unwrap_or(""),
             );
-            let session = self.sup.continue_with(&task_id, &message)?;
-            self.db.with(|conn| {
-                plans::set_step_orchestrated(conn, step_id, &session.id)?;
-                plans::set_step_status(conn, step_id, StepStatus::Running, None)?;
-                Ok(())
-            })?;
+            self.restart_step(
+                &step,
+                &message,
+                "Resolving the conflict with the plan branch",
+                false,
+            )?;
             plan.id
         };
         self.sink.plan_updated(&plan_id);
         self.detail(&plan_id)
+    }
+
+    /// Starts the next turn of a step's agent with `message` (a retry, a fix or a conflict).
+    /// The caller holds the plan lock. `counts` spends one of the step's automatic retries.
+    fn restart_step(
+        &self,
+        step: &PlanStep,
+        message: &str,
+        reason: &str,
+        counts: bool,
+    ) -> AppResult<()> {
+        let task_id = step
+            .task_id
+            .clone()
+            .ok_or_else(|| AppError::Internal("step without task".into()))?;
+        self.db.with(|conn| {
+            let task = tasks::get(conn, &task_id)?;
+            if matches!(
+                task.status,
+                TaskStatus::Succeeded | TaskStatus::AcceptedManual
+            ) {
+                tasks::transition(
+                    conn,
+                    &task_id,
+                    &user_request(TaskStatus::Ready, Some(reason)),
+                )?;
+            }
+            Ok(())
+        })?;
+        let session = self.sup.continue_with(&task_id, message)?;
+        self.db.with(|conn| {
+            plans::set_step_orchestrated(conn, &step.id, &session.id)?;
+            plans::set_step_status(conn, &step.id, StepStatus::Running, Some(reason))?;
+            if counts {
+                plans::add_step_retry(conn, &step.id)?;
+            }
+            // The new work gets a new review.
+            plans::set_step_review(conn, &step.id, None)?;
+            plans::set_step_review_session(conn, &step.id, None)?;
+            Ok(())
+        })
+    }
+
+    /// The user asks the step's agent to fix what the reviewer found (no retry is spent).
+    pub fn fix_step(&self, step_id: &str) -> AppResult<PlanDetail> {
+        let plan_id = {
+            let _guard = self.guard()?;
+            let step = self.db.with(|conn| plans::step(conn, step_id))?;
+            let review = stored_review(&step)
+                .filter(|r| r.verdict == "changes_requested")
+                .ok_or_else(|| {
+                    AppError::InvalidInput("the reviewer asked for no changes".into())
+                })?;
+            self.restart_step(
+                &step,
+                &crate::application::review::fix_message(&review),
+                "Fixing what the reviewer found",
+                false,
+            )?;
+            step.plan_id
+        };
+        self.sink.plan_updated(&plan_id);
+        self.detail(&plan_id)
+    }
+
+    /// Runs the plan branch's checks again at the current milestone gate.
+    pub fn recheck_milestone(&self, plan_id: &str) -> AppResult<PlanDetail> {
+        {
+            let _guard = self.guard()?;
+            self.db.with(|conn| {
+                let plan = plans::get(conn, plan_id)?;
+                if plan.status != PlanStatus::MilestoneReview {
+                    return Err(AppError::InvalidInput(
+                        "no milestone is waiting for approval".into(),
+                    ));
+                }
+                let milestones = plans::milestones(conn, plan_id)?;
+                let current = milestones
+                    .iter()
+                    .find(|m| m.approved_at.is_none())
+                    .ok_or_else(|| AppError::Internal("no open milestone".into()))?;
+                plans::set_milestone_check(conn, &current.id, None, None)?;
+                plans::set_status(conn, plan_id, PlanStatus::Active, None)?;
+                Ok(())
+            })?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.reconcile(plan_id)?;
+        self.detail(plan_id)
+    }
+
+    /// Launches a read-only reviewer in the step's worktree (M9.2).
+    fn start_review(
+        &self,
+        plan: &Plan,
+        step: &PlanStep,
+        task: &crate::domain::task::Task,
+    ) -> AppResult<bool> {
+        let worktree = task.worktree_path.clone().unwrap_or_default();
+        let prepared = (|| -> AppResult<String> {
+            let handoff = self
+                .db
+                .with(|conn| crate::application::handoffs::note(conn, step))?;
+            let base = task.base_ref.clone().unwrap_or_default();
+            let diff = git::diff(Path::new(&worktree), &base)?;
+            let files: Vec<String> = diff.files.iter().map(|f| f.path.clone()).collect();
+            Ok(crate::application::review::prompt(
+                step,
+                &handoff,
+                &files,
+                &diff.patch,
+            ))
+        })();
+        let launched = prepared.and_then(|prompt| {
+            self.sup.launch_with(
+                LaunchInput {
+                    project_id: plan.project_id.clone(),
+                    task_id: None,
+                    prompt,
+                    installation_id: None,
+                    resume: false,
+                },
+                LaunchOptions {
+                    policy: Some(planner_policy()),
+                    working_dir: Some(PathBuf::from(&worktree)),
+                    resume_session_id: None,
+                },
+            )
+        });
+        self.db.with(|conn| {
+            match launched {
+                Ok(session) => {
+                    plans::set_step_review_session(conn, &step.id, Some(&session.id))?;
+                    plans::set_step_status(
+                        conn,
+                        &step.id,
+                        StepStatus::Reviewing,
+                        Some("Checks passed. A reviewer agent is looking at the changes."),
+                    )?;
+                }
+                Err(e) => {
+                    let review = serde_json::json!({
+                        "verdict": "none",
+                        "summary": format!("No reviewer could run: {e}"),
+                        "findings": []
+                    });
+                    plans::set_step_review(conn, &step.id, Some(&review))?;
+                    plans::set_step_status(
+                        conn,
+                        &step.id,
+                        StepStatus::AwaitingMerge,
+                        Some(
+                            "Checks passed; no reviewer could run. Review the changes, then merge.",
+                        ),
+                    )?;
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    /// Reads the reviewer's verdict once its session has ended.
+    fn finish_review(&self, plan: &Plan, step: &PlanStep, session_id: &str) -> AppResult<bool> {
+        let (ended, block) = self.db.with(|conn| {
+            let session = sessions::get(conn, session_id)?;
+            Ok((
+                session.status.is_terminal(),
+                reported_block(conn, session_id, REVIEW_FENCE)?,
+            ))
+        })?;
+        if !ended {
+            return self.db.with(|conn| {
+                plans::set_step_status(
+                    conn,
+                    &step.id,
+                    StepStatus::Reviewing,
+                    Some("Checks passed. A reviewer agent is looking at the changes."),
+                )
+            });
+        }
+        let parsed = block.as_ref().and_then(crate::application::review::parse);
+        let Some(mut review) = parsed else {
+            let review = serde_json::json!({
+                "verdict": "none",
+                "summary": "The reviewer gave no verdict.",
+                "findings": [],
+                "sessionId": session_id
+            });
+            return self.db.with(|conn| {
+                plans::set_step_review(conn, &step.id, Some(&review))?;
+                plans::set_step_status(
+                    conn,
+                    &step.id,
+                    StepStatus::AwaitingMerge,
+                    Some("Checks passed; the reviewer gave no verdict. Review the changes, then merge."),
+                )
+            });
+        };
+        review.session_id = Some(session_id.to_owned());
+        let stored = serde_json::to_value(&review)
+            .map_err(|e| AppError::Internal(format!("serialize the review: {e}")))?;
+        self.db
+            .with(|conn| plans::set_step_review(conn, &step.id, Some(&stored)))?;
+        if review.approves() {
+            return self.db.with(|conn| {
+                plans::set_step_status(
+                    conn,
+                    &step.id,
+                    StepStatus::AwaitingMerge,
+                    Some(&format!(
+                        "Checks passed and the reviewer approved: {}",
+                        review.summary
+                    )),
+                )
+            });
+        }
+        if plan.status == PlanStatus::Active && step.auto_retries_used < plan.max_auto_retries {
+            let reason = format!(
+                "Automatic retry {}/{}: the reviewer asked for changes",
+                step.auto_retries_used + 1,
+                plan.max_auto_retries
+            );
+            self.restart_step(
+                step,
+                &crate::application::review::fix_message(&review),
+                &reason,
+                true,
+            )?;
+            return Ok(true);
+        }
+        self.db.with(|conn| {
+            plans::set_step_status(
+                conn,
+                &step.id,
+                StepStatus::NeedsYou,
+                Some(&format!(
+                    "The reviewer asked for changes: {} Ask the agent to fix them, or merge anyway (the checks passed).",
+                    review.summary
+                )),
+            )
+        })
     }
 
     /// Leaves a step out. A running step must be stopped first.
@@ -1042,18 +1355,7 @@ that everything still works, and commit the merge. Do not push.",
             .filter(|s| s.milestone_id == current.id)
             .all(|s| s.status.is_settled());
         if settled && plan.status == PlanStatus::Active {
-            self.db.with(|conn| {
-                plans::set_status(
-                    conn,
-                    plan_id,
-                    PlanStatus::MilestoneReview,
-                    Some(&format!(
-                        "Every step of \"{}\" is merged. Approve the milestone to go on.",
-                        current.name
-                    )),
-                )
-            })?;
-            return Ok(true);
+            return self.milestone_gate(&plan, current);
         }
         if plan.status != PlanStatus::Active {
             return Ok(changed);
@@ -1082,6 +1384,118 @@ that everything still works, and commit the merge. Do not push.",
             changed = true;
         }
         Ok(changed)
+    }
+
+    /// Every step of the milestone is settled: check the plan branch, then wait for the user.
+    fn milestone_gate(&self, plan: &Plan, milestone: &PlanMilestone) -> AppResult<bool> {
+        let checks_task = plan.integration_task_id.clone();
+        match milestone.check_status.as_deref() {
+            None => {
+                let has_presets = self.db.with(|conn| {
+                    Ok(
+                        !crate::infrastructure::database::verification::list_commands(
+                            conn,
+                            &plan.project_id,
+                        )?
+                        .is_empty(),
+                    )
+                })?;
+                match (has_presets, &checks_task, self.verifier.get()) {
+                    (true, Some(task_id), Some(verifier)) => {
+                        let started = verifier.start(task_id);
+                        self.db.with(|conn| match &started {
+                            Ok(_) => plans::set_milestone_check(
+                                conn,
+                                &milestone.id,
+                                Some("running"),
+                                Some("Checking the plan branch…"),
+                            ),
+                            Err(e) => plans::set_milestone_check(
+                                conn,
+                                &milestone.id,
+                                Some("failed"),
+                                Some(&format!("The checks could not start: {e}")),
+                            ),
+                        })?;
+                        if started.is_ok() {
+                            return Ok(true);
+                        }
+                    }
+                    _ => {
+                        self.db.with(|conn| {
+                            plans::set_milestone_check(
+                                conn,
+                                &milestone.id,
+                                Some("skipped"),
+                                Some("No checks are set up for this project, so the plan branch was not checked."),
+                            )
+                        })?;
+                    }
+                }
+            }
+            Some("running") => {
+                let Some(task_id) = &checks_task else {
+                    return Ok(false);
+                };
+                let task = self.db.with(|conn| tasks::get(conn, task_id))?;
+                let outcome = match task.status {
+                    TaskStatus::Verifying => return Ok(false),
+                    TaskStatus::Succeeded => {
+                        ("passed", "The plan branch passes its checks.".to_owned())
+                    }
+                    other => (
+                        "failed",
+                        format!(
+                            "The plan branch fails its checks ({}{}).",
+                            other.as_str().replace('_', " "),
+                            task.status_reason
+                                .as_deref()
+                                .map(|r| format!(": {r}"))
+                                .unwrap_or_default()
+                        ),
+                    ),
+                };
+                self.db.with(|conn| {
+                    plans::set_milestone_check(
+                        conn,
+                        &milestone.id,
+                        Some(outcome.0),
+                        Some(&outcome.1),
+                    )
+                })?;
+            }
+            _ => {}
+        }
+        let milestone = self.db.with(|conn| {
+            plans::milestones(conn, &plan.id)?
+                .into_iter()
+                .find(|m| m.id == milestone.id)
+                .ok_or_else(|| AppError::Internal("milestone gone".into()))
+        })?;
+        let reason = match milestone.check_status.as_deref() {
+            Some("passed") => format!(
+                "Every step of \"{}\" is merged and the plan branch passes its checks. Approve the milestone to go on.",
+                milestone.name
+            ),
+            Some("failed") => format!(
+                "Every step of \"{}\" is merged, but {} Re-run the checks, or approve anyway.",
+                milestone.name,
+                milestone
+                    .check_note
+                    .as_deref()
+                    .unwrap_or("the plan branch fails its checks.")
+                    .trim_start_matches("The ")
+                    .to_owned()
+            ),
+            _ => format!(
+                "Every step of \"{}\" is merged. Approve the milestone to go on.",
+                milestone.name
+            ),
+        };
+        self.db.with(|conn| {
+            plans::set_status(conn, &plan.id, PlanStatus::MilestoneReview, Some(&reason))
+        })?;
+        Ok(true)
     }
 
     fn ingest_draft(&self, plan: &Plan) -> AppResult<bool> {
@@ -1231,7 +1645,11 @@ that everything still works, and commit the merge. Do not push.",
         let (status, reason): (StepStatus, Option<String>) = match task.status {
             T::Queued | T::Running | T::WaitingForApproval | T::Verifying => {
                 if ours {
-                    (StepStatus::Running, None)
+                    // Keep why it runs again ("Automatic retry 1/2: …") while it runs.
+                    let reason = (step.status == StepStatus::Running)
+                        .then(|| step.status_reason.clone())
+                        .flatten();
+                    (StepStatus::Running, reason)
                 } else {
                     (
                         StepStatus::WithYou,
@@ -1255,10 +1673,34 @@ that everything still works, and commit the merge. Do not push.",
                 if step.status == StepStatus::Conflict {
                     return Ok(false);
                 }
-                (
-                    StepStatus::AwaitingMerge,
-                    Some("Checks passed. Review the changes, then merge them into the plan branch.".into()),
-                )
+                // Reviewer (M9.2): none yet, under way, or decided.
+                match (stored_review(step), &step.review_session_id) {
+                    (Some(review), _) if review.verdict == "changes_requested" => return Ok(false),
+                    (Some(_), _) => {
+                        if step.status == StepStatus::AwaitingMerge {
+                            return Ok(false);
+                        }
+                        (
+                            StepStatus::AwaitingMerge,
+                            Some("Checks passed. Review the changes, then merge them into the plan branch.".into()),
+                        )
+                    }
+                    (None, Some(session_id)) => {
+                        let session_id = session_id.clone();
+                        return self.finish_review(plan, step, &session_id);
+                    }
+                    (None, None) if plan.review_enabled => {
+                        // A paused plan starts no agent, a reviewer included.
+                        if plan.status == PlanStatus::Paused {
+                            return Ok(false);
+                        }
+                        return self.start_review(plan, step, &task);
+                    }
+                    (None, None) => (
+                        StepStatus::AwaitingMerge,
+                        Some("Checks passed. Review the changes, then merge them into the plan branch.".into()),
+                    ),
+                }
             }
             T::CompletedUnverified => (
                 StepStatus::NeedsYou,
@@ -1267,6 +1709,33 @@ that everything still works, and commit the merge. Do not push.",
                         .into(),
                 ),
             ),
+            // A failed attempt goes back to the agent while retries are left (M9.2).
+            T::Failed
+                if ours
+                    && plan.status == PlanStatus::Active
+                    && step.auto_retries_used < plan.max_auto_retries =>
+            {
+                let runs = self.db.with(|conn| {
+                    crate::infrastructure::database::verification::latest_runs(conn, task_id)
+                })?;
+                let checks_failed = runs.iter().any(|r| r.status.as_str() != "passed");
+                let message = if checks_failed {
+                    crate::application::review::check_failure_message(&runs)
+                } else {
+                    format!(
+                        "Your previous attempt failed: {}. Look at what went wrong and try again.",
+                        task.status_reason.as_deref().unwrap_or("no reason recorded")
+                    )
+                };
+                let reason = format!(
+                    "Automatic retry {}/{}: {}",
+                    step.auto_retries_used + 1,
+                    plan.max_auto_retries,
+                    if checks_failed { "checks failed" } else { "the attempt failed" }
+                );
+                self.restart_step(step, &message, &reason, true)?;
+                return Ok(true);
+            }
             T::Failed | T::Blocked | T::Stalled | T::BudgetExhausted => (
                 StepStatus::NeedsYou,
                 Some(format!(
@@ -1384,6 +1853,8 @@ mod tests {
             status_reason: None,
             max_parallel: 2,
             max_auto_retries: 2,
+            review_enabled: true,
+            integration_task_id: None,
             planner_session_id: None,
             base_commit: None,
             branch_name: None,

@@ -301,6 +301,7 @@ mod tests {
             snapshot_commit: None,
             merge_commit: None,
             review: None,
+            review_session_id: None,
             updated_at: String::new(),
         }
     }

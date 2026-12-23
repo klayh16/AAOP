@@ -220,6 +220,7 @@ pub fn run() {
                 Arc::clone(&sink),
                 &data_dir,
             );
+            plan_service.set_verifier(Arc::clone(&verifier));
             app.manage(Arc::clone(&plan_service));
 
             // Requests nobody answered in time are expired (the helper has already denied).
@@ -301,6 +302,8 @@ pub fn run() {
             commands::plans::plan_merge_step,
             commands::plans::plan_resolve_conflict,
             commands::plans::plan_skip_step,
+            commands::plans::plan_fix_step,
+            commands::plans::plan_recheck_milestone,
             commands::plans::plan_approve_milestone,
             commands::plans::plan_set_paused,
             commands::plans::plan_cancel,

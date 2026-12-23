@@ -17,7 +17,7 @@ const COLUMNS: &str = "id, project_id, title, description, objective, constraint
     status_reason, phase, priority, budget_max_attempts, budget_max_duration_seconds,
     budget_max_cost_usd, attempts_used, base_ref, branch_name, worktree_path,
     worktree_setup_log_path, worktree_removed_at, permission_policy_json, created_at, updated_at, started_at, completed_at,
-    stall_after_seconds, stall_suggested_at, stall_reason, stall_dismissed_at, provider, start_from_ref";
+    stall_after_seconds, stall_suggested_at, stall_reason, stall_dismissed_at, provider, start_from_ref, kind";
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -56,6 +56,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
         stall_dismissed_at: row.get("stall_dismissed_at")?,
         provider: row.get("provider")?,
         start_from_ref: row.get("start_from_ref")?,
+        kind: row.get("kind")?,
     })
 }
 
@@ -134,7 +135,7 @@ pub fn list(conn: &Connection, filter: &TaskFilter) -> AppResult<Vec<Task>> {
     let statuses: Vec<&str> = filter.statuses.iter().map(|s| s.as_str()).collect();
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM tasks
-         WHERE (?1 IS NULL OR project_id = ?1)
+         WHERE kind = 'work' AND (?1 IS NULL OR project_id = ?1)
            AND (?2 = '[]' OR status IN (SELECT value FROM json_each(?2)))
          ORDER BY created_at DESC, id DESC"
     ))?;

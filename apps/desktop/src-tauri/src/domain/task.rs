@@ -54,6 +54,14 @@ str_enum! {
 }
 
 str_enum! {
+    /// `integration`: the hidden task that checks a plan's branch at milestone gates (ADR-022).
+    pub enum TaskKind {
+        Work => "work",
+        Integration => "integration",
+    }
+}
+
+str_enum! {
     pub enum PermissionBridge {
         AaopMcp => "aaop_mcp",
         Static => "static",
@@ -138,6 +146,8 @@ impl TaskStatus {
             (S::Verifying, S::Queued) => Some(User),
 
             (S::CompletedUnverified, S::AcceptedManual | S::Queued) => Some(User),
+            // Check the current artifact again, or before any launch (a plan branch, ADR-022).
+            (S::Ready | S::Succeeded | S::AcceptedManual, S::Verifying) => Some(User),
             // Re-run checks on the current artifact (e.g. after adding a preset or a manual fix).
             (S::CompletedUnverified | S::Failed, S::Verifying) => Some(User),
             (S::Failed | S::Stalled | S::BudgetExhausted, S::Queued) => Some(User),
@@ -347,6 +357,7 @@ pub struct Task {
     pub provider: crate::domain::session::Provider,
     /// The worktree is created from this commit instead of the repository HEAD (plan steps).
     pub start_from_ref: Option<String>,
+    pub kind: TaskKind,
 }
 
 /// Input for `task_create` (TDS §14.3).
@@ -392,6 +403,9 @@ mod tests {
     /// Edges of TDS §6.1, written out independently of `edge()`.
     fn expected_edges() -> Vec<(TaskStatus, TaskStatus)> {
         let mut edges = vec![
+            (S::Ready, S::Verifying),
+            (S::Succeeded, S::Verifying),
+            (S::AcceptedManual, S::Verifying),
             (S::Draft, S::Ready),
             (S::Ready, S::Draft),
             (S::Ready, S::Queued),
