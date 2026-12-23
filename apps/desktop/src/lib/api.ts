@@ -1008,6 +1008,17 @@ export function approvePlanMilestone(planId: string): Promise<PlanDetail> {
 export function setPlanPaused(planId: string, paused: boolean): Promise<PlanDetail> {
   return invoke<PlanDetail>("plan_set_paused", { planId, paused });
 }
+export interface PlanSettings {
+  maxParallel: number;
+  maxAutoRetries: number;
+  reviewEnabled: boolean;
+}
+
+/** Steps at a time, automatic retries and the reviewer, after the plan is created. */
+export function updatePlanSettings(planId: string, settings: PlanSettings): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_update_settings", { planId, settings });
+}
+
 export function cancelPlan(planId: string): Promise<PlanDetail> {
   return invoke<PlanDetail>("plan_cancel", { planId });
 }

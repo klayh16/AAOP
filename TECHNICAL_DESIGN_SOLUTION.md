@@ -2100,6 +2100,7 @@ Keep command names typed and narrow. Exact names may follow the codebase convent
 - `plan_approve(plan_id)`: creates the plan branch and worktree and one task per step
 - `plan_merge_step(step_id)`, `plan_resolve_conflict(step_id)`, `plan_skip_step(step_id)`
 - `plan_approve_milestone(plan_id)`, `plan_set_paused(plan_id, paused)`, `plan_cancel(plan_id)`
+- `plan_update_settings(plan_id, settings)`: steps at a time (1–8), automatic retries per step (0–10, default 3), reviewer on/off. Allowed until the plan ends; applies from the next reconcile, and running steps are not stopped
 - Event `aaop://plan-updated` `{ schemaVersion, planId }`
 
 ### 14.6 Settings/diagnostics commands

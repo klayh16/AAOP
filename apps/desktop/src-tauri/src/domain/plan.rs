@@ -237,6 +237,27 @@ impl OutlineChanges {
     }
 }
 
+/// What can change on a plan after it is created (`plan_update_settings`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanSettings {
+    pub max_parallel: i64,
+    pub max_auto_retries: i64,
+    pub review_enabled: bool,
+}
+
+impl PlanSettings {
+    pub fn problem(&self) -> Option<&'static str> {
+        if !(1..=8).contains(&self.max_parallel) {
+            Some("run 1 to 8 steps at a time")
+        } else if !(0..=10).contains(&self.max_auto_retries) {
+            Some("allow 0 to 10 automatic retries")
+        } else {
+            None
+        }
+    }
+}
+
 /// Input for creating a plan (`plan_create`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -267,7 +288,7 @@ fn default_parallel() -> i64 {
     2
 }
 fn default_retries() -> i64 {
-    2
+    3
 }
 
 /// The editable outline of a plan: what the planning agent proposes and the user saves.

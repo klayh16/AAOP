@@ -1473,3 +1473,97 @@ fn plan_sessions_get_short_titles() {
     let reviewer = d2.steps[0].review_session_id.clone().expect("reviewer");
     assert_eq!(title(&reviewer), "Review: Step a");
 }
+
+fn settings(
+    parallel: i64,
+    retries: i64,
+    review: bool,
+) -> aaop_desktop_lib::domain::plan::PlanSettings {
+    aaop_desktop_lib::domain::plan::PlanSettings {
+        max_parallel: parallel,
+        max_auto_retries: retries,
+        review_enabled: review,
+    }
+}
+
+#[test]
+fn settings_change_after_the_plan_is_created() {
+    let env = setup(&["true"]);
+    let id = env.plan_with("", 1, 0, false);
+    let o = outline(vec![(
+        "M1",
+        vec![
+            step("a", "scenario=ok hold=1500", &[]),
+            step("b", "scenario=ok hold=1500", &[]),
+        ],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    let d = env.plans.approve(&id).expect("approve");
+    assert_eq!(
+        d.steps
+            .iter()
+            .filter(|s| s.status == StepStatus::Running)
+            .count(),
+        1
+    );
+
+    // More at a time: the waiting step starts at once.
+    let d = env
+        .plans
+        .update_settings(&id, &settings(2, 1, false))
+        .expect("update");
+    assert_eq!(d.plan.max_parallel, 2);
+    assert_eq!(d.plan.max_auto_retries, 1);
+    assert!(
+        Env::statuses(&d, &["a", "b"], StepStatus::Running),
+        "{:?}",
+        d.steps.iter().map(|s| s.status).collect::<Vec<_>>()
+    );
+
+    assert!(
+        env.plans
+            .update_settings(&id, &settings(0, 1, false))
+            .is_err()
+    );
+    assert!(
+        env.plans
+            .update_settings(&id, &settings(2, 11, false))
+            .is_err()
+    );
+    env.plans.cancel(&id).expect("cancel");
+    assert!(
+        env.plans
+            .update_settings(&id, &settings(2, 1, false))
+            .is_err(),
+        "an ended plan"
+    );
+}
+
+#[test]
+fn turning_the_reviewer_off_sends_checked_steps_straight_to_the_merge_gate() {
+    let env = setup(&["true"]);
+    let id = env.plan_with("", 1, 2, true);
+    env.plans
+        .update_settings(&id, &settings(1, 2, false))
+        .expect("reviewer off");
+    let o = outline(vec![(
+        "M1",
+        vec![step("a", "scenario=ok review=changes", &[])],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    let d = env.until(&id, "a checked", |d| {
+        Env::statuses(d, &["a"], StepStatus::AwaitingMerge)
+    });
+    assert!(d.steps[0].review.is_none() && d.steps[0].review_session_id.is_none());
+}
+
+#[test]
+fn without_retries_set_a_new_plan_gets_three() {
+    let plan: aaop_desktop_lib::domain::plan::NewPlan = serde_json::from_value(serde_json::json!({
+        "projectId": "p", "title": "t", "brief": "b"
+    }))
+    .expect("input");
+    assert_eq!(plan.max_auto_retries, 3);
+    assert!(plan.review_enabled);
+}

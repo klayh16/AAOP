@@ -44,7 +44,7 @@ export function NewPlanDialog({
   const [brief, setBrief] = useState("");
   const [maxParallel, setMaxParallel] = useState(2);
   const [reviewEnabled, setReviewEnabled] = useState(true);
-  const [maxAutoRetries, setMaxAutoRetries] = useState(2);
+  const [maxAutoRetries, setMaxAutoRetries] = useState(3);
   const [pickError, setPickError] = useState<string | null>(null);
   const project = gitProjects.find((p) => p.id === projectId) ?? gitProjects[0];
   const hasProject =
@@ -252,7 +252,7 @@ export function NewPlanDialog({
                 value={maxAutoRetries}
                 onChange={(e) => setMaxAutoRetries(Number(e.target.value))}
               >
-                {[0, 1, 2, 3].map((n) => (
+                {[0, 1, 2, 3, 4, 5].map((n) => (
                   <option key={n} value={n}>
                     {n}
                   </option>

@@ -144,6 +144,16 @@ pub async fn plan_set_paused(
     blocking(&plans, move |p| p.pause(&plan_id, paused)).await
 }
 
+/// Steps at a time, automatic retries and the reviewer, after the plan is created.
+#[tauri::command]
+pub async fn plan_update_settings(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+    settings: crate::domain::plan::PlanSettings,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.update_settings(&plan_id, &settings)).await
+}
+
 #[tauri::command]
 pub async fn plan_cancel(
     plans: State<'_, Arc<PlanService>>,

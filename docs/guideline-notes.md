@@ -93,6 +93,20 @@ References: Milestone 9.1, ADR-022, commits `21f0231` and `fe8f7db`.
   - failed or unverified steps;
   - steps waiting with the user.
 
+### Plan settings
+
+- **Settings** in a plan's header changes, at any time until the plan ends:
+  - steps running at the same time;
+  - automatic retries per step (default **3**);
+  - the reviewer.
+- **When the changes take effect:**
+  - More steps at a time starts waiting steps at once.
+  - Fewer steps at a time stops nothing; no new step starts until the count is below the new limit.
+  - Retries apply to later failures. A step that already used up its retries waits for **Ask the agent to fix**.
+  - Turning the reviewer off lets a review already under way finish.
+- The header line shows the current settings: "up to N at a time · M retries per step · reviewer on/off".
+- **Why here and not on the project:** they belong to one plan; project settings (checks, worktree setup) apply to everything in the project.
+
 ## 4. Creating a plan
 
 Reference: commit `9eb8afb`.

@@ -512,3 +512,25 @@ pub fn set_step_review_session(
     )?;
     Ok(())
 }
+
+pub fn update_settings(
+    conn: &Connection,
+    plan_id: &str,
+    settings: &crate::domain::plan::PlanSettings,
+) -> AppResult<Plan> {
+    if let Some(problem) = settings.problem() {
+        return Err(AppError::InvalidInput(problem.into()));
+    }
+    conn.execute(
+        "UPDATE plans SET max_parallel = ?2, max_auto_retries = ?3, review_enabled = ?4,
+            updated_at = ?5 WHERE id = ?1",
+        params![
+            plan_id,
+            settings.max_parallel,
+            settings.max_auto_retries,
+            settings.review_enabled,
+            now_utc()
+        ],
+    )?;
+    get(conn, plan_id)
+}

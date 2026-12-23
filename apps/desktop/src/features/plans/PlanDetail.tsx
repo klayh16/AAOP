@@ -32,6 +32,7 @@ import { DiffView } from "../tasks/DiffView";
 import { ResizablePane } from "../../components/aaop/ResizablePane";
 import { NoChecksWarning } from "./NoChecksWarning";
 import { PlanOutlineView } from "./PlanOutlineView";
+import { PlanSettingsDialog } from "./PlanSettingsDialog";
 
 /** What the plan is built from, for display: document names, or "your description". */
 export function sourcesLabel(plan: Plan): string {
@@ -638,6 +639,7 @@ export function PlanDetail({ planId }: { planId: string }) {
   const pause = useAction((paused: boolean) => setPlanPaused(planId, paused));
   const cancel = useAction(() => cancelPlan(planId));
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   if (!plan.data) return <QueryState query={plan} what="the plan" />;
   const p = plan.data;
   const project = projects.data?.find((x) => x.id === p.projectId);
@@ -660,6 +662,9 @@ export function PlanDetail({ planId }: { planId: string }) {
             </Button>
           ) : null}
           {!["done", "cancelled"].includes(p.status) ? (
+            <Button onClick={() => setSettingsOpen(true)}>Settings</Button>
+          ) : null}
+          {!["done", "cancelled"].includes(p.status) ? (
             <Button variant="ghost" onClick={() => setConfirmCancel(true)}>
               Cancel plan
             </Button>
@@ -671,9 +676,14 @@ export function PlanDetail({ planId }: { planId: string }) {
           {p.branchName ? <span className="mono">{p.branchName}</span> : null}
           {running || p.status === "done" ? (
             <span>
-              {merged}/{p.steps.length} steps merged · up to {p.maxParallel} at a time
+              {merged}/{p.steps.length} steps merged
             </span>
           ) : null}
+          <span>
+            up to {p.maxParallel} at a time · {p.maxAutoRetries}{" "}
+            {p.maxAutoRetries === 1 ? "retry" : "retries"} per step · reviewer{" "}
+            {p.reviewEnabled ? "on" : "off"}
+          </span>
         </div>
         {p.statusReason ? <p className="small m-0 text-ink-muted">{p.statusReason}</p> : null}
         {!["done", "cancelled"].includes(p.status) ? (
@@ -715,6 +725,9 @@ export function PlanDetail({ planId }: { planId: string }) {
         </div>
       )}
 
+      {settingsOpen ? (
+        <PlanSettingsDialog plan={p} open={settingsOpen} onOpenChange={setSettingsOpen} />
+      ) : null}
       <ConfirmDialog
         open={confirmCancel}
         onOpenChange={setConfirmCancel}

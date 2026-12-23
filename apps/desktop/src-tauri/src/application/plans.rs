@@ -1216,6 +1216,32 @@ the plan branch and resolve them, or skip the step.",
         self.detail(&plan_id)
     }
 
+    /// Changes how many steps run at once, the automatic retries and the reviewer. Takes effect
+    /// at the next reconcile: running steps are not stopped, and steps that already used up
+    /// their retries are not restarted.
+    pub fn update_settings(
+        &self,
+        plan_id: &str,
+        settings: &crate::domain::plan::PlanSettings,
+    ) -> AppResult<PlanDetail> {
+        {
+            let _guard = self.guard()?;
+            self.db.with(|conn| {
+                let plan = plans::get(conn, plan_id)?;
+                if plan.status.is_finished() {
+                    return Err(AppError::InvalidInput(
+                        "the plan has ended; its settings no longer change anything".into(),
+                    ));
+                }
+                plans::update_settings(conn, plan_id, settings)?;
+                Ok(())
+            })?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.reconcile(plan_id)?;
+        self.detail(plan_id)
+    }
+
     /// Opens the next milestone, or ends the plan after the last one.
     pub fn approve_milestone(&self, plan_id: &str) -> AppResult<PlanDetail> {
         {

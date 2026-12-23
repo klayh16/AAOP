@@ -162,7 +162,7 @@ describe("plans", () => {
           documents: ["/Users/me/specs/a.md"],
           brief: "Keep it small.",
           maxParallel: 2,
-          maxAutoRetries: 2,
+          maxAutoRetries: 3,
           reviewEnabled: true,
         },
       }),
@@ -394,5 +394,37 @@ describe("plans", () => {
     const banner = await screen.findByRole("status", { name: "No checks" });
     expect(banner).toHaveTextContent("Steps finish unverified");
     expect(within(banner).getByRole("button", { name: "Add checks" })).toBeInTheDocument();
+  });
+  it("edits the plan's settings after it is created", async () => {
+    const running = plan({ status: "active", steps: [step("a", { status: "running" })] });
+    ipc.respond = (command) => Promise.resolve(command === "project_list" ? [] : running);
+    render(wrap(<PlanDetail planId="plan1" />));
+    expect(
+      await screen.findByText(/up to 2 at a time · 2 retries per step · reviewer on/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Steps running at the same time"), {
+      target: { value: "3" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Automatic retries per step"), {
+      target: { value: "5" },
+    });
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_update_settings")?.args).toEqual({
+        planId: "plan1",
+        settings: { maxParallel: 3, maxAutoRetries: 5, reviewEnabled: false },
+      }),
+    );
+  });
+
+  it("offers no settings once the plan is done", async () => {
+    const done = plan({ status: "done", steps: [step("a", { status: "merged" })] });
+    ipc.respond = (command) => Promise.resolve(command === "project_list" ? [] : done);
+    render(wrap(<PlanDetail planId="plan1" />));
+    await screen.findByText(/steps merged/);
+    expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
   });
 });
