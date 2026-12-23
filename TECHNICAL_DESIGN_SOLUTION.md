@@ -2088,6 +2088,13 @@ Keep command names typed and narrow. Exact names may follow the codebase convent
 ### 14.5a Approval and worktree commands
 
 - `approval_list(filters)`
+- `approval_page(filters, offset, limit)` → `{ items, total }`: the Approvals screen's decided requests, 20 per page
+- Every listed approval carries `analysis` (`domain/command_analysis.rs`), read from the input when listed:
+  - the agent's own `description`;
+  - what the call does;
+  - its risks, with a level for each.
+  - Bash is split into simple commands. Here-document bodies are not commands. Cleanup of temporary files and of files the same call created is not a risk.
+  - The analysis is a guide, not a boundary: every request still needs a decision. The card folds long input to its first lines, and the exact input is one click away.
 - `approval_decide(approval_id, decision, scope, note)` — `scope`: `this_call | rest_of_session`
 - `task_get_worktree(task_id)`
 - `task_remove_worktree(task_id, force)` — requires confirmation; refuses uncommitted changes unless `force`

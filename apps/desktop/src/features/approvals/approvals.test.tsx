@@ -48,12 +48,14 @@ beforeEach(() => ipc.reset());
 afterEach(() => cleanup());
 
 describe("approval card", () => {
-  it("shows the exact tool input, never truncated, and the time left", () => {
-    const long = "x".repeat(5000);
+  it("folds long input, shows all of it on request, and the time left", () => {
+    const wide = "x".repeat(5000);
     render(
-      <ApprovalCard approval={approval({ operationPayload: { input: { command: long } } })} />,
+      <ApprovalCard approval={approval({ operationPayload: { input: { command: wide } } })} />,
     );
-    expect(screen.getByText(long)).toBeInTheDocument();
+    expect(screen.queryByText(wide)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show all 5000 characters" }));
+    expect(screen.getByText(wide)).toBeInTheDocument();
     expect(screen.getByText(/\d:\d\d left/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Allow once/ })).toBeInTheDocument();
   });
@@ -108,7 +110,92 @@ describe("approval card", () => {
   });
 });
 
+describe("approval summary", () => {
+  it("folds input by lines", () => {
+    const long = Array.from({ length: 30 }, (_, i) => `echo line-${i}`).join("\n");
+    render(
+      <ApprovalCard approval={approval({ operationPayload: { input: { command: long } } })} />,
+    );
+    expect(screen.getByText(/echo line-5/)).toBeInTheDocument();
+    expect(screen.queryByText(/echo line-29/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show all 30 lines" }));
+    expect(screen.getByText(/echo line-29/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+    expect(screen.queryByText(/echo line-29/)).toBeNull();
+    cleanup();
+    render(<ApprovalCard approval={approval()} />);
+    expect(screen.getByText(/git push origin aaop\/fix-login/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+  });
+
+  it("says what the call does and where the risk is, with high risk in red", () => {
+    render(
+      <ApprovalCard
+        approval={approval({
+          analysis: {
+            description: "Push the fix",
+            actions: ["Pushes commits to a remote (git push)"],
+            risks: [{ level: "high", text: "Publishes commits to a remote (git push)" }],
+            level: "high",
+          },
+        })}
+      />,
+    );
+    const summary = screen.getByLabelText("Summary");
+    expect(summary).toHaveTextContent("The agent says: Push the fix");
+    expect(summary).toHaveTextContent("Pushes commits to a remote (git push)");
+    expect(summary).toHaveTextContent("Publishes commits to a remote");
+    expect(screen.getByText("high risk")).toHaveClass("ao-chip-danger");
+    expect(screen.getByRole("button", { name: /^Deny/ })).toBeInTheDocument();
+  });
+
+  it("uses AAOP's reading of the risk over the stored level, and says when it only reads", () => {
+    render(
+      <ApprovalCard
+        approval={approval({
+          riskLevel: "high",
+          analysis: { description: null, actions: [], risks: [], level: "low" },
+        })}
+      />,
+    );
+    expect(screen.queryByText("high risk")).toBeNull();
+    expect(screen.getByLabelText("Summary")).toHaveTextContent("Reads only");
+  });
+});
+
 describe("approvals page", () => {
+  it("pages the decided requests", async () => {
+    ipc.respond = (command, args) => {
+      if (command === "approval_list") return Promise.resolve([]);
+      if (command === "approval_page") {
+        const { offset } = args as { offset: number };
+        const items = Array.from({ length: 20 }, (_, i) =>
+          approval({ id: `d${offset + i}`, status: "approved", decisionSource: "user" }),
+        );
+        return Promise.resolve({ items, total: 45 });
+      }
+      return Promise.resolve(null);
+    };
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <ApprovalsPage />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("tab", { name: "All" }));
+    expect((await screen.findAllByText("1–20 of 45")).length).toBe(2);
+    fireEvent.click(screen.getAllByRole("button", { name: "Older ›" })[0] as HTMLElement);
+    await vi.waitFor(() =>
+      expect(
+        ipc.calls
+          .filter((c) => c.command === "approval_page")
+          .map((c) => (c.args as { offset: number }).offset),
+      ).toContain(20),
+    );
+    expect((await screen.findAllByText("21–40 of 45")).length).toBe(2);
+  });
+
   it("allows with A and allows for the session with Shift+A", async () => {
     ipc.respond = (command, args) => {
       if (command === "approval_list") {
@@ -153,7 +240,7 @@ describe("approvals page", () => {
         <ApprovalsPage />
       </QueryClientProvider>,
     );
-    fireEvent.click(await screen.findByRole("button", { name: /Deny…/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Deny/ }));
     fireEvent.change(await screen.findByLabelText("Message to the agent (optional)"), {
       target: { value: "Do not push." },
     });

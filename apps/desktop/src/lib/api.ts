@@ -441,10 +441,40 @@ export interface Approval {
   decisionNote: string | null;
 }
 
+export interface ApprovalRisk {
+  level: "low" | "medium" | "high" | "critical";
+  text: string;
+}
+
+/** What a tool call does and where the risk is, read by AAOP from the input (TDS §7.5.1). */
+export interface ApprovalAnalysis {
+  /** What the agent says the call is for, when it sent one. */
+  description: string | null;
+  actions: string[];
+  /** Highest first; empty when it only reads. */
+  risks: ApprovalRisk[];
+  level: ApprovalRisk["level"];
+}
+
 export interface ApprovalListItem extends Approval {
   taskTitle: string | null;
   sessionTitle: string | null;
   workingDirectory: string | null;
+  analysis?: ApprovalAnalysis;
+}
+
+export interface ApprovalPage {
+  items: ApprovalListItem[];
+  total: number;
+}
+
+/** One page of approvals; `total` counts every match. */
+export function getApprovalPage(
+  filters: ApprovalFilter,
+  offset: number,
+  limit: number,
+): Promise<ApprovalPage> {
+  return invoke<ApprovalPage>("approval_page", { filters, offset, limit });
 }
 
 export interface ApprovalFilter {

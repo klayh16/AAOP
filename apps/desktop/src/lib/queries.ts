@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import {
+  getApprovalPage,
   getDashboard,
   getSession,
   getSessionEvents,
@@ -87,6 +88,12 @@ export const useSession = (id: string | undefined) =>
     enabled: Boolean(id),
   });
 /** A timeline page; its key starts with the session's events key, so live events refresh it. */
+export const useApprovalPage = (filter: ApprovalFilter, page: number, pageSize: number) =>
+  useQuery({
+    queryKey: [...keys.approvals(filter), "page", page, pageSize] as const,
+    queryFn: () => getApprovalPage(filter, page * pageSize, pageSize),
+    placeholderData: (previous) => previous,
+  });
 export const useSessionEventsPage = (
   id: string,
   filter: TimelineQuery,

@@ -177,6 +177,8 @@ pub struct ApprovalListItem {
     pub task_title: Option<String>,
     pub session_title: Option<String>,
     pub working_directory: Option<String>,
+    /// What the call does and where the risk is, read when listed (TDS §7.5.1).
+    pub analysis: crate::domain::command_analysis::ApprovalAnalysis,
 }
 
 pub fn approval_item(conn: &Connection, approval: Approval) -> AppResult<ApprovalListItem> {
@@ -196,11 +198,22 @@ pub fn approval_item(conn: &Connection, approval: Approval) -> AppResult<Approva
             .unwrap_or((None, None)),
         None => (None, None),
     };
+    let input = approval
+        .operation_payload
+        .get("input")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let analysis = crate::domain::command_analysis::analyze(
+        approval.tool_name.as_deref().unwrap_or(""),
+        &input,
+        working_directory.as_deref(),
+    );
     Ok(ApprovalListItem {
         approval,
         task_title,
         session_title,
         working_directory,
+        analysis,
     })
 }
 
@@ -213,6 +226,28 @@ pub fn approval_items(
         .into_iter()
         .map(|a| approval_item(conn, a))
         .collect()
+}
+
+/// A page of approvals with the analysis, and how many match in all.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalPage {
+    pub items: Vec<ApprovalListItem>,
+    pub total: i64,
+}
+
+pub fn approval_page(
+    conn: &Connection,
+    filter: &approvals::ApprovalFilter,
+    offset: u32,
+    limit: u32,
+) -> AppResult<ApprovalPage> {
+    let (rows, total) = approvals::page(conn, filter, offset, limit)?;
+    let items = rows
+        .into_iter()
+        .map(|a| approval_item(conn, a))
+        .collect::<AppResult<_>>()?;
+    Ok(ApprovalPage { items, total })
 }
 
 fn counts(conn: &Connection, sql: &str) -> AppResult<BTreeMap<String, i64>> {

@@ -315,6 +315,21 @@ Reference: commit `888b79a`.
 - Stop sat far from the title, next to a confusing "Send instruction unavailable".
 - "provider reported success" read like a verdict.
 
+## 9c. Approvals screen
+
+- **Each card starts with a summary** read by AAOP from the request (no AI, nothing sent anywhere):
+  - **The agent says:** the short purpose Claude Code sends with Bash calls.
+  - **What it does:** the programs it runs, the files it writes, edits or deletes.
+  - **Risks:** each with a dot, red for high and amber for medium; "Reads only" when none.
+- **Risk level comes from the commands themselves:**
+  - **High:** deleting files, `git push`, `git reset --hard`, discarding changes, `sudo`, `chmod`, a script downloaded and run, writing outside the project.
+  - **Medium:** installing packages, network calls, in-place bulk edits, inline scripts, background processes.
+  - **Not a risk:** cleaning up temporary files, or files the same command created.
+  - A **high risk** tag is red.
+- **Long commands start folded** to their first lines. Use **Show all N lines** to read the exact input.
+- **Decided requests are paged,** 20 per page (‹ Newer · Older ›).
+- **Deny** opens a dialog for an optional message to the agent.
+
 ## 10. Good practice and common pitfalls
 
 - **Add verification presets to the project** (Projects → Verification), for example `npm test`. Without them, steps stop at "Finished without checks", and each one must be accepted by hand from its task before it can be merged.

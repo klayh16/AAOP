@@ -48,20 +48,24 @@ pub struct ToolPermissionRequest {
     pub timeout_at: String,
 }
 
-/// Coarse risk for ordering and emphasis only; every request still needs a decision.
-pub fn risk_of(tool_name: &str, input: &serde_json::Value) -> RiskLevel {
-    let command = input.get("command").and_then(|c| c.as_str()).unwrap_or("");
-    match tool_name {
-        "Bash"
-            if ["rm ", "push", "--force", "sudo ", "curl ", "chmod "]
-                .iter()
-                .any(|p| command.contains(p)) =>
-        {
-            RiskLevel::High
-        }
-        "Bash" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => RiskLevel::Medium,
-        _ => RiskLevel::Low,
-    }
+/// Coarse risk for ordering and emphasis only; every request still needs a decision. Read from
+/// the commands themselves (`domain::command_analysis`), not from substrings of the whole input.
+pub fn risk_of(
+    tool_name: &str,
+    input: &serde_json::Value,
+    working_directory: Option<&str>,
+) -> RiskLevel {
+    crate::domain::command_analysis::analyze(tool_name, input, working_directory).level
+}
+
+fn session_folder(conn: &Connection, session_id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT working_directory FROM agent_sessions WHERE id = ?1",
+        [session_id],
+        |r| r.get(0),
+    )
+    .ok()
+    .flatten()
 }
 
 /// Inserts the request unless its `request_id` is known. Returns the row and whether it is new.
@@ -83,7 +87,11 @@ pub fn upsert_request(
             req.tool_name,
             OperationType::ProviderToolPermission,
             to_json(&payload)?,
-            risk_of(&req.tool_name, &req.input),
+            risk_of(
+                &req.tool_name,
+                &req.input,
+                session_folder(conn, &req.session_id).as_deref(),
+            ),
             now_utc(),
             req.timeout_at,
         ],
@@ -118,7 +126,11 @@ pub fn insert_decided(
             req.tool_name,
             OperationType::ProviderToolPermission,
             to_json(&payload)?,
-            risk_of(&req.tool_name, &req.input),
+            risk_of(
+                &req.tool_name,
+                &req.input,
+                session_folder(conn, &req.session_id).as_deref(),
+            ),
             status,
             now,
             req.timeout_at,
@@ -253,6 +265,50 @@ pub fn list(conn: &Connection, filter: &ApprovalFilter, limit: u32) -> AppResult
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// One page of `list` and how many match the filter in all.
+pub fn page(
+    conn: &Connection,
+    filter: &ApprovalFilter,
+    offset: u32,
+    limit: u32,
+) -> AppResult<(Vec<Approval>, i64)> {
+    let statuses = to_json(
+        &filter
+            .statuses
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>(),
+    )?;
+    const WHERE: &str = "WHERE (?1 = '[]' OR status IN (SELECT value FROM json_each(?1)))
+           AND (?2 IS NULL OR session_id = ?2)
+           AND (?3 IS NULL OR task_id = ?3)
+           AND (?4 IS NULL OR requested_at >= ?4)";
+    let total: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM approvals {WHERE}"),
+        params![statuses, filter.session_id, filter.task_id, filter.since],
+        |r| r.get(0),
+    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM approvals {WHERE}
+         ORDER BY status = 'pending' DESC,
+                  CASE WHEN status = 'pending' THEN requested_at END ASC,
+                  requested_at DESC
+         LIMIT ?5 OFFSET ?6"
+    ))?;
+    let rows = stmt.query_map(
+        params![
+            statuses,
+            filter.session_id,
+            filter.task_id,
+            filter.since,
+            limit,
+            offset
+        ],
+        from_row,
+    )?;
+    Ok((rows.collect::<Result<_, _>>()?, total))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,5 +394,25 @@ mod tests {
             1
         );
         assert_eq!(pending_count(&conn, &req.session_id).expect("count"), 1);
+    }
+
+    #[test]
+    fn pages_count_everything_that_matches() {
+        let conn = &db();
+        {
+            for n in 0..5 {
+                upsert_request(conn, &request(conn, &format!("req-{n}"))).expect("insert");
+            }
+            let filter = ApprovalFilter::default();
+            let (first, total) = page(conn, &filter, 0, 2).expect("page");
+            assert_eq!((first.len(), total), (2, 5));
+            let (last, _) = page(conn, &filter, 4, 2).expect("page");
+            assert_eq!(last.len(), 1);
+            let none = ApprovalFilter {
+                statuses: vec![ApprovalStatus::Approved],
+                ..ApprovalFilter::default()
+            };
+            assert_eq!(page(conn, &none, 0, 2).expect("page").1, 0);
+        }
     }
 }

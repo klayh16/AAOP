@@ -23,6 +23,27 @@ pub async fn approval_list(
         .await?)
 }
 
+/// One page of approvals for the Approvals screen; `total` counts every match.
+#[tauri::command]
+pub async fn approval_page(
+    db: State<'_, Db>,
+    filters: Option<ApprovalFilter>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+) -> Result<queries::ApprovalPage, ApiError> {
+    let filters = filters.unwrap_or_default();
+    Ok(db
+        .call(move |conn| {
+            queries::approval_page(
+                conn,
+                &filters,
+                offset.unwrap_or(0),
+                limit.unwrap_or(20).clamp(1, 200),
+            )
+        })
+        .await?)
+}
+
 /// Allow or deny a pending tool call. The decision is stored before the agent hears it.
 #[tauri::command]
 pub async fn approval_decide(

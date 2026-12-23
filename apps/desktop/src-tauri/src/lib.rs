@@ -283,6 +283,7 @@ pub fn run() {
             commands::sessions::dashboard_get_summary,
             commands::sessions::events_list,
             commands::approvals::approval_list,
+            commands::approvals::approval_page,
             commands::approvals::approval_decide,
             commands::recovery::checkpoint_list,
             commands::recovery::checkpoint_save,

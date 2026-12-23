@@ -5,7 +5,8 @@ import { Segmented } from "../../components/aaop/Controls";
 import { EmptyState, QueryState } from "../../components/aaop/EmptyState";
 import { PageHeader, Spacer, Title } from "../../components/aaop/Layout";
 import { describeError, type ApprovalListItem } from "../../lib/api";
-import { useApprovals } from "../../lib/queries";
+import { useApprovalPage, useApprovals } from "../../lib/queries";
+import { Pager } from "../../components/aaop/Pager";
 import { DenyDialog } from "./DenyDialog";
 import { useDecide } from "./useDecide";
 
@@ -18,6 +19,9 @@ function startOfToday(): string {
 }
 
 /** Denials the agent never had a person answer (timeout, AAOP closed) come first. */
+/** Decided requests per page: cards are tall, so pages stay short. */
+export const DECIDED_PAGE = 20;
+
 export function sortDecided(items: ApprovalListItem[]): ApprovalListItem[] {
   const unanswered = (a: ApprovalListItem) =>
     a.decisionSource === "timeout" || a.decisionSource === "app_unavailable";
@@ -39,13 +43,17 @@ export function ApprovalsPage() {
   const [tab, setTab] = useState<Tab>("pending");
   const since = useMemo(() => startOfToday(), []);
   const pendingQuery = useApprovals({ statuses: ["pending"] });
-  const decidedQuery = useApprovals(
+  const [page, setPage] = useState(0);
+  const decidedQuery = useApprovalPage(
     tab === "all"
       ? { statuses: ["approved", "rejected", "expired", "cancelled"] }
       : { since, statuses: ["approved", "rejected", "expired", "cancelled"] },
+    page,
+    DECIDED_PAGE,
   );
   const pending = pendingQuery.data ?? [];
-  const decided = sortDecided(decidedQuery.data ?? []);
+  const decided = sortDecided(decidedQuery.data?.items ?? []);
+  const decidedTotal = decidedQuery.data?.total ?? 0;
   const [cursor, setCursor] = useState(0);
   const [denying, setDenying] = useState<ApprovalListItem | null>(null);
   const decide = useDecide();
@@ -76,7 +84,10 @@ export function ApprovalsPage() {
         <Segmented
           label="Filter"
           value={tab}
-          onChange={setTab}
+          onChange={(t) => {
+            setTab(t);
+            setPage(0);
+          }}
           options={[
             { value: "pending", label: `Pending · ${pending.length}` },
             { value: "today", label: "Decided today" },
@@ -133,10 +144,18 @@ export function ApprovalsPage() {
                 <div className="mt-2 flex items-center gap-2">
                   <h2 className="heading m-0">{tab === "today" ? "Decided today" : "Decided"}</h2>
                   <span className="small text-ink-faint">
-                    Denials nobody answered are listed first.
+                    Newest first; on each page, denials nobody answered come first.
                   </span>
                 </div>
                 <QueryState query={decidedQuery} what="decisions" />
+                <Pager
+                  page={page}
+                  pageSize={DECIDED_PAGE}
+                  total={decidedTotal}
+                  onPage={setPage}
+                  newer="Newer"
+                  older="Older"
+                />
                 {decidedQuery.data && decided.length === 0 ? (
                   <p className="small m-0 text-ink-faint">None yet.</p>
                 ) : null}
@@ -151,6 +170,14 @@ export function ApprovalsPage() {
                     }
                   />
                 ))}
+                <Pager
+                  page={page}
+                  pageSize={DECIDED_PAGE}
+                  total={decidedTotal}
+                  onPage={setPage}
+                  newer="Newer"
+                  older="Older"
+                />
               </>
             ) : null}
           </div>
