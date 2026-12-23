@@ -2,6 +2,7 @@
 
 pub mod approvals;
 pub mod checkpoints;
+pub mod handoffs;
 pub mod observation;
 pub mod plans;
 pub mod projects;

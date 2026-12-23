@@ -59,6 +59,19 @@ A reviewer's verdict is advice; verification evidence remains the proof (§11).
 - **One message at a time:** while the agent works the plan is `drafting` and its steps are locked.
 - **Storage:** messages are kept in `plan_messages` (migration 0008).
 
+### Handoffs between steps (added after M9.1)
+
+- **The handoff note:** when a step is merged, AAOP writes its handoff note to `docs/plan/handoffs/<key>.md` and commits it on the plan branch. The note comes from the step task's latest checkpoint and the agent's last reply:
+  - what was done;
+  - files changed;
+  - known facts, ruled-out ideas, open questions and what was left for later. Entries the agent reported are marked unverified;
+  - the check verdict.
+- **A step's prompt carries:**
+  - the full notes of its direct dependencies;
+  - one-line summaries of its indirect ancestors (nearest first, each once).
+- **Budget:** about 6,000 characters. What does not fit is named, with a pointer to `docs/plan/handoffs/`.
+- **Before:** a step got at most five "confirmed" lines from its direct dependencies only.
+
 ## Consequences
 
 - A design document becomes a series of checked, reviewable merges on one branch, with the user deciding at each merge and each milestone.

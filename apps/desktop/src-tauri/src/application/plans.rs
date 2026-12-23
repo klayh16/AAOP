@@ -272,33 +272,10 @@ pub fn prompt_context(conn: &Connection, task_id: &str) -> AppResult<Option<Stri
             ));
         }
     }
-    let deps: Vec<&PlanStep> = steps
-        .iter()
-        .filter(|s| step.depends_on.contains(&s.key))
-        .collect();
-    if !deps.is_empty() {
-        out.push_str("This step builds on:\n");
-        for dep in deps {
-            out.push_str(&format!("- {}", dep.title));
-            let known = match &dep.task_id {
-                Some(id) => crate::infrastructure::database::checkpoints::latest(conn, id)?
-                    .map(|c| {
-                        c.confirmed
-                            .into_iter()
-                            .take(5)
-                            .map(|e| e.text)
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default(),
-                None => Vec::new(),
-            };
-            if known.is_empty() {
-                out.push('\n');
-            } else {
-                out.push_str(&format!(" (known: {})\n", known.join("; ")));
-            }
-        }
-    }
+    // Full handoff notes of direct dependencies, summaries of indirect ones (ADR-022).
+    out.push_str(&crate::application::handoffs::dependency_context(
+        conn, &step, &steps,
+    )?);
     out.push_str(
         "Other steps may run at the same time in their own copies: change only what this step \
 needs. Do not merge, rebase or push branches; AAOP merges your work into the plan branch after \
@@ -337,13 +314,7 @@ fn reported_reply(conn: &Connection, session_id: &str) -> AppResult<String> {
 
 /// `text` without its fenced `aaop_plan` block (a cut-off block is dropped too).
 pub fn without_plan_block(text: &str) -> String {
-    let open = format!("```{PLAN_FENCE}");
-    let Some(start) = text.find(&open) else {
-        return text.trim().to_owned();
-    };
-    let rest = &text[start + open.len()..];
-    let tail = rest.find("```").map_or("", |end| &rest[end + 3..]);
-    format!("{}{}", &text[..start], tail).trim().to_owned()
+    crate::application::handoffs::without_block(text, PLAN_FENCE)
 }
 
 fn reported_outline(conn: &Connection, session_id: &str) -> AppResult<Option<PlanOutline>> {
@@ -749,11 +720,45 @@ the plan branch and resolve them, or skip the step.",
                 }
                 Ok(())
             })?;
+            if matches!(outcome, MergeOutcome::Merged(_))
+                && let Err(e) = self.commit_handoff(&plan_tree, step_id)
+            {
+                // The merge stands; the note is still in every later step's prompt.
+                eprintln!(
+                    "AAOP could not commit the handoff note of {}: {e}",
+                    step.key
+                );
+            }
             plan.id
         };
         self.sink.plan_updated(&plan_id);
         self.reconcile(&plan_id)?;
         self.detail(&plan_id)
+    }
+
+    /// Writes the merged step's handoff note to `docs/plan/handoffs/<key>.md` and commits it on
+    /// the plan branch, so the steps after it can read it in full (ADR-022).
+    fn commit_handoff(&self, plan_tree: &str, step_id: &str) -> AppResult<()> {
+        let (key, note) = self.db.with(|conn| {
+            let step = plans::step(conn, step_id)?;
+            let note = crate::application::handoffs::note(conn, &step)?;
+            Ok((step.key, note))
+        })?;
+        let relative = crate::application::handoffs::handoff_path(&key);
+        let path = Path::new(plan_tree).join(&relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                AppError::Internal(format!("cannot create the handoff folder: {e}"))
+            })?;
+        }
+        std::fs::write(&path, note)
+            .map_err(|e| AppError::Internal(format!("cannot write the handoff note: {e}")))?;
+        git::commit_paths(
+            Path::new(plan_tree),
+            &[relative.as_str()],
+            &format!("Handoff: {key}"),
+        )?;
+        Ok(())
     }
 
     /// The step's agent merges the plan branch into its own branch and resolves the conflict;

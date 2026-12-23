@@ -344,8 +344,9 @@ fn independent_steps_run_together_and_a_dependent_step_sees_both_after_the_merge
         "main is never touched"
     );
     assert_eq!(
-        git(&env.repo, &["log", "--format=%s", &branch, "-1"]),
-        "Merge plan step c: Step c"
+        git(&env.repo, &["log", "--format=%s", &branch, "-2"]),
+        "Handoff: c\nMerge plan step c: Step c",
+        "each merge is followed by the step's handoff note"
     );
 }
 
@@ -968,4 +969,71 @@ fn without_a_conversation_to_continue_the_agent_starts_over_with_the_outline() {
     );
     assert!(argv.contains("Add a step."), "with the request");
     assert!(argv.contains("\"key\": \"a\""), "and the current outline");
+}
+
+#[test]
+fn a_step_gets_full_handoffs_from_direct_dependencies_and_summaries_from_earlier_ones() {
+    let env = setup(&["true"]);
+    let main_before = git(&env.repo, &["rev-parse", "main"]);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let argv_name = format!("aaop-handoff-argv-{}-{nanos}.txt", std::process::id());
+    let id = env.plan("", 1);
+    let o = outline(vec![(
+        "M1",
+        vec![
+            step("a", "scenario=checkpoint write=a.txt", &[]),
+            step("b", "scenario=checkpoint write=b.txt", &["a"]),
+            step("c", &format!("scenario=ok argv={argv_name}"), &["b"]),
+        ],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    for key in ["a", "b"] {
+        env.until(&id, "checked", |d| {
+            Env::statuses(d, &[key], StepStatus::AwaitingMerge)
+        });
+        env.plans.merge_step(&env.step_id(&id, key)).expect("merge");
+    }
+    let d = env.until(&id, "c checked", |d| {
+        Env::statuses(d, &["c"], StepStatus::AwaitingMerge)
+    });
+    let branch = d.plan.branch_name.clone().expect("branch");
+    let c_tree = PathBuf::from(env.task(&id, "c").worktree_path.expect("c worktree"));
+    let b_note = std::fs::read_to_string(c_tree.join("docs/plan/handoffs/b.md")).expect("b note");
+    assert!(c_tree.join("docs/plan/handoffs/a.md").is_file());
+    assert!(b_note.contains("# Handoff: Step b (b)"));
+    assert!(b_note.contains("## Files changed\nb.txt"));
+    assert!(b_note.contains("parser handles empty input (reported by the agent, unverified)"));
+    assert!(b_note.contains("## Ruled out\n- the cache is stale"));
+    assert!(b_note.contains("## Open questions\n- is the limit 10 or 20?"));
+    assert!(b_note.contains("## Checks\n"));
+    assert!(!b_note.contains("Last session"));
+    let log = git(&env.repo, &["log", "--format=%s", &branch]);
+    assert!(
+        log.contains("Handoff: a") && log.contains("Handoff: b"),
+        "{log}"
+    );
+    assert_eq!(git(&env.repo, &["rev-parse", "main"]), main_before);
+
+    // C's prompt: B's full note, A's summary.
+    let path = std::env::temp_dir().join(&argv_name);
+    let argv = std::fs::read_to_string(&path).expect("argv");
+    let _ = std::fs::remove_file(&path);
+    assert!(argv.contains("What the steps before this one left for it:"));
+    assert!(
+        argv.contains("# Handoff: Step b (b)"),
+        "the direct dependency in full"
+    );
+    assert!(
+        !argv.contains("# Handoff: Step a (a)"),
+        "the earlier step only as a summary"
+    );
+    assert!(argv.contains("Earlier steps this builds on indirectly:"));
+    assert!(
+        argv.contains("- Step a (`docs/plan/handoffs/a.md`): known: parser handles empty input")
+    );
+    assert!(argv.contains("Handoff notes of every merged step are in `docs/plan/handoffs/`."));
 }

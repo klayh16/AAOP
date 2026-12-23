@@ -14,9 +14,9 @@ use crate::infrastructure::database::checkpoints::{self, CheckpointContent};
 use crate::infrastructure::git;
 use crate::providers::claude_code::checkpoint_block::{MAX_ITEM_CHARS, MAX_ITEMS};
 
-const SESSION_PREFIX: &str = "Last session: ";
-const FILES_PREFIX: &str = "Changed files: ";
-const VERIFY_PREFIX: &str = "Verification: ";
+pub(crate) const SESSION_PREFIX: &str = "Last session: ";
+pub(crate) const FILES_PREFIX: &str = "Changed files: ";
+pub(crate) const VERIFY_PREFIX: &str = "Verification: ";
 
 fn app(text: String) -> CheckpointEntry {
     CheckpointEntry {
