@@ -333,14 +333,15 @@ Reference: commit `888b79a`.
 
 - **Where:**
   - Settings → Approval rules holds rules for every project.
-  - Projects → a project → Approval rules holds that project's rules and its automatic approval.
+  - Projects → a project → Approval rules (below Tasks and Verification) holds that project's rules and its automatic approval.
+- **Reading the list:** one row per rule: kind, pattern, note, Remove. A long pattern ends in "…" (hover for all of it); a long note shows one line, and clicking it shows the whole note.
 - **Rules:**
   - **Always ask** (for example `git push*`, `*production*`, `npx prisma migrate*`) makes matching requests high risk. They always wait for you.
   - **Allow** (for example `npm run *`, `npx jest *`, `npm ci`) lets matching parts through when automatic approval is on.
   - A pattern matches each part of a command on its own; `&&`, `;` and `|` split a command into parts. `Write` / `Edit(src/**)` match tools.
-- **Automatic approval per project:**
+- **Automatic approval per project** (tabs above the rules; the line under them explains the one chosen):
   - **Off** (default).
-  - **My allow rules only:** every part must match an allow rule.
+  - **My allow rules:** every part must match an allow rule.
   - **Low risk:** your rules, plus reading, building, testing and editing inside the project.
     - Each part is judged on its own: a risky part (such as `npm ci`, network) needs an allow rule, and then the safe parts around it still pass.
     - A risk of the whole command, such as running in the background, always waits for you.

@@ -11,6 +11,7 @@
 - A provider's final message is not proof of success. Task success needs verification evidence bound to an artifact fingerprint.
 - Never log environment values, API keys, tokens or the contents of copied files such as `.env`.
 - Any departure from an ADR gets a short ADR in `docs/adr/` and an update to the TDS.
+- UI changes follow `docs/ui-checklist.md`: harsh data, screenshots at two widths in light and dark, each screenshot checked before calling it done.
 - After each milestone, report: files changed, decisions, tests run and not run, limitations, next milestone.
 
 ## Diagrams

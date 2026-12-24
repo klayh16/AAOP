@@ -908,3 +908,106 @@ body {
   -webkit-mask-image: linear-gradient(to bottom, #000 60%, transparent);
   mask-image: linear-gradient(to bottom, #000 60%, transparent);
 }
+
+/* Approval rules (ADR-025): one grid per row so every column lines up. */
+.ao-prose {
+  max-width: 72ch;
+}
+.ao-rule-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-bottom: 1px solid var(--line);
+}
+/* Flex with fixed column widths: WebKit kept a grid row's old height after the window grew. */
+.ao-rule-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.ao-rule-row > * {
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+}
+.ao-rule-row > .ao-rule-kind {
+  flex: 0 0 88px;
+}
+.ao-rule-row > .ao-rule-pattern {
+  flex: 0 0 30ch;
+}
+.ao-rule-row > .ao-rule-note,
+.ao-rule-row > .ao-rule-spacer {
+  flex: 1 1 0;
+}
+.ao-rule-row > .ao-btn {
+  flex: none;
+}
+.ao-rule-row > .ao-rule-pattern {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 24px;
+  color: var(--ink);
+}
+/* A span, not a <button>: WebKit kept a button's wrapped height after a resize. */
+.ao-rule-row > .ao-rule-note {
+  display: block;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 24px;
+  color: var(--ink-faint);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ao-rule-row > .ao-rule-note[data-open="true"] {
+  white-space: normal;
+  line-height: 18px;
+  padding: 3px 0;
+  color: var(--ink-muted);
+}
+.ao-rule-note:hover {
+  color: var(--ink-muted);
+}
+.ao-rule-note:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+.ao-rule-form {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) minmax(0, 220px) auto;
+  gap: 4px var(--space-2);
+  align-items: center;
+}
+.ao-rule-form .ao-field,
+.ao-rule-form .ao-btn {
+  height: 34px;
+}
+.ao-rule-try {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: start;
+}
+.ao-rule-try .ao-btn {
+  height: 34px;
+}
+.ao-inline-code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-300);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}

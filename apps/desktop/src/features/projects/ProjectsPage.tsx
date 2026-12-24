@@ -151,9 +151,6 @@ function ProjectDetail({ project }: { project: Project }) {
             </section>
           )}
           <ObservationCard project={project} />
-          <div className="col-span-full">
-            <ApprovalRulesCard key={project.id} projectId={project.id} />
-          </div>
           <section className="col-span-full flex min-w-0 flex-col gap-2">
             <SectionHead title="Tasks" meta={tasks.data?.length ?? ""} />
             {tasks.data && tasks.data.length === 0 ? (
@@ -171,6 +168,9 @@ function ProjectDetail({ project }: { project: Project }) {
             )}
           </section>
           <VerificationPresets projectId={project.id} />
+          <div className="col-span-full">
+            <ApprovalRulesCard key={project.id} projectId={project.id} />
+          </div>
           {project.isGit ? (
             <section aria-label="Worktrees" className="col-span-full flex flex-col gap-2">
               <SectionHead

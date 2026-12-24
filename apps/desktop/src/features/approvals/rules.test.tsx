@@ -62,7 +62,13 @@ describe("approval rules", () => {
       "ao-chip-danger",
     );
 
-    fireEvent.click(await within(card).findByRole("radio", { name: /Low risk/ }));
+    const note = within(card).getByRole("button", { name: "never without me" });
+    expect(note).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(note);
+    expect(note).toHaveAttribute("aria-expanded", "true");
+
+    expect(await within(card).findByText("Every request waits for you.")).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("tab", { name: "Low risk" }));
     await vi.waitFor(() =>
       expect(ipc.calls.find((c) => c.command === "project_set_approval_auto")?.args).toEqual({
         projectId: "p1",
@@ -70,7 +76,7 @@ describe("approval rules", () => {
       }),
     );
 
-    fireEvent.change(within(card).getByRole("combobox"), { target: { value: "allow" } });
+    fireEvent.change(within(card).getByLabelText("Kind"), { target: { value: "allow" } });
     fireEvent.change(within(card).getByPlaceholderText(/git push\*/), {
       target: { value: "npm run *" },
     });
