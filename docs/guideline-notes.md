@@ -354,6 +354,9 @@ Reference: commit `888b79a`.
   - high risk;
   - an Always ask match;
   - commands AAOP cannot fully read: `$(…)`, backticks, `eval`, `sudo`, `xargs`, a shell, inline scripts, `find -exec`.
+    - **Unless you allow that exact command** (ADR-026). Add rule… on its card offers it read-only, never ticked at first, with a warning that AAOP cannot check what it runs. A red notice appears once it is ticked, and the button reads "allow anyway".
+    - Only the command exactly as written passes: quotes count, spaces don't. A pipe into a shell is matched as the whole pipeline, and an inline script with its body. One changed character asks again.
+    - Broad rules such as `find *` never cover these, so an old rule cannot suddenly allow `find . -exec rm -rf {} \;`.
 - **Git global options are understood:** `git -C ../.. status`, `git -c k=v log` and `git --git-dir=… diff` are read by their subcommand (`status`, `log`, `diff`), so they count as safe reads and `git -C repo push` is still high risk. Pointing git at an absolute folder outside the project (`git -C /other/repo …`) adds a medium risk, "Runs git in another folder", so it is never allowed automatically without a rule.
 - **Try a command** shows what AAOP would do with a command, without running it, and how it read each part: "Always ask: rule", "Allow: rule", "Safe built-in (counts in Low risk)", "Risky on its own", or "No rule matches". After a try, typing a pattern shows which parts of that command it would match.
 - **Limits:**
@@ -362,7 +365,8 @@ Reference: commit `888b79a`.
 - **Add rule… on a pending card** adds rules for that request without opening Settings:
   - The dialog splits the command into parts, each with a suggested pattern you can edit: the program and its subcommand (`git commit`, `npm run -s lint`, `npx tsc`), a tool with its path (`Write(src/a.ts)`), or a short command as it is (`node -v`). A pattern without `*` already allows more arguments.
   - **Ticked at first:** parts no rule covers; in "My allow rules" mode also AAOP's safe commands (that mode needs a rule for every part). Never a part with a risk of its own, such as `git push`.
-  - Parts already allowed, already safe in Low risk, or matched by an Always ask rule have no checkbox. Parts AAOP cannot fully read (`bash -c`, inline scripts) say "AAOP never allows this automatically".
+  - Parts already allowed, already safe in Low risk, or matched by an Always ask rule have no checkbox. Parts AAOP cannot fully read (`sh -c`, `find -exec`, inline scripts) can be allowed exactly, with a warning (see Never automatic).
+- **Dialogs** sit in the middle of the window and scroll inside when taller than it. The command palette (⌘K) stays near the top.
   - **Applies to:** This project (default) or All projects. A request outside any project can only add rules for every project.
   - **Next time:** a line says whether this exact request would then be allowed automatically, or why it would still ask: high risk, an Always ask rule, or a part still uncovered.
   - **When a rule would do nothing,** the dialog says so: automatic approval is off for the project (with a link to its settings); or the request matches an Always ask rule, which always wins. That rule is named with a **Remove this rule** button that needs a second click.

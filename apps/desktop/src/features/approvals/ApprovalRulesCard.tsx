@@ -209,7 +209,14 @@ export function PartLabel({ part }: { part: PartVerdict }) {
         </span>
       );
     case "not_covered":
-      return <span className="ao-part-label ao-part-warn">No rule matches</span>;
+      return part.opaque ? (
+        <span className="ao-part-label ao-part-warn">
+          Can&apos;t be checked{part.opaqueReason ? ` (${part.opaqueReason})` : ""}: needs an exact
+          allow rule
+        </span>
+      ) : (
+        <span className="ao-part-label ao-part-warn">No rule matches</span>
+      );
   }
 }
 
@@ -246,7 +253,11 @@ function RuleGroup({
   });
   const problem = patternProblem(pattern);
   const hits =
-    parts && pattern.trim() ? parts.filter((p) => patternMatchesPart(pattern, p.text)) : null;
+    parts && pattern.trim()
+      ? parts.filter((p) =>
+          patternMatchesPart(pattern, p.text, p.opaque ? (p.suggestion ?? "") : undefined),
+        )
+      : null;
   const danger = group.kind === "ask";
   return (
     <section className="flex flex-col gap-1" aria-label={`${group.title} rules`}>
@@ -446,6 +457,11 @@ function PatternHelp() {
             <code className="ao-inline-code">git pushx</code>.
           </li>
           <li>There are no regular expressions; * is the only wildcard.</li>
+          <li>
+            A command AAOP cannot fully read ($(…), sh -c, xargs, find -exec, inline scripts) is
+            covered only by an allow rule that is exactly that command; * counts as a plain
+            character there. Add rule… on its approval card fills it in.
+          </li>
         </ul>
       </div>
     </details>

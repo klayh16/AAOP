@@ -503,8 +503,11 @@ export interface PartVerdict {
   risk: string | null;
   /** The part's own highest risk. */
   riskLevel?: ApprovalRisk["level"] | null;
-  /** A pattern covering this part; null when AAOP would never allow it automatically. */
+  /** A pattern covering this part; for a part AAOP cannot fully read, the exact command. */
   suggestion?: string | null;
+  /** AAOP cannot tell everything this part runs; only an exact allow rule covers it. */
+  opaque?: boolean;
+  opaqueReason?: string | null;
 }
 
 export function listApprovalRules(projectId: string | null): Promise<ApprovalRule[]> {

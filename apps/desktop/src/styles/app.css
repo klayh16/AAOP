@@ -123,9 +123,11 @@ button.ao-link:hover {
 .ao-dialog {
   position: fixed;
   left: 50%;
-  top: 20%;
-  transform: translateX(-50%);
+  top: 50%;
+  transform: translate(-50%, -50%);
   width: min(480px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
   background: var(--bg-200);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-popover);
@@ -1101,10 +1103,7 @@ body {
   outline: none;
 }
 .ao-dialog.ao-dialog-wide {
-  top: 6vh;
   width: min(720px, calc(100vw - 32px));
-  max-height: 88vh;
-  overflow: auto;
 }
 .ao-rule-block {
   display: flex;
@@ -1118,7 +1117,7 @@ body {
   flex: 1 1 0;
   min-width: 0;
 }
-.ao-rule-block > :last-child {
+.ao-rule-block > :not(p) {
   flex: none;
 }
 .ao-rule-pick {
@@ -1140,6 +1139,10 @@ body {
 }
 .ao-rule-pick .ao-field {
   padding: 3px 8px;
+}
+.ao-rule-pick .ao-field[readonly] {
+  background: var(--bg-100);
+  color: var(--ink-muted);
 }
 .ao-rule-pick > .ao-part-text {
   flex: 0 0 38%;

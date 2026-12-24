@@ -32,7 +32,7 @@ export function canPick(part: PartVerdict, kind: RuleKind, mode: AutoMode): bool
 
 /** Ticked at first: parts that stop the request from passing, but never a risky one. */
 export function pickedAtFirst(part: PartVerdict, mode: AutoMode): boolean {
-  if (part.riskLevel) return false;
+  if (part.riskLevel || part.opaque) return false;
   if (part.outcome === "not_covered") return true;
   return mode === "rules" && part.outcome === "builtin_safe";
 }
@@ -167,6 +167,9 @@ function AddRuleBody({
     })
     .filter(Boolean);
   const pending = approval.status === "pending";
+  const anyOpaque =
+    kind === "allow" &&
+    parts.some((p, i) => p.opaque && canPick(p, kind, mode) && pickOf(p, i).checked);
   const outcome = unique.length ? preview.data?.verdict : base.data?.verdict;
 
   return (
@@ -242,6 +245,8 @@ function AddRuleBody({
                       className="ao-field mono-small"
                       aria-label={`Pattern for ${p.text}`}
                       value={pick.pattern}
+                      readOnly={Boolean(p.opaque)}
+                      title={p.opaque ? "Only this exact command; it cannot be edited" : undefined}
                       onChange={(e) =>
                         setPicks((all) => ({
                           ...all,
@@ -249,6 +254,13 @@ function AddRuleBody({
                         }))
                       }
                     />
+                    {kind === "allow" && p.opaque ? (
+                      <span className="ao-part-label ao-part-warn">
+                        AAOP can&apos;t check what this runs
+                        {p.opaqueReason ? ` (${p.opaqueReason})` : ""}. The rule allows only this
+                        exact command; AAOP won&apos;t look inside it.
+                      </span>
+                    ) : null}
                     {kind === "allow" && high ? (
                       <span className="ao-part-label ao-part-asked">
                         High risk is never allowed automatically
@@ -258,10 +270,6 @@ function AddRuleBody({
                         Risky on its own{p.risk ? ` (${p.risk})` : ""}
                       </span>
                     ) : null}
-                  </span>
-                ) : p.suggestion === null || p.suggestion === undefined ? (
-                  <span className="ao-part-label ao-part-warn">
-                    AAOP never allows this automatically
                   </span>
                 ) : kind === "allow" && mode === "low" && p.outcome === "builtin_safe" ? (
                   <span className="ao-part-label">Already safe in Low risk</span>
@@ -350,6 +358,14 @@ function AddRuleBody({
         ) : null}
       </div>
 
+      {anyOpaque ? (
+        <div role="alert" className="ao-rule-block">
+          <p className="small m-0">
+            You are allowing a command AAOP cannot check. It will run without asking whenever the
+            agent sends exactly this command.
+          </p>
+        </div>
+      ) : null}
       {add.isError ? (
         <p role="alert" className="small m-0 text-failed">
           {describeError(add.error)}
@@ -372,6 +388,7 @@ function AddRuleBody({
             onClick={() => add.mutate({ allow: true })}
           >
             {unique.length > 1 ? `Add ${unique.length} rules and allow` : "Add rule and allow"}
+            {anyOpaque ? " anyway" : ""}
           </Button>
         ) : null}
       </div>

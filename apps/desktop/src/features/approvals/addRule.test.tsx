@@ -77,7 +77,11 @@ function preview(mode: AutoMode, overrides: Partial<RulePreview> = {}): RulePrev
         part('git commit -q -m "x"', "asked", { rule: "git commit *" }),
         part("git merge feature", "not_covered"),
         part("curl x", "risky", { risk: "Uses the network", riskLevel: "medium" }),
-        part("bash -c x", "not_covered", { suggestion: null }),
+        part("bash -c x", "not_covered", {
+          suggestion: "bash -c 'x'",
+          opaque: true,
+          opaqueReason: "bash runs other commands",
+        }),
       ],
     },
     blockingAsk: [
@@ -132,6 +136,7 @@ describe("add rules from an approval", () => {
     expect(pickedAtFirst(part("x", "builtin_safe"), "low")).toBe(false);
     expect(pickedAtFirst(part("x", "builtin_safe"), "rules")).toBe(true);
     expect(pickedAtFirst(part("x", "risky"), "rules")).toBe(false);
+    expect(pickedAtFirst(part("x", "not_covered", { opaque: true }), "low")).toBe(false);
     expect(pickedAtFirst(part("git push", "not_covered", { riskLevel: "high" }), "rules")).toBe(
       false,
     );
@@ -171,8 +176,12 @@ describe("add rules from an approval", () => {
       false,
     ]);
     expect(boxes[1]).toBeDisabled();
-    expect(boxes[4]).toBeDisabled();
-    expect(within(list).getByText("AAOP never allows this automatically")).toBeInTheDocument();
+    // The part AAOP cannot read can be ticked, but never is at first, and only exactly.
+    expect(boxes[4]).toBeEnabled();
+    expect(screen.getByLabelText("Pattern for bash -c x")).toHaveAttribute("readonly");
+    expect(
+      within(list).getByText(/can't check what this runs \(bash runs other commands\)/),
+    ).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Pattern for git merge feature"), {
       target: { value: "git merge feature" },
@@ -188,6 +197,29 @@ describe("add rules from an approval", () => {
       { projectId: "p1", kind: "allow", pattern: "git add", note: null },
       { projectId: "p1", kind: "allow", pattern: "git merge feature", note: null },
     ]);
+  });
+
+  it("warns before allowing a command AAOP cannot check, and adds it exactly", async () => {
+    respond("low");
+    const allowed: string[] = [];
+    render(
+      wrap(
+        <AddRuleDialog
+          approval={approval}
+          onOpenChange={() => {}}
+          onAllow={(a) => allowed.push(a.id)}
+        />,
+      ),
+    );
+    await screen.findByRole("list", { name: "Parts" });
+    expect(screen.queryByText(/You are allowing a command AAOP cannot check/)).toBeNull();
+    fireEvent.click(screen.getByLabelText("Add a rule for bash -c x"));
+    expect(screen.getByText(/You are allowing a command AAOP cannot check/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /and allow anyway$/ }));
+    await waitFor(() => expect(allowed).toEqual(["a1"]));
+    expect(
+      calls("approval_rule_add").map((c) => (c.args as { pattern: string }).pattern),
+    ).toContain("bash -c 'x'");
   });
 
   it("adds to every project without deciding, and refuses a match-all pattern", async () => {

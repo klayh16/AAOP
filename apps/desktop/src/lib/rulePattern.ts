@@ -37,12 +37,19 @@ function commandMatches(pattern: string, command: string): boolean {
 }
 
 /**
- * Whether `pattern` matches one part as the backend reports it in `parts[].text`: a command
+ * Whether `pattern` matches one part (`exact`: the part's command as written, when AAOP cannot
+ * fully read it) as the backend reports it in `parts[].text`: a command
  * (`npm run lint`) or a tool call (`Write src/a.ts`, or `Write` with no path).
  */
-export function patternMatchesPart(pattern: string, part: string): boolean {
+export function patternMatchesPart(pattern: string, part: string, exact?: string): boolean {
   const p = pattern.trim().toLowerCase();
   if (!p) return false;
+  if (exact !== undefined) {
+    // A part AAOP cannot fully read: only the exact command covers it (ADR-026).
+    const inner = p.startsWith("bash(") && p.endsWith(")") ? p.slice(5, -1) : p;
+    const squash = (t: string) => t.trim().split(/\s+/).join(" ").toLowerCase();
+    return exact.length > 0 && squash(inner) === squash(exact);
+  }
   const tools = [
     "write",
     "edit",

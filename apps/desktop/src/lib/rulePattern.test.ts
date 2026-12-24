@@ -28,4 +28,16 @@ describe("rule patterns (same cases as domain/approval_rules.rs)", () => {
     expect(patternProblem("Bash(*)")).not.toBeNull();
     expect(patternProblem("npm *")).toBeNull();
   });
+
+  describe("parts AAOP cannot read", () => {
+    it("match only the exact command", () => {
+      const raw = "find src -exec sh -c 'cat \"$1\"' _ {} \\;";
+      const text = "find src -exec sh -c cat $1 _ {} ;";
+      expect(patternMatchesPart(raw, text, raw)).toBe(true);
+      expect(patternMatchesPart(`Bash(${raw})`, text, raw)).toBe(true);
+      expect(patternMatchesPart(raw.replace("src", "src  "), text, raw)).toBe(true);
+      expect(patternMatchesPart("find *", text, raw)).toBe(false);
+      expect(patternMatchesPart("find", text, raw)).toBe(false);
+    });
+  });
 });

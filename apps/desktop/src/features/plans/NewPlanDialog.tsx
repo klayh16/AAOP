@@ -101,10 +101,7 @@ export function NewPlanDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="ao-overlay" />
-        <Dialog.Content
-          className="ao-dialog"
-          style={{ width: "min(620px, 92vw)", maxHeight: "90vh", overflow: "auto" }}
-        >
+        <Dialog.Content className="ao-dialog" style={{ width: "min(620px, 92vw)" }}>
           <Dialog.Title className="heading m-0">New plan</Dialog.Title>
           <Dialog.Description className="small m-0 text-ink-muted">
             A plan turns your documents or description into milestones and steps. Each step runs as

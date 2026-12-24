@@ -156,6 +156,14 @@ pub(crate) struct Segment {
     pub(crate) background: bool,
     /// The body of a here-document it reads, if any.
     pub(crate) heredoc: Option<String>,
+    /// The segment as written (quotes kept, runs of spaces collapsed), followed by its
+    /// here-document body when it has one. Exact allow rules compare against this.
+    pub(crate) raw: String,
+}
+
+/// Collapses runs of whitespace to one space and trims.
+pub(crate) fn squash(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn bash(command: &str, cwd: &str, f: &mut Findings) {
@@ -204,6 +212,7 @@ pub(crate) fn segments(command: &str) -> Vec<Segment> {
                 .iter_mut()
                 .find(|s| s.words.iter().any(|w| w.starts_with("<<")))
         {
+            seg.raw = squash(&format!("{}\n{}", seg.raw, body));
             seg.heredoc = Some(body);
         }
         out.extend(line_segments);
@@ -254,13 +263,15 @@ fn split_line(line: &str) -> Vec<Segment> {
     let mut word = String::new();
     let mut quote: Option<char> = None;
     let mut piped_in = false;
-    let mut chars = line.chars().peekable();
+    let mut chars = line.char_indices().peekable();
+    // Where the current segment starts in `line`.
+    let mut start = 0usize;
     let flush_word = |word: &mut String, words: &mut Vec<String>| {
         if !word.is_empty() {
             words.push(std::mem::take(word));
         }
     };
-    let mut close = |words: &mut Vec<String>, piped_in: bool, background: bool| {
+    let mut close = |words: &mut Vec<String>, piped_in: bool, background: bool, raw: &str| {
         if !words.is_empty() {
             let piped_from = if piped_in {
                 out.last().and_then(|s: &Segment| program(&s.words))
@@ -273,15 +284,17 @@ fn split_line(line: &str) -> Vec<Segment> {
                 piped_from,
                 background,
                 heredoc: None,
+                raw: squash(raw),
             });
         }
     };
-    while let Some(c) = chars.next() {
+    let mut end = line.len();
+    while let Some((at, c)) = chars.next() {
         if let Some(q) = quote {
             if c == q {
                 quote = None;
             } else if c == '\\' && q == '"' {
-                if let Some(n) = chars.next() {
+                if let Some((_, n)) = chars.next() {
                     word.push(n);
                 }
             } else {
@@ -295,7 +308,7 @@ fn split_line(line: &str) -> Vec<Segment> {
             '(' if word.ends_with('$') || word.ends_with('<') || word.ends_with('>') => {
                 word.push(c);
                 let mut depth = 1;
-                for n in chars.by_ref() {
+                for (_, n) in chars.by_ref() {
                     word.push(n);
                     match n {
                         '(' => depth += 1,
@@ -310,40 +323,49 @@ fn split_line(line: &str) -> Vec<Segment> {
                 }
             }
             '\\' => {
-                if let Some(n) = chars.next() {
+                if let Some((_, n)) = chars.next() {
                     word.push(n);
                 }
             }
-            '#' if word.is_empty() => break, // a comment
+            '#' if word.is_empty() => {
+                // a comment
+                end = at;
+                break;
+            }
             ' ' | '\t' => flush_word(&mut word, &mut words),
             ';' => {
                 flush_word(&mut word, &mut words);
-                close(&mut words, piped_in, false);
+                close(&mut words, piped_in, false, &line[start..at]);
+                start = at + 1;
                 piped_in = false;
             }
             '|' => {
                 flush_word(&mut word, &mut words);
-                if chars.peek() == Some(&'|') {
+                if chars.peek().map(|(_, n)| *n) == Some('|') {
                     chars.next();
-                    close(&mut words, piped_in, false);
+                    close(&mut words, piped_in, false, &line[start..at]);
+                    start = at + 2;
                     piped_in = false;
                 } else {
-                    close(&mut words, piped_in, false);
+                    close(&mut words, piped_in, false, &line[start..at]);
+                    start = at + 1;
                     piped_in = true;
                 }
             }
             '&' => {
                 // `2>&1` and `&>` are redirections, not separators.
-                if word.ends_with('>') || chars.peek() == Some(&'>') {
+                if word.ends_with('>') || chars.peek().map(|(_, n)| *n) == Some('>') {
                     word.push(c);
                     continue;
                 }
                 flush_word(&mut word, &mut words);
-                if chars.peek() == Some(&'&') {
+                if chars.peek().map(|(_, n)| *n) == Some('&') {
                     chars.next();
-                    close(&mut words, piped_in, false);
+                    close(&mut words, piped_in, false, &line[start..at]);
+                    start = at + 2;
                 } else {
-                    close(&mut words, piped_in, true);
+                    close(&mut words, piped_in, true, &line[start..at]);
+                    start = at + 1;
                 }
                 piped_in = false;
             }
@@ -351,7 +373,7 @@ fn split_line(line: &str) -> Vec<Segment> {
         }
     }
     flush_word(&mut word, &mut words);
-    close(&mut words, piped_in, false);
+    close(&mut words, piped_in, false, &line[start.min(end)..end]);
     out
 }
 
@@ -545,6 +567,7 @@ fn simple_command(seg: &Segment, cwd: &str, f: &mut Findings) {
                 piped_from: seg.piped_from.clone(),
                 background: false,
                 heredoc: seg.heredoc.clone(),
+                raw: seg.raw.clone(),
             };
             simple_command(&rest, cwd, f);
         }
@@ -567,6 +590,7 @@ fn simple_command(seg: &Segment, cwd: &str, f: &mut Findings) {
                     piped_from: None,
                     background: false,
                     heredoc: None,
+                    raw: String::new(),
                 };
                 let before = f.actions.len();
                 simple_command(&inner, cwd, f);
