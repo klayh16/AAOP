@@ -375,6 +375,29 @@ Reference: commit `888b79a`.
   - **Next time:** a line says whether this exact request would then be allowed automatically, or why it would still ask: high risk, an Always ask rule, or a part still uncovered.
   - **When a rule would do nothing,** the dialog says so: automatic approval is off for the project (with a link to its settings); or the request matches an Always ask rule, which always wins. That rule is named with a **Remove this rule** button that needs a second click.
   - **Add rule and allow** stores the rules and allows this request once. **Add rule only** stores them and leaves the request waiting.
+- **When nobody answers (ADR-014, fail-closed):**
+  - Each request waits as long as the task's "Auto-deny after" (default 10 minutes; 1 minute to 1 hour). The clock belongs to the permission helper; AAOP shows the time left and does not extend it.
+  - **On timeout** the agent gets "Denied by AAOP: no decision was made before the approval timed out." and the command does **not** run.
+    - The approval becomes `expired` (source `timeout`), and its card reads "Denied · timed out". Denials nobody answered come first among decided requests.
+    - When no other request of that session is waiting, the session and its task go back to running.
+  - **When AAOP is closed,** every request is denied at once ("the AAOP app is not running…"), and its card reads "Denied · AAOP was closed".
+  - **What the agent does next is up to the agent.** It may try another way (which can raise a new request), skip that part, or finish and say it could not do it.
+    - Its final message is not proof of success: the task still goes through verification.
+    - Nothing waits for you to come back. If you will be away, add rules (or Low risk) for the commands you trust.
+- **Permission mode of a session** (Mode on New task, Claude Code):
+
+  | Mode | `--permission-mode` | What it means |
+  |---|---|---|
+  | **Ask me** (default) | `manual` | Claude Code allows reads itself; anything else not on the allow list asks you in AAOP. |
+  | Don't ask | `dontAsk` | Anything not allowed is denied; nobody is asked. |
+  | Accept edits | `acceptEdits` | File edits run without asking; other tools are denied unless allowed. |
+  | Plan only | `plan` | No changes. |
+
+  - **Sessions a plan starts:**
+    - the planner only reads (Read, Grep, Glob, LS; Write, Edit and Bash are blocked), so it never asks;
+    - step agents use `acceptEdits`, so shell commands and other tools still come to Approvals.
+  - **Claude Code's own `auto` mode** (Claude decides by itself) and `bypassPermissions` are not offered in AAOP. With them, most calls would never reach Approvals.
+  - **Not the same as Automatic approval** in Project settings. There AAOP answers requests from your rules, and each decision is recorded (Auto tab). Claude Code itself stays in Ask me.
 - **Deny** opens a dialog for an optional message to the agent.
 
 ## 9d. Project settings
@@ -419,6 +442,7 @@ Reference: commit `888b79a`.
 - **Add verification presets to the project** (Projects → a project → Settings → Verification presets), for example `npm test`. Without them, steps stop at "Finished without checks", and each one must be accepted by hand from its task before it can be merged.
 - **Automatic drafting runs on Claude Code only.** With Codex or Gemini, write the steps yourself.
 - **Step agents run with `acceptEdits`:** they edit files without asking, and anything else, such as shell commands, goes to Approvals.
+- **Going away while agents run:** unanswered requests are denied after the timeout and the agent works around them. Add allow rules, or turn on Low risk for the project, for commands you trust before you leave.
 - **Keep steps that run in parallel on different files** to avoid merge conflicts.
 - **Merge the plan branch into `main` yourself** when the plan is done.
 - **Caches are ignored for you, but keep a `.gitignore`:**
