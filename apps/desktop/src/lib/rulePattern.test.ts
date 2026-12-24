@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { patternMatchesPart, patternProblem } from "./rulePattern";
+import { clip, patternMatchesPart, patternProblem, shortPattern } from "./rulePattern";
 
 describe("rule patterns (same cases as domain/approval_rules.rs)", () => {
   it("matches a command, with or without a star", () => {
@@ -38,6 +38,18 @@ describe("rule patterns (same cases as domain/approval_rules.rs)", () => {
       expect(patternMatchesPart(raw.replace("src", "src  "), text, raw)).toBe(true);
       expect(patternMatchesPart("find *", text, raw)).toBe(false);
       expect(patternMatchesPart("find", text, raw)).toBe(false);
+    });
+  });
+
+  describe("short patterns", () => {
+    it("keep short ones and cut long ones with their length", () => {
+      expect(shortPattern("npm run *")).toBe("npm run *");
+      const long = `python3 - <<'EOF' ${"print(1) ".repeat(40)}`;
+      const n = [...long.trim().split(/\s+/).join(" ")].length;
+      expect(shortPattern(long, true)).toBe(
+        `${long.slice(0, 50).trimEnd()}… (exact command, ${n} characters)`,
+      );
+      expect(clip("x".repeat(400))).toHaveLength(301);
     });
   });
 });

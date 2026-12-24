@@ -14,7 +14,7 @@ import {
   type RuleCandidate,
   type RuleKind,
 } from "../../lib/api";
-import { patternProblem } from "../../lib/rulePattern";
+import { patternProblem, shortPattern } from "../../lib/rulePattern";
 import { PartLabel } from "./ApprovalRulesCard";
 
 type Scope = "project" | "all";
@@ -35,6 +35,11 @@ export function pickedAtFirst(part: PartVerdict, mode: AutoMode): boolean {
   if (part.riskLevel || part.opaque) return false;
   if (part.outcome === "not_covered") return true;
   return mode === "rules" && part.outcome === "builtin_safe";
+}
+
+/** A part that is a whole inline script: an exact rule for it will rarely match again. */
+function oneOff(part: PartVerdict): boolean {
+  return Boolean(part.opaqueReason?.includes("inline")) || (part.suggestion?.length ?? 0) > 200;
 }
 
 function problemOf(pattern: string): string | null {
@@ -193,7 +198,7 @@ function AddRuleBody({
         <div key={r.id} role="alert" className="ao-rule-block">
           <p className="small m-0">
             This request matches your always-ask rule{" "}
-            <code className="ao-inline-code">{r.pattern}</code> (
+            <code className="ao-inline-code">{shortPattern(r.pattern)}</code> (
             {r.projectId ? "this project" : "every project"}). Allow rules never win over it.
           </p>
           {removing === r.id ? (
@@ -259,6 +264,9 @@ function AddRuleBody({
                         AAOP can&apos;t check what this runs
                         {p.opaqueReason ? ` (${p.opaqueReason})` : ""}. The rule allows only this
                         exact command; AAOP won&apos;t look inside it.
+                        {oneOff(p)
+                          ? " An exact script like this is rarely sent again; Allow once on the card is usually better."
+                          : ""}
                       </span>
                     ) : null}
                     {kind === "allow" && high ? (
@@ -348,7 +356,7 @@ function AddRuleBody({
           </p>
         ) : outcome?.autoAllow ? (
           <p className="small m-0 text-success">
-            Next time this exact request is allowed automatically ({outcome.autoAllow}).
+            Next time this exact request is allowed automatically.
           </p>
         ) : outcome?.whyNot ? (
           <p className="small m-0 text-ink-muted">

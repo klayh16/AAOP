@@ -79,6 +79,20 @@ export function patternMatchesPart(pattern: string, part: string, exact?: string
   return commandMatches(p, part);
 }
 
+/** A pattern short enough for a sentence or a label, as `short_pattern` in the backend. */
+export function shortPattern(pattern: string, exact = false): string {
+  const p = pattern.trim().split(/\s+/).join(" ");
+  const n = [...p].length;
+  if (n <= 60) return p;
+  const head = [...p].slice(0, 50).join("").trimEnd();
+  return exact ? `${head}… (exact command, ${n} characters)` : `${head}… (${n} characters)`;
+}
+
+/** At most `max` characters, for a tooltip. */
+export function clip(text: string, max = 300): string {
+  return [...text].length > max ? `${[...text].slice(0, max).join("")}…` : text;
+}
+
 /** Why a pattern cannot be saved, mirroring `pattern_problem`. */
 export function patternProblem(pattern: string): string | null {
   const p = pattern.trim();

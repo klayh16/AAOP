@@ -188,7 +188,7 @@ describe("add rules from an approval", () => {
     });
     await waitFor(() =>
       expect(screen.getByLabelText("Next time")).toHaveTextContent(
-        "allowed automatically (your rule git add, git merge feature)",
+        /^Next time this exact request is allowed automatically\.$/,
       ),
     );
     fireEvent.click(screen.getByRole("button", { name: "Add 2 rules and allow" }));
@@ -215,11 +215,34 @@ describe("add rules from an approval", () => {
     expect(screen.queryByText(/You are allowing a command AAOP cannot check/)).toBeNull();
     fireEvent.click(screen.getByLabelText("Add a rule for bash -c x"));
     expect(screen.getByText(/You are allowing a command AAOP cannot check/)).toBeInTheDocument();
+    // `bash -c x` is not a whole script: no one-off hint.
+    expect(screen.queryByText(/rarely sent again/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /and allow anyway$/ }));
     await waitFor(() => expect(allowed).toEqual(["a1"]));
     expect(
       calls("approval_rule_add").map((c) => (c.args as { pattern: string }).pattern),
     ).toContain("bash -c 'x'");
+  });
+
+  it("suggests Allow once for a whole inline script", async () => {
+    const script = part("python3 -", "not_covered", {
+      suggestion: `python3 - <<'EOF' ${"print(1) ".repeat(40)}EOF`,
+      opaque: true,
+      opaqueReason: "it runs an inline python3 script",
+    });
+    ipc.respond = (command) =>
+      command === "approval_rule_preview"
+        ? Promise.resolve(
+            preview("low", {
+              blockingAsk: [],
+              verdict: { ...preview("low").verdict, parts: [script] },
+            }),
+          )
+        : Promise.resolve([]);
+    render(wrap(<AddRuleDialog approval={approval} onOpenChange={() => {}} onAllow={() => {}} />));
+    expect(
+      await screen.findByText(/rarely sent again; Allow once on the card is usually better/),
+    ).toBeInTheDocument();
   });
 
   it("adds to every project without deciding, and refuses a match-all pattern", async () => {

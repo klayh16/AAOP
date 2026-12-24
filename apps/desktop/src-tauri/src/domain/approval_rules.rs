@@ -189,6 +189,22 @@ fn matches(pattern: &str, unit: &Unit) -> bool {
     command_matches(&pattern, &unit.text)
 }
 
+/// A pattern short enough to name in a sentence: a long one keeps its start and says how long
+/// it is (an exact rule for a whole script can run to thousands of characters).
+pub fn short_pattern(pattern: &str, exact: bool) -> String {
+    let p = squash(pattern);
+    let n = p.chars().count();
+    if n <= 60 {
+        return p;
+    }
+    let head: String = p.chars().take(50).collect();
+    if exact {
+        format!("{}… (exact command, {n} characters)", head.trim_end())
+    } else {
+        format!("{}… ({n} characters)", head.trim_end())
+    }
+}
+
 /// Whether an allow rule covers a part. A part AAOP cannot fully read is covered only by a rule
 /// that is exactly that command, as written; `*` is taken literally there (ADR-026).
 fn allows(pattern: &str, unit: &Unit) -> bool {
@@ -611,10 +627,13 @@ pub fn evaluate(
         } else if let Some(risk) = unexplained {
             not(format!("it has a risk no allow rule covers: {}", risk.text))
         } else {
-            let rules: Vec<&str> = matched
+            let rules: Vec<String> = matched
                 .iter()
                 .filter(|m| m.kind == RuleKind::Allow)
-                .map(|m| m.pattern.as_str())
+                .map(|m| {
+                    let exact = units.iter().any(|u| u.opaque && allows(&m.pattern, u));
+                    short_pattern(&m.pattern, exact)
+                })
                 .collect();
             let reason = if covered_by_rule.iter().all(|c| *c) {
                 format!("your rule {}", rules.join(", "))
@@ -1084,6 +1103,26 @@ mod tests {
                 .auto_allow
                 .is_some()
         );
+    }
+
+    #[test]
+    fn reasons_name_long_rules_briefly() {
+        let body: String = (0..120).map(|i| format!("print({i})\n")).collect();
+        let script = format!("python3 - <<'EOF'\n{body}EOF");
+        let v = bash(&script, &[], AutoMode::Low);
+        let exact = v.parts[0].suggestion.clone().expect("exact");
+        let ok = bash(&script, &[rule(RuleKind::Allow, &exact)], AutoMode::Low);
+        let reason = ok.auto_allow.expect("allowed");
+        assert!(reason.len() < 200, "{reason}");
+        assert!(reason.contains("(exact command,"), "{reason}");
+        // The full pattern stays on the part for the screens that need it.
+        assert_eq!(ok.parts[0].rule.as_deref(), Some(exact.as_str()));
+        let short = bash(
+            "npm run lint",
+            &[rule(RuleKind::Allow, "npm run *")],
+            AutoMode::Rules,
+        );
+        assert_eq!(short.auto_allow.as_deref(), Some("your rule npm run *"));
     }
 
     #[test]

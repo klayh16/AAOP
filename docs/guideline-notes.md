@@ -374,6 +374,9 @@ Reference: commit `888b79a`.
   - **Applies to:** This project (default) or All projects. A request outside any project can only add rules for every project.
   - **Next time:** a line says whether this exact request would then be allowed automatically, or why it would still ask: high risk, an Always ask rule, or a part still uncovered.
   - **When a rule would do nothing,** the dialog says so: automatic approval is off for the project (with a link to its settings); or the request matches an Always ask rule, which always wins. That rule is named with a **Remove this rule** button that needs a second click.
+  - **Next time** says only the outcome ("allowed automatically", or why it would still ask). The command is already on the card, and the rules are in the list above.
+  - **Long patterns are shortened wherever they are named:** the start, then "… (exact command, N characters)". This applies to the note on an automatic decision (Auto tab), Try a command, and the rule list (one line; the tooltip shows the first 300 characters).
+  - **A whole inline script** (`python3 - <<'EOF' …`) can be allowed only exactly, script body included, and agents rarely send the same script twice. The dialog says so: **Allow once** on the card is usually the better choice.
   - **Add rule and allow** stores the rules and allows this request once. **Add rule only** stores them and leaves the request waiting.
 - **When nobody answers (ADR-014, fail-closed):**
   - Each request waits as long as the task's "Auto-deny after" (default 10 minutes; 1 minute to 1 hour). The clock belongs to the permission helper; AAOP shows the time left and does not extend it.

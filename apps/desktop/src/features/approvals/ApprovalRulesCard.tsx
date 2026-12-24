@@ -16,7 +16,7 @@ import {
   type PartVerdict,
   type RuleKind,
 } from "../../lib/api";
-import { patternMatchesPart, patternProblem } from "../../lib/rulePattern";
+import { clip, patternMatchesPart, patternProblem, shortPattern } from "../../lib/rulePattern";
 
 const MODES: { value: AutoMode; label: string; help: string }[] = [
   { value: "off", label: "Off", help: "Every request waits for you." },
@@ -101,9 +101,9 @@ export function ApprovalRulesCard({ projectId }: { projectId: string | null }) {
           />
           {current ? <p className="ao-prose small m-0 text-ink-muted">{current.help}</p> : null}
           <p className="ao-prose small m-0 text-ink-faint">
-            High risk, and commands AAOP cannot fully read ($(…), backticks, eval, inline scripts, a
-            pipe into a shell), are never allowed automatically. This is a convenience, not a
-            sandbox.
+            High risk is never allowed automatically. A command AAOP cannot fully read ($(…),
+            backticks, eval, inline scripts, a pipe into a shell) passes only with an allow rule for
+            exactly that command. This is a convenience, not a sandbox.
           </p>
           {setMode.error ? (
             <p role="alert" className="small m-0 text-failed">
@@ -191,13 +191,13 @@ export function PartLabel({ part }: { part: PartVerdict }) {
     case "asked":
       return (
         <span className="ao-part-label ao-part-asked">
-          Always ask: <code>{part.rule}</code>
+          Always ask: <code>{shortPattern(part.rule ?? "")}</code>
         </span>
       );
     case "allowed_by_rule":
       return (
         <span className="ao-part-label ao-part-allowed">
-          Allow: <code>{part.rule}</code>
+          Allow: <code>{shortPattern(part.rule ?? "", Boolean(part.opaque))}</code>
         </span>
       );
     case "builtin_safe":
@@ -273,7 +273,7 @@ function RuleGroup({
             const open = openNote === r.id;
             return (
               <li key={r.id} className="ao-rule-row">
-                <code className="ao-rule-pattern" title={r.pattern}>
+                <code className="ao-rule-pattern" title={clip(r.pattern)}>
                   {r.pattern}
                 </code>
                 {r.note ? (
@@ -300,7 +300,7 @@ function RuleGroup({
                 <Button
                   size="sm"
                   variant="ghost"
-                  aria-label={`Remove rule ${r.pattern}`}
+                  aria-label={`Remove rule ${shortPattern(r.pattern)}`}
                   disabled={remove.isPending}
                   onClick={() => remove.mutate(r.id)}
                 >
