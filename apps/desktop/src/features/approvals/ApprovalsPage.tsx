@@ -7,6 +7,7 @@ import { PageHeader, Spacer, Title } from "../../components/aaop/Layout";
 import { describeError, type ApprovalListItem, type ApprovalStatus } from "../../lib/api";
 import { useApprovalPage, useApprovals } from "../../lib/queries";
 import { Pager } from "../../components/aaop/Pager";
+import { AddRuleDialog } from "./AddRuleDialog";
 import { DenyDialog } from "./DenyDialog";
 import { useDecide } from "./useDecide";
 
@@ -59,13 +60,23 @@ export function ApprovalsPage() {
   const decidedTotal = decidedQuery.data?.total ?? 0;
   const [cursor, setCursor] = useState(0);
   const [denying, setDenying] = useState<ApprovalListItem | null>(null);
+  const [addingRule, setAddingRule] = useState<ApprovalListItem | null>(null);
   const decide = useDecide();
   const selected = pending[Math.min(cursor, Math.max(0, pending.length - 1))];
 
   // J/K move, A allow once, ⇧A allow for the session, D deny (design: Approvals).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey || denying || !selected) return;
+      if (
+        isTyping(e.target) ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        denying ||
+        addingRule ||
+        !selected
+      )
+        return;
       const key = e.key.toLowerCase();
       if (key === "j") setCursor((c) => Math.min(c + 1, pending.length - 1));
       else if (key === "k") setCursor((c) => Math.max(c - 1, 0));
@@ -77,7 +88,7 @@ export function ApprovalsPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selected, pending.length, denying, decide]);
+  }, [selected, pending.length, denying, addingRule, decide]);
 
   const showPending = tab === "pending" || tab === "all";
   return (
@@ -134,6 +145,7 @@ export function ApprovalsPage() {
                       decide.mutate({ id: a.id, choice: "allow", scope: "session" })
                     }
                     onDeny={() => setDenying(a)}
+                    onAddRule={() => setAddingRule(a)}
                     onOpenTask={
                       a.taskId
                         ? () => navigate({ name: "tasks", taskId: a.taskId ?? "", tab: "all" })
@@ -212,6 +224,13 @@ export function ApprovalsPage() {
           </aside>
         </div>
       </div>
+      <AddRuleDialog
+        approval={addingRule}
+        onOpenChange={(o) => {
+          if (!o) setAddingRule(null);
+        }}
+        onAllow={(a) => decide.mutate({ id: a.id, choice: "allow" })}
+      />
       <DenyDialog
         tool={denying?.toolName ?? "tool"}
         open={denying !== null}

@@ -186,7 +186,7 @@ export function ApprovalRulesCard({ projectId }: { projectId: string | null }) {
   );
 }
 
-function PartLabel({ part }: { part: PartVerdict }) {
+export function PartLabel({ part }: { part: PartVerdict }) {
   switch (part.outcome) {
     case "asked":
       return (

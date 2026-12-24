@@ -709,6 +709,7 @@ body {
 }
 .ao-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
@@ -1093,4 +1094,81 @@ body {
 }
 .ao-rule-help td {
   font-size: 12px;
+}
+
+/* Add rules from an approval */
+.ao-dialog.ao-dialog-wide:focus {
+  outline: none;
+}
+.ao-dialog.ao-dialog-wide {
+  top: 6vh;
+  width: min(720px, calc(100vw - 32px));
+  max-height: 88vh;
+  overflow: auto;
+}
+.ao-rule-block {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--status-failed);
+  border-radius: var(--radius-md);
+}
+.ao-rule-block > p {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.ao-rule-block > :last-child {
+  flex: none;
+}
+.ao-rule-pick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 6px var(--space-3);
+  min-height: 40px;
+}
+.ao-rule-pick + .ao-rule-pick {
+  border-top: 1px solid var(--line);
+}
+.ao-rule-pick > input[type="checkbox"] {
+  flex: none;
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ink);
+}
+.ao-rule-pick .ao-field {
+  padding: 3px 8px;
+}
+.ao-rule-pick > .ao-part-text {
+  flex: 0 0 38%;
+}
+.ao-rule-pick[data-dim="true"] > .ao-part-text {
+  color: var(--ink-faint);
+}
+.ao-rule-pick-right {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ao-rule-pick > .ao-part-label {
+  flex: 1 1 0;
+}
+.ao-rule-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+}
+.ao-rule-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.ao-rule-outcome {
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-100);
+  border-radius: var(--radius-md);
 }

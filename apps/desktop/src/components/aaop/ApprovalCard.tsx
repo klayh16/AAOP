@@ -186,6 +186,7 @@ export function ApprovalCard({
   onAllow,
   onAllowSession,
   onDeny,
+  onAddRule,
   onOpenTask,
 }: {
   approval: ApprovalListItem;
@@ -194,6 +195,8 @@ export function ApprovalCard({
   onAllow?: () => void;
   onAllowSession?: () => void;
   onDeny?: () => void;
+  /** Opens the dialog that adds rules for this request. */
+  onAddRule?: (() => void) | undefined;
   onOpenTask?: (() => void) | undefined;
 }) {
   const pending = approval.status === "pending";
@@ -252,6 +255,11 @@ export function ApprovalCard({
           <Button kbd="⇧A" disabled={busy} onClick={onAllowSession}>
             Allow {approval.toolName ?? "tool"} for session
           </Button>
+          {onAddRule ? (
+            <Button variant="ghost" disabled={busy} onClick={onAddRule}>
+              Add rule…
+            </Button>
+          ) : null}
           <span className="ao-spacer" />
           <Button variant="danger" kbd="D" disabled={busy} onClick={onDeny}>
             Deny

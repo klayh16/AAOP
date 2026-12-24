@@ -91,6 +91,11 @@ pub struct PartVerdict {
     pub rule: Option<String>,
     /// The part's own first risk, for `risky`.
     pub risk: Option<String>,
+    /// The part's own highest risk, when it has one.
+    pub risk_level: Option<RiskLevel>,
+    /// A rule pattern that would cover this part and others like it; `None` when AAOP would
+    /// never allow it automatically (it hides what runs) or no safe pattern exists.
+    pub suggestion: Option<String>,
 }
 
 /// What a rule is matched against: one simple command (`npm run typecheck`) or a tool call
@@ -104,6 +109,12 @@ struct Unit {
     builtin_safe: bool,
     /// The risks of this part read on its own.
     risks: Vec<String>,
+    /// The highest of those risks.
+    risk_level: Option<RiskLevel>,
+    /// The command's words (empty for a tool call).
+    words: Vec<String>,
+    /// It hides what it runs; never allowed automatically.
+    opaque: bool,
 }
 
 /// `npm run *` (prefix), `*production*` (anywhere), `git push` (the command or it with more
@@ -311,20 +322,19 @@ fn units(tool_name: &str, input: &serde_json::Value, cwd: &str) -> Vec<Unit> {
             .iter()
             .filter_map(|seg| {
                 let words = command_words(&seg.words);
-                (!words.is_empty()).then(|| Unit {
-                    text: words.join(" "),
-                    tool: "bash".into(),
-                    path: None,
-                    builtin_safe: builtin_safe(&words),
-                    risks: analyze(
-                        "Bash",
-                        &serde_json::json!({ "command": words.join(" ") }),
-                        Some(cwd),
-                    )
-                    .risks
-                    .into_iter()
-                    .map(|r| r.text)
-                    .collect(),
+                (!words.is_empty()).then(|| {
+                    let text = words.join(" ");
+                    let a = analyze("Bash", &serde_json::json!({ "command": text }), Some(cwd));
+                    Unit {
+                        builtin_safe: builtin_safe(&words),
+                        risk_level: a.risks.first().map(|r| r.level),
+                        risks: a.risks.into_iter().map(|r| r.text).collect(),
+                        opaque: opaque_bash(&text).is_some(),
+                        tool: "bash".into(),
+                        path: None,
+                        text,
+                        words,
+                    }
                 })
             })
             .collect();
@@ -350,17 +360,80 @@ fn units(tool_name: &str, input: &serde_json::Value, cwd: &str) -> Vec<Unit> {
             | "LS"
             | "TodoWrite"
     );
+    let a = analyze(tool_name, input, Some(cwd));
     vec![Unit {
         text: tool_name.to_lowercase(),
         tool: tool_name.to_lowercase(),
         path,
         builtin_safe: safe_tool,
-        risks: analyze(tool_name, input, Some(cwd))
-            .risks
-            .into_iter()
-            .map(|r| r.text)
-            .collect(),
+        risk_level: a.risks.first().map(|r| r.level),
+        risks: a.risks.into_iter().map(|r| r.text).collect(),
+        words: Vec::new(),
+        opaque: false,
     }]
+}
+
+/// A pattern that covers this part and others like it, as narrow as stays useful: the program
+/// and its subcommand (`git commit`, `npm run lint`), the tool and its path (`Write(src/a.ts)`),
+/// or a short command as it is. `None` for a part AAOP never allows automatically.
+fn suggest_pattern(unit: &Unit, tool_name: &str) -> Option<String> {
+    let pattern = if unit.tool != "bash" {
+        match &unit.path {
+            Some(path) => format!("{tool_name}({path})"),
+            None => tool_name.to_owned(),
+        }
+    } else {
+        if unit.opaque {
+            return None;
+        }
+        let words: Vec<&str> = unit.words.iter().map(String::as_str).collect();
+        let prog = base(words.first()?);
+        let rest = &words[1..];
+        // Index (in `rest`) of the first argument that is not a flag, from `from` on.
+        let arg_at = |from: usize| {
+            rest.iter()
+                .enumerate()
+                .skip(from)
+                .find(|(_, w)| !w.starts_with('-'))
+                .map(|(i, _)| i)
+        };
+        let plain = |w: &str| !w.contains(['"', '\'', '$', '`', '*']);
+        // The words up to and including the one that says what it does; the rest are arguments,
+        // which a pattern without `*` already allows.
+        let last: Option<usize> = match prog {
+            "git" => crate::domain::command_analysis::git_subcommand(rest).map(|(i, _)| i),
+            "npm" | "pnpm" | "yarn" | "bun" => arg_at(0).map(|sub| {
+                if matches!(rest[sub], "run" | "exec" | "x") {
+                    arg_at(sub + 1).unwrap_or(sub)
+                } else {
+                    sub
+                }
+            }),
+            "npx" | "pnpx" | "bunx" | "cargo" | "go" | "docker" | "kubectl" | "gh" | "make" => {
+                arg_at(0)
+            }
+            _ if words.len() <= 3 && words.iter().all(|w| plain(w)) => rest.len().checked_sub(1),
+            _ => arg_at(0),
+        };
+        let mut picked = vec![words[0]];
+        if let Some(last) = last {
+            picked.extend_from_slice(&rest[..=last]);
+        }
+        // Stop at the first word a pattern cannot carry as it is.
+        let cut = picked
+            .iter()
+            .position(|w| !plain(w))
+            .unwrap_or(picked.len());
+        picked.truncate(cut);
+        if picked.is_empty() {
+            return None;
+        }
+        picked.join(" ")
+    };
+    if !matches(&pattern, unit) {
+        return None;
+    }
+    pattern_problem(&pattern).is_none().then_some(pattern)
 }
 
 fn rank(level: RiskLevel) -> u8 {
@@ -523,6 +596,8 @@ pub fn evaluate(
                 outcome,
                 rule,
                 risk,
+                risk_level: u.risk_level,
+                suggestion: suggest_pattern(u, tool_name),
             }
         })
         .collect();
@@ -673,6 +748,9 @@ mod tests {
             path: None,
             builtin_safe: false,
             risks: Vec::new(),
+            risk_level: None,
+            words: Vec::new(),
+            opaque: false,
         };
         assert!(matches("npm run *", &u("npm run typecheck")));
         assert!(matches("git push", &u("git push origin main")));
@@ -742,6 +820,89 @@ mod tests {
         );
         assert_eq!(write.parts[0].text, "Write src/a.ts");
         assert_eq!(write.parts[0].outcome, PartOutcome::BuiltinSafe);
+    }
+
+    #[test]
+    fn suggests_a_narrow_pattern_for_each_part() {
+        let suggest = |command: &str| -> Vec<Option<String>> {
+            bash(command, &[], AutoMode::Low)
+                .parts
+                .into_iter()
+                .map(|p| p.suggestion)
+                .collect()
+        };
+        let one = |command: &str| suggest(command).into_iter().next().flatten();
+        assert_eq!(
+            one("git commit -q -m \"x y\"").as_deref(),
+            Some("git commit")
+        );
+        assert_eq!(
+            one("git -C ../.. status --short").as_deref(),
+            Some("git -C ../.. status")
+        );
+        assert_eq!(one("npm run -s lint").as_deref(), Some("npm run -s lint"));
+        assert_eq!(
+            one("npm run lint -- --fix").as_deref(),
+            Some("npm run lint")
+        );
+        assert_eq!(one("pnpm install").as_deref(), Some("pnpm install"));
+        assert_eq!(one("npx tsc --noEmit").as_deref(), Some("npx tsc"));
+        assert_eq!(one("cargo test -p core").as_deref(), Some("cargo test"));
+        assert_eq!(one("node -v").as_deref(), Some("node -v"));
+        assert_eq!(
+            one("curl -s https://example.com/a b c").as_deref(),
+            Some("curl -s https://example.com/a")
+        );
+        assert_eq!(one("bash -c \"rm -rf x\""), None);
+        assert_eq!(one("echo \"$HOME\" a b c").as_deref(), Some("echo"));
+        let write = evaluate(
+            "Write",
+            &json!({ "file_path": "/repo/src/a.ts" }),
+            Some("/repo"),
+            &[],
+            AutoMode::Low,
+        );
+        assert_eq!(
+            write.parts[0].suggestion.as_deref(),
+            Some("Write(src/a.ts)")
+        );
+        // The suggestion covers the part it came from.
+        let v = bash(
+            "git commit -q -m \"x\" && npm run -s lint",
+            &[],
+            AutoMode::Rules,
+        );
+        let rules: Vec<ApprovalRule> = v
+            .parts
+            .iter()
+            .filter_map(|p| p.suggestion.as_deref())
+            .map(|p| rule(RuleKind::Allow, p))
+            .collect();
+        assert!(
+            bash(
+                "git commit -q -m \"x\" && npm run -s lint",
+                &rules,
+                AutoMode::Rules
+            )
+            .auto_allow
+            .is_some(),
+            "{:?} {:?}",
+            rules,
+            bash(
+                "git commit -q -m \"x\" && npm run -s lint",
+                &rules,
+                AutoMode::Rules
+            )
+            .why_not
+        );
+        for p in suggest("ls; cat a; git push origin main; rm -rf build")
+            .into_iter()
+            .flatten()
+        {
+            assert!(pattern_problem(&p).is_none() && p != "*", "{p}");
+        }
+        let push = bash("git push origin main", &[], AutoMode::Low);
+        assert_eq!(push.parts[0].risk_level, Some(RiskLevel::High));
     }
 
     #[test]

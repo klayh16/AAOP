@@ -290,6 +290,7 @@ pub fn run() {
             commands::approvals::project_approval_auto,
             commands::approvals::project_set_approval_auto,
             commands::approvals::approval_rule_test,
+            commands::approvals::approval_rule_preview,
             commands::approvals::approval_decide,
             commands::recovery::checkpoint_list,
             commands::recovery::checkpoint_save,

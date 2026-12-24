@@ -165,3 +165,17 @@ pub async fn approval_rule_test(
         })
         .await?)
 }
+
+/// What a pending request would get with some more rules, before any is added.
+#[tauri::command]
+pub async fn approval_rule_preview(
+    db: State<'_, Db>,
+    approval_id: String,
+    candidates: Option<Vec<approval_rules::RuleCandidate>>,
+) -> Result<approval_rules::RulePreview, ApiError> {
+    Ok(db
+        .call(move |conn| {
+            approval_rules::preview(conn, &approval_id, &candidates.unwrap_or_default())
+        })
+        .await?)
+}

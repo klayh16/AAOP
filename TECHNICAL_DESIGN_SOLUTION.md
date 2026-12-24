@@ -2092,7 +2092,8 @@ Keep command names typed and narrow. Exact names may follow the codebase convent
 - Approval rules (ADR-025):
   - `approval_rules_list(project_id?)`, `approval_rule_add(project_id?, kind, pattern, note)`, `approval_rule_delete(id)`;
   - `project_approval_auto(project_id)`, `project_set_approval_auto(project_id, off|rules|low)`;
-  - `approval_rule_test(project_id?, command)` → the analysis and whether it would be allowed automatically, without running anything. The verdict lists each part (`parts`: text, outcome `asked` / `allowed_by_rule` / `builtin_safe` / `risky` / `not_covered`, and the deciding rule or risk).
+  - `approval_rule_test(project_id?, command)` → the analysis and whether it would be allowed automatically, without running anything. The verdict lists each part (`parts`: text, outcome `asked` / `allowed_by_rule` / `builtin_safe` / `risky` / `not_covered`, the deciding rule or risk, the part's own `riskLevel`, and a `suggestion`: a pattern that covers the part, or none when AAOP never allows it automatically).
+  - `approval_rule_preview(approval_id, candidates[{kind, pattern, allProjects}])` → `{projectId, projectName, mode, verdict, blockingAsk}`: the request read against its project's rules plus the candidates, which are not stored; `blockingAsk` lists the stored always-ask rules it matches. Backs Add rule… on an approval card; rules are then added with `approval_rule_add`.
   - Listed approvals carry `matchedRules`, and their analysis includes Always ask matches.
 - Every listed approval carries `analysis` (`domain/command_analysis.rs`), read from the input when listed:
   - the agent's own `description`;

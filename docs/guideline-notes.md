@@ -359,6 +359,14 @@ Reference: commit `888b79a`.
 - **Limits:**
   - It is a convenience, not a sandbox: `npm run x` runs whatever the project's `x` script does.
   - On the author's own history, Low risk with no rules would have allowed 38 of 166 past requests. Most of the rest used `$(mktemp -d)` or inline scripts.
+- **Add rule… on a pending card** adds rules for that request without opening Settings:
+  - The dialog splits the command into parts, each with a suggested pattern you can edit: the program and its subcommand (`git commit`, `npm run -s lint`, `npx tsc`), a tool with its path (`Write(src/a.ts)`), or a short command as it is (`node -v`). A pattern without `*` already allows more arguments.
+  - **Ticked at first:** parts no rule covers; in "My allow rules" mode also AAOP's safe commands (that mode needs a rule for every part). Never a part with a risk of its own, such as `git push`.
+  - Parts already allowed, already safe in Low risk, or matched by an Always ask rule have no checkbox. Parts AAOP cannot fully read (`bash -c`, inline scripts) say "AAOP never allows this automatically".
+  - **Applies to:** This project (default) or All projects. A request outside any project can only add rules for every project.
+  - **Next time:** a line says whether this exact request would then be allowed automatically, or why it would still ask: high risk, an Always ask rule, or a part still uncovered.
+  - **When a rule would do nothing,** the dialog says so: automatic approval is off for the project (with a link to its settings); or the request matches an Always ask rule, which always wins. That rule is named with a **Remove this rule** button that needs a second click.
+  - **Add rule and allow** stores the rules and allows this request once. **Add rule only** stores them and leaves the request waiting.
 - **Deny** opens a dialog for an optional message to the agent.
 
 ## 9d. Project settings

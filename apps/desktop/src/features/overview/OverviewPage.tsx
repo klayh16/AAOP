@@ -14,6 +14,7 @@ import {
   type DashboardSummary,
 } from "../../lib/api";
 import { ApprovalCard } from "../../components/aaop/ApprovalCard";
+import { AddRuleDialog } from "../approvals/AddRuleDialog";
 import { DenyDialog } from "../approvals/DenyDialog";
 import { useDecide } from "../approvals/useDecide";
 import { useState } from "react";
@@ -214,6 +215,7 @@ function WaitingForYou({ data }: { data: DashboardSummary }) {
   const navigate = useApp((s) => s.navigate);
   const decide = useDecide();
   const [denying, setDenying] = useState<ApprovalListItem | null>(null);
+  const [addingRule, setAddingRule] = useState<ApprovalListItem | null>(null);
   return (
     <section className="flex flex-col gap-3" aria-label="Waiting for you">
       <SectionHead
@@ -238,6 +240,7 @@ function WaitingForYou({ data }: { data: DashboardSummary }) {
             onAllow={() => decide.mutate({ id: a.id, choice: "allow" })}
             onAllowSession={() => decide.mutate({ id: a.id, choice: "allow", scope: "session" })}
             onDeny={() => setDenying(a)}
+            onAddRule={() => setAddingRule(a)}
             onOpenTask={
               a.taskId
                 ? () => navigate({ name: "tasks", taskId: a.taskId ?? "", tab: "all" })
@@ -246,6 +249,13 @@ function WaitingForYou({ data }: { data: DashboardSummary }) {
           />
         ))}
       </div>
+      <AddRuleDialog
+        approval={addingRule}
+        onOpenChange={(o) => {
+          if (!o) setAddingRule(null);
+        }}
+        onAllow={(a) => decide.mutate({ id: a.id, choice: "allow" })}
+      />
       <DenyDialog
         tool={denying?.toolName ?? "tool"}
         open={denying !== null}

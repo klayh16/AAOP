@@ -501,6 +501,10 @@ export interface PartVerdict {
   outcome: PartOutcome;
   rule: string | null;
   risk: string | null;
+  /** The part's own highest risk. */
+  riskLevel?: ApprovalRisk["level"] | null;
+  /** A pattern covering this part; null when AAOP would never allow it automatically. */
+  suggestion?: string | null;
 }
 
 export function listApprovalRules(projectId: string | null): Promise<ApprovalRule[]> {
@@ -526,6 +530,30 @@ export function setApprovalAuto(projectId: string, mode: AutoMode): Promise<Auto
 /** What AAOP would do with a command, without running it. */
 export function testApprovalRule(projectId: string | null, command: string): Promise<RuleVerdict> {
   return invoke<RuleVerdict>("approval_rule_test", { projectId, command });
+}
+
+/** A rule being considered from an approval; nothing is stored. */
+export interface RuleCandidate {
+  kind: RuleKind;
+  pattern: string;
+  allProjects: boolean;
+}
+
+export interface RulePreview {
+  projectId: string | null;
+  projectName: string | null;
+  mode: AutoMode;
+  verdict: RuleVerdict;
+  /** Stored always-ask rules the request matches; allow rules never win over them. */
+  blockingAsk: ApprovalRule[];
+}
+
+/** What a request would get with some more rules, before any is added. */
+export function previewRulesForApproval(
+  approvalId: string,
+  candidates: RuleCandidate[],
+): Promise<RulePreview> {
+  return invoke<RulePreview>("approval_rule_preview", { approvalId, candidates });
 }
 
 export interface ApprovalPage {
