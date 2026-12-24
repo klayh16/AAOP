@@ -356,8 +356,45 @@ Reference: commit `888b79a`.
   - On the author's own history, Low risk with no rules would have allowed 38 of 166 past requests. Most of the rest used `$(mktemp -d)` or inline scripts.
 - **Deny** opens a dialog for an optional message to the agent.
 
+## 9d. Project settings
+
+- **Where:** Projects → a project → **Settings** (on the project header). Four cards, each saving itself: Worktree setup, Verification presets, Observe Claude Code sessions, Approval rules. The project page keeps tasks, worktrees and sessions.
+- **Verification presets:** see section 10. **Approval rules:** see section 9c.
+
+### Worktree setup (ADR-013)
+
+- **Why it exists:** each task runs in its own Git worktree, which holds only tracked files. Anything in `.gitignore` (`.env`, local config, `node_modules`) is missing there, so the app or its tests can fail ("missing DATABASE_URL").
+- **Copy from the project folder:** files copied from the project folder into the worktree before the agent starts.
+  - One **exact file** per line, not a pattern: there is no `*` or glob. `.env` copies only the `.env` at the project root; `.env.local` or `apps/api/.env` each need their own line.
+  - Files only; a folder such as `config/` is refused ("is not a file inside the project").
+  - Paths are **relative to the project root** (`.env`, `config/local.json`, `./x`). Absolute paths and `..` are refused when saving; a symlink leading outside the project is refused when copying.
+  - Each file lands at the same place in the worktree (`apps/api/.env` → `<worktree>/apps/api/.env`), creating folders as needed.
+  - A missing file fails the setup ("does not exist in the project") and blocks the task; it is never skipped silently.
+  - Contents are never shown or logged; the setup log has names and sizes only.
+  - Do not copy `node_modules`; install dependencies with a command instead.
+- **Then run, in order:** an executable and its arguments, for example `npm` + `ci`. No shell: `&&`, quotes and variables do not work.
+- **Time limit per command:** 15 minutes by default (1 s to 60 min). Running over counts as a failed setup.
+- **When it runs:** when a task creates its worktree, on its first launch, before the agent starts. If a step fails, the task is blocked (`worktree_setup_failed`), the agent is not launched, and the log stays on the task.
+- **Editing it after work has started** applies to:
+  1. tasks and plan steps that have not run yet, including steps of later milestones;
+  2. blocked tasks: launching a blocked task again reruns the setup, with the current steps, in its existing worktree (so: fix the setup, then launch again);
+  3. tasks whose worktree was removed: the next launch creates a new worktree and runs the setup.
+  - Tasks that are running or have run keep their worktree; a retry or resume does not rerun the setup.
+- **Tip:** put `npm ci` (and `.env` if the project has one) in the setup. The agent then does not run it itself, and no approval is raised for its network use.
+
+### Observe Claude Code sessions (M6, ADR-019)
+
+- **What it is for:** `claude` sessions you start yourself in a terminal in the project folder, outside AAOP.
+- **Install…** adds hooks to `.claude/settings.local.json` after showing the exact change, and adds that file to `.git/info/exclude` so it is not committed.
+- Once installed, those sessions appear under **Agent sessions** as observed sessions (tool calls, prompts, session end).
+- **Limits:**
+  - AAOP only observes them: it cannot stop, resume or control them, and they do not go through AAOP's Approvals.
+  - When AAOP is closed the hooks do nothing and Claude Code is not slowed down.
+- **Uninstall…** removes only the hooks AAOP added and keeps the rest of the file.
+
 ## 10. Good practice and common pitfalls
 
+- **Set up the worktree early** (Projects → a project → Settings → Worktree setup): copy ignored files such as `.env` and install dependencies before agents start (section 9d).
 - **Add verification presets to the project** (Projects → a project → Settings → Verification presets), for example `npm test`. Without them, steps stop at "Finished without checks", and each one must be accepted by hand from its task before it can be merged.
 - **Automatic drafting runs on Claude Code only.** With Codex or Gemini, write the steps yourself.
 - **Step agents run with `acceptEdits`:** they edit files without asking, and anything else, such as shell commands, goes to Approvals.
