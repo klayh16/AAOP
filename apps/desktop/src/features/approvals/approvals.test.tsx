@@ -161,6 +161,25 @@ describe("approval summary", () => {
     expect(screen.queryByText("high risk")).toBeNull();
     expect(screen.getByLabelText("Summary")).toHaveTextContent("Reads only");
   });
+
+  it("does not call a call that writes inside the project read-only", () => {
+    render(
+      <ApprovalCard
+        approval={approval({
+          analysis: {
+            description: null,
+            actions: ["Writes 13 files: a.ts, b.ts, c.ts and 10 more", "Runs npm run lint"],
+            risks: [],
+            level: "low",
+          },
+        })}
+      />,
+    );
+    const summary = screen.getByLabelText("Summary");
+    expect(summary).not.toHaveTextContent("Reads only");
+    expect(summary).toHaveTextContent("Nothing risky found");
+    expect(summary).toHaveTextContent("Writes 13 files");
+  });
 });
 
 describe("approvals page", () => {

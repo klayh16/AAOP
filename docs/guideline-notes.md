@@ -320,7 +320,11 @@ Reference: commit `888b79a`.
 - **Each card starts with a summary** read by AAOP from the request (no AI, nothing sent anywhere):
   - **The agent says:** the short purpose Claude Code sends with Bash calls.
   - **What it does:** the programs it runs, the files it writes, edits or deletes.
-  - **Risks:** each with a dot, red for high and amber for medium; "Reads only" when none.
+    - Three or more written files fold into one line: "Writes 13 files: a, b, c and 10 more".
+    - At most six lines; when more, the last says "and N more actions". Nothing is dropped silently.
+  - **Risks:** each with a dot, red for high and amber for medium.
+    - None and nothing in "What it does": "Reads only; nothing found that changes files."
+    - None but it writes or runs something: "Nothing risky found: changes stay inside the project." Low risk does not mean read-only; read "What it does".
 - **Risk level comes from the commands themselves:**
   - **High:** deleting files, `git push`, `git reset --hard`, discarding changes, `sudo`, `chmod`, a script downloaded and run, writing outside the project.
   - **Medium:** installing packages, network calls, in-place bulk edits, inline scripts, background processes.

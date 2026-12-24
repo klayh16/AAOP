@@ -22,7 +22,8 @@ pub struct ApprovalAnalysis {
     pub description: Option<String>,
     /// What the call will do, a few short lines.
     pub actions: Vec<String>,
-    /// Where the risk is, highest first. Empty: it only reads.
+    /// Where the risk is, highest first. Empty: nothing risky found (it may still write files
+    /// inside the project; `actions` says what it does).
     pub risks: Vec<Risk>,
     /// The highest risk; `low` when it only reads.
     pub level: RiskLevel,
@@ -125,7 +126,7 @@ pub fn analyze(
         }
         f.actions.insert(0, format!("Runs {runs}"));
     }
-    f.actions.truncate(MAX_ACTIONS);
+    f.actions = summarize_actions(std::mem::take(&mut f.actions));
     f.risks.sort_by_key(|r| std::cmp::Reverse(rank(r.level)));
     let level = f
         .risks
@@ -846,6 +847,53 @@ fn quoted(script: &str) -> Vec<String> {
     out
 }
 
+/// Folds three or more plain writes into one line, then caps the list with an explicit
+/// "and N more actions" so nothing is dropped silently.
+fn summarize_actions(actions: Vec<String>) -> Vec<String> {
+    let writes: Vec<&str> = actions
+        .iter()
+        .filter_map(|a| a.strip_prefix("Writes "))
+        .collect();
+    let mut out: Vec<String> = if writes.len() >= 3 {
+        let shown = writes
+            .iter()
+            .take(3)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let line = if writes.len() > 3 {
+            format!(
+                "Writes {} files: {shown} and {} more",
+                writes.len(),
+                writes.len() - 3
+            )
+        } else {
+            format!("Writes {} files: {shown}", writes.len())
+        };
+        let mut placed = false;
+        let mut v = Vec::new();
+        for a in &actions {
+            if a.starts_with("Writes ") {
+                if !placed {
+                    v.push(line.clone());
+                    placed = true;
+                }
+            } else {
+                v.push(a.clone());
+            }
+        }
+        v
+    } else {
+        actions
+    };
+    if out.len() > MAX_ACTIONS {
+        let hidden = out.len() - (MAX_ACTIONS - 1);
+        out.truncate(MAX_ACTIONS - 1);
+        out.push(format!("and {hidden} more actions"));
+    }
+    out
+}
+
 /// `a, b and 3 more`.
 fn shorten(items: &[&str], cwd: &str) -> String {
     if items.is_empty() {
@@ -1109,6 +1157,69 @@ mod tests {
             bash("curl -s https://example.invalid/x.json").level,
             RiskLevel::Medium
         );
+    }
+
+    #[test]
+    fn many_writes_fold_into_one_line() {
+        let files = [
+            "i18n/vi.json",
+            "i18n/en.json",
+            "schedule.ts",
+            "completeMaintenance.ts",
+            "planForm.ts",
+            "useIntervalLabel.ts",
+            "components/UnitChips.tsx",
+            "components/PlanForm.tsx",
+            "components/PlanCard.tsx",
+            "components/MarkDoneModal.tsx",
+            "components/MaintenanceHistory.tsx",
+            "screens/MaintenancePlanFormScreen.tsx",
+            "sections/MaintenanceSection.tsx",
+        ];
+        let mut cmd =
+            String::from("cd src/features/maintenance && mkdir -p components __tests__\n");
+        for f in files {
+            cmd.push_str(&format!("cat > {f} <<'E'\nexport const x = 1;\nE\n"));
+        }
+        cmd.push_str("cd - >/dev/null; node -v; npm run -s typecheck; npm run -s lint");
+        let a = bash(&cmd);
+        let writes: Vec<_> = a
+            .actions
+            .iter()
+            .filter(|x| x.starts_with("Writes"))
+            .collect();
+        assert_eq!(writes.len(), 1, "{a:?}");
+        assert!(
+            writes[0].starts_with("Writes 13 files: ") && writes[0].ends_with("and 10 more"),
+            "{a:?}"
+        );
+        assert!(
+            a.actions
+                .iter()
+                .any(|x| x.starts_with("Runs ") && x.contains("lint")),
+            "{a:?}"
+        );
+        assert!(
+            a.actions.iter().any(|x| x.starts_with("Creates folders")),
+            "{a:?}"
+        );
+        assert!(a.risks.is_empty(), "{a:?}");
+        assert_eq!(a.level, RiskLevel::Low);
+
+        let two = bash("echo a > a.txt; echo b > b.txt");
+        assert_eq!(two.actions, vec!["Writes a.txt", "Writes b.txt"]);
+    }
+
+    #[test]
+    fn long_action_lists_say_how_many_are_hidden() {
+        let out = summarize_actions(
+            (1..=9)
+                .map(|i| format!("Edits f{i} (sed script)"))
+                .collect(),
+        );
+        assert_eq!(out.len(), MAX_ACTIONS);
+        assert_eq!(out.last().map(String::as_str), Some("and 4 more actions"));
+        assert_eq!(summarize_actions(vec!["Runs x".into()]), vec!["Runs x"]);
     }
 
     #[test]
