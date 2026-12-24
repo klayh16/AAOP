@@ -613,7 +613,7 @@ fn simple_command(seg: &Segment, cwd: &str, f: &mut Findings) {
                 );
             }
         }
-        "git" => git(&args, f),
+        "git" => git(&args, cwd, f),
         "chmod" | "chown" | "chgrp" => {
             f.action(format!("Changes permissions ({prog})"));
             f.risk(
@@ -859,10 +859,73 @@ fn shorten(items: &[&str], cwd: &str) -> String {
     }
 }
 
-fn git(args: &[&str], f: &mut Findings) {
-    let Some(sub) = args.iter().copied().find(|a| !a.starts_with('-')) else {
+/// Git options that come before the subcommand and take the next word as their value.
+const GIT_GLOBAL_WITH_VALUE: &[&str] = &[
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--config-env",
+];
+
+/// The position and name of git's subcommand, skipping global options and their values
+/// (`git -C ../.. status` is `status`, not `../..`).
+pub(crate) fn git_subcommand<'a>(args: &[&'a str]) -> Option<(usize, &'a str)> {
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        if GIT_GLOBAL_WITH_VALUE.contains(word) {
+            i += 2;
+        } else if word.starts_with('-') {
+            i += 1;
+        } else {
+            return Some((i, word));
+        }
+    }
+    None
+}
+
+/// Folders git is pointed at with `-C`, `--git-dir` or `--work-tree`.
+fn git_folders<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let end = git_subcommand(args).map_or(args.len(), |(i, _)| i);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < end {
+        let word = args[i];
+        if matches!(word, "-C" | "--git-dir" | "--work-tree") {
+            if let Some(value) = args.get(i + 1) {
+                out.push(*value);
+            }
+            i += 2;
+            continue;
+        }
+        for prefix in ["--git-dir=", "--work-tree="] {
+            if let Some(value) = word.strip_prefix(prefix) {
+                out.push(value);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn git(args: &[&str], cwd: &str, f: &mut Findings) {
+    let Some((at, sub)) = git_subcommand(args) else {
         return;
     };
+    for folder in git_folders(args) {
+        let absolute = folder.starts_with('/') || folder.starts_with('~');
+        let inside = !cwd.is_empty() && (folder == cwd || folder.starts_with(&format!("{cwd}/")));
+        if absolute && !folder.contains('$') && !inside && !is_temporary(folder) {
+            f.risk(
+                RiskLevel::Medium,
+                format!("Runs git in another folder: {folder}"),
+            );
+        }
+    }
+    // Only what follows the subcommand: a global option's value is not a flag of it.
+    let args = &args[at + 1..];
     let force = args
         .iter()
         .any(|a| *a == "--force" || *a == "-f" || a.starts_with("--force-with-lease") || *a == "+");
@@ -1130,5 +1193,46 @@ mod tests {
             "{:?}",
             a.actions
         );
+    }
+
+    #[test]
+    fn git_global_options_are_not_the_subcommand() {
+        let status = bash("cd node_modules/expo-notifications; git -C ../.. status --short | head");
+        assert!(status.actions.is_empty(), "{:?}", status.actions);
+        assert!(status.risks.is_empty(), "{:?}", status.risks);
+        assert_eq!(status.level, RiskLevel::Low);
+
+        let push = bash("git -C repo push origin main");
+        assert!(push.actions.iter().any(|a| a.contains("git push")));
+        assert_eq!(push.level, RiskLevel::High);
+
+        for read in [
+            "git -c core.pager=cat log",
+            "git --git-dir=.git --work-tree=. diff",
+            "git --no-pager show HEAD",
+        ] {
+            let a = bash(read);
+            assert!(a.actions.is_empty() && a.risks.is_empty(), "{read}: {a:?}");
+        }
+
+        let reset = bash("git -C x reset --hard");
+        assert_eq!(reset.level, RiskLevel::High);
+        // A global option's value is not a flag of the subcommand.
+        assert!(bash("git -c x=-f status").risks.is_empty());
+
+        let elsewhere = bash("git -C /other/repo status");
+        assert!(
+            elsewhere
+                .risks
+                .iter()
+                .any(|r| r.level == RiskLevel::Medium && r.text.contains("another folder")),
+            "{elsewhere:?}"
+        );
+        assert!(bash("git -C /repo/sub status").risks.is_empty());
+        assert_eq!(
+            git_subcommand(&["-C", "a", "-c", "k=v", "--bare", "log"]),
+            Some((5, "log"))
+        );
+        assert_eq!(git_subcommand(&["-C", "a"]), None);
     }
 }

@@ -219,14 +219,19 @@ fn builtin_safe(words: &[String]) -> bool {
             && prog != "awk"
             && !matches!(prog, "source" | "." | "env" | "set" | "export" | "read");
     }
-    let sub = words.iter().skip(1).find(|w| !w.starts_with('-'));
+    let rest: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
+    let sub = if prog == "git" {
+        crate::domain::command_analysis::git_subcommand(&rest).map(|(_, s)| s)
+    } else {
+        rest.iter().copied().find(|w| !w.starts_with('-'))
+    };
     if prog == "python" || prog == "python3" {
         return words.get(1).map(String::as_str) == Some("-m")
             && words.get(2).map(String::as_str) == Some("pytest");
     }
     SAFE_SUBCOMMANDS
         .iter()
-        .any(|(p, subs)| *p == prog && sub.is_some_and(|s| subs.contains(&s.as_str())))
+        .any(|(p, subs)| *p == prog && sub.is_some_and(|s| subs.contains(&s)))
 }
 
 /// Programs that run other code or hide what runs.
@@ -737,5 +742,35 @@ mod tests {
         );
         assert_eq!(write.parts[0].text, "Write src/a.ts");
         assert_eq!(write.parts[0].outcome, PartOutcome::BuiltinSafe);
+    }
+
+    #[test]
+    fn git_with_global_options_is_read_by_its_subcommand() {
+        let v = evaluate(
+            "Bash",
+            &json!({ "command": "git -C ../.. status --short" }),
+            Some("/repo"),
+            &[],
+            AutoMode::Low,
+        );
+        assert_eq!(v.parts[0].outcome, PartOutcome::BuiltinSafe);
+        assert!(v.auto_allow.is_some(), "{v:?}");
+        let push = evaluate(
+            "Bash",
+            &json!({ "command": "git -C repo push" }),
+            Some("/repo"),
+            &[rule(RuleKind::Allow, "git *")],
+            AutoMode::Low,
+        );
+        assert!(push.auto_allow.is_none());
+        let other = evaluate(
+            "Bash",
+            &json!({ "command": "git -C /other status" }),
+            Some("/repo"),
+            &[],
+            AutoMode::Low,
+        );
+        assert_eq!(other.parts[0].outcome, PartOutcome::Risky);
+        assert!(other.auto_allow.is_none());
     }
 }

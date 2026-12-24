@@ -350,6 +350,7 @@ Reference: commit `888b79a`.
   - high risk;
   - an Always ask match;
   - commands AAOP cannot fully read: `$(…)`, backticks, `eval`, `sudo`, `xargs`, a shell, inline scripts, `find -exec`.
+- **Git global options are understood:** `git -C ../.. status`, `git -c k=v log` and `git --git-dir=… diff` are read by their subcommand (`status`, `log`, `diff`), so they count as safe reads and `git -C repo push` is still high risk. Pointing git at an absolute folder outside the project (`git -C /other/repo …`) adds a medium risk, "Runs git in another folder", so it is never allowed automatically without a rule.
 - **Try a command** shows what AAOP would do with a command, without running it, and how it read each part: "Always ask: rule", "Allow: rule", "Safe built-in (counts in Low risk)", "Risky on its own", or "No rule matches". After a try, typing a pattern shows which parts of that command it would match.
 - **Limits:**
   - It is a convenience, not a sandbox: `npm run x` runs whatever the project's `x` script does.
