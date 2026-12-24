@@ -75,7 +75,7 @@ function Page({ route }: { route: Route }) {
     case "activity":
       return <ActivityPage />;
     case "projects":
-      return <ProjectsPage projectId={route.projectId} />;
+      return <ProjectsPage projectId={route.projectId} view={route.view} />;
     case "settings":
       return <SettingsPage />;
   }

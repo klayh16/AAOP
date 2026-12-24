@@ -11,9 +11,12 @@ import {
   listApprovalRules,
   setApprovalAuto,
   testApprovalRule,
+  type ApprovalRule,
   type AutoMode,
+  type PartVerdict,
   type RuleKind,
 } from "../../lib/api";
+import { patternMatchesPart, patternProblem } from "../../lib/rulePattern";
 
 const MODES: { value: AutoMode; label: string; help: string }[] = [
   { value: "off", label: "Off", help: "Every request waits for you." },
@@ -29,7 +32,20 @@ const MODES: { value: AutoMode; label: string; help: string }[] = [
   },
 ];
 
-const KIND_LABEL: Record<RuleKind, string> = { ask: "Always ask", allow: "Allow" };
+const GROUPS: { kind: RuleKind; title: string; help: string; empty: string }[] = [
+  {
+    kind: "ask",
+    title: "Always ask",
+    help: "Matching commands count as high risk and always wait for you.",
+    empty: "No always-ask rules.",
+  },
+  {
+    kind: "allow",
+    title: "Allow",
+    help: "Matching parts pass when automatic approval is on (never when high risk).",
+    empty: "No allow rules.",
+  },
+];
 
 /**
  * Approval rules for every project (`projectId` null) or one project, with the project's
@@ -37,8 +53,10 @@ const KIND_LABEL: Record<RuleKind, string> = { ask: "Always ask", allow: "Allow"
  */
 export function ApprovalRulesCard({ projectId }: { projectId: string | null }) {
   const client = useQueryClient();
-  const rulesKey = ["approval-rules", projectId] as const;
-  const rules = useQuery({ queryKey: rulesKey, queryFn: () => listApprovalRules(projectId) });
+  const rules = useQuery({
+    queryKey: ["approval-rules", projectId],
+    queryFn: () => listApprovalRules(projectId),
+  });
   const ruleList = Array.isArray(rules.data) ? rules.data : [];
   const mode = useQuery({
     queryKey: ["approval-auto", projectId],
@@ -50,23 +68,6 @@ export function ApprovalRulesCard({ projectId }: { projectId: string | null }) {
     void client.invalidateQueries({ queryKey: ["approval-auto"] });
     void client.invalidateQueries({ queryKey: ["approvals"] });
   };
-  const [kind, setKind] = useState<RuleKind>("ask");
-  const [pattern, setPattern] = useState("");
-  const [note, setNote] = useState("");
-  const add = useMutation({
-    mutationFn: () => addApprovalRule(projectId, kind, pattern, note.trim() || null),
-    meta: { success: "Rule added" },
-    onSuccess: () => {
-      setPattern("");
-      setNote("");
-    },
-    onSettled: invalidate,
-  });
-  const remove = useMutation({
-    mutationFn: (id: string) => deleteApprovalRule(id),
-    meta: { success: "Rule removed" },
-    onSettled: invalidate,
-  });
   const setMode = useMutation({
     mutationFn: (m: AutoMode) => setApprovalAuto(projectId ?? "", m),
     meta: { success: "Automatic approval updated" },
@@ -74,17 +75,15 @@ export function ApprovalRulesCard({ projectId }: { projectId: string | null }) {
   });
   const [tryText, setTryText] = useState("");
   const trial = useMutation({ mutationFn: () => testApprovalRule(projectId, tryText) });
-  const scope = projectId ? "this project" : "every project";
+  const tried = trial.data;
   const uid = useId();
-  const [openNote, setOpenNote] = useState<string | null>(null);
   const current = MODES.find((m) => m.value === mode.data);
   return (
     <section className="ao-card" aria-label="Approval rules">
       <div className="flex flex-col gap-1">
         <h2 className="heading m-0">Approval rules</h2>
         <p className="ao-prose small m-0 text-ink-muted">
-          Rules for {scope}. <b>Always ask</b> marks matching commands high risk; they always wait
-          for you. <b>Allow</b> lets matching commands through when automatic approval is on.
+          Rules for {projectId ? "this project" : "every project"}.
           {projectId ? " Rules for every project (in Settings) apply here too." : ""}
         </p>
       </div>
@@ -106,123 +105,29 @@ export function ApprovalRulesCard({ projectId }: { projectId: string | null }) {
             pipe into a shell), are never allowed automatically. This is a convenience, not a
             sandbox.
           </p>
+          {setMode.error ? (
+            <p role="alert" className="small m-0 text-failed">
+              {describeError(setMode.error)}
+            </p>
+          ) : null}
         </div>
       ) : null}
 
-      <div className="flex flex-col gap-1">
-        <span className="label text-ink-muted">Rules</span>
-        <QueryState query={rules} what="rules" />
-        {rules.data && ruleList.length === 0 ? (
-          <p className="small m-0 text-ink-faint">No rules yet.</p>
-        ) : null}
-        {ruleList.length > 0 ? (
-          <ul className="ao-rule-list" aria-label="Rules">
-            {ruleList.map((r) => {
-              const open = openNote === r.id;
-              return (
-                <li key={r.id} className="ao-rule-row">
-                  <span className="ao-rule-kind">
-                    <span className={r.kind === "ask" ? "ao-chip ao-chip-danger" : "ao-chip"}>
-                      {KIND_LABEL[r.kind]}
-                    </span>
-                  </span>
-                  <code className="ao-rule-pattern" title={r.pattern}>
-                    {r.pattern}
-                  </code>
-                  {r.note ? (
-                    <span
-                      role="button"
-                      tabIndex={0}
-                      className="ao-rule-note"
-                      data-open={open}
-                      aria-expanded={open}
-                      title={open ? "Show less" : "Show the whole note"}
-                      onClick={() => setOpenNote(open ? null : r.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setOpenNote(open ? null : r.id);
-                        }
-                      }}
-                    >
-                      {r.note}
-                    </span>
-                  ) : (
-                    <span className="ao-rule-spacer" />
-                  )}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`Remove rule ${r.pattern}`}
-                    disabled={remove.isPending}
-                    onClick={() => remove.mutate(r.id)}
-                  >
-                    Remove
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
-      </div>
+      <QueryState query={rules} what="rules" />
+      {GROUPS.map((g) => (
+        <RuleGroup
+          key={g.kind}
+          group={g}
+          projectId={projectId}
+          rules={ruleList
+            .filter((r) => r.kind === g.kind)
+            .sort((a, b) => a.pattern.localeCompare(b.pattern))}
+          parts={tried?.parts ?? null}
+          onChanged={invalidate}
+        />
+      ))}
 
-      <form
-        className="ao-rule-form"
-        aria-label="Add a rule"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (pattern.trim()) add.mutate();
-        }}
-      >
-        <label htmlFor={`${uid}-kind`} className="label text-ink-muted">
-          Kind
-        </label>
-        <label htmlFor={`${uid}-pattern`} className="label text-ink-muted">
-          Pattern
-        </label>
-        <label htmlFor={`${uid}-note`} className="label text-ink-muted">
-          Note (optional)
-        </label>
-        <span />
-        <select
-          id={`${uid}-kind`}
-          className="ao-field"
-          value={kind}
-          onChange={(e) => setKind(e.target.value as RuleKind)}
-        >
-          <option value="ask">Always ask</option>
-          <option value="allow">Allow</option>
-        </select>
-        <input
-          id={`${uid}-pattern`}
-          className="ao-field mono-small"
-          placeholder="e.g. git push*"
-          value={pattern}
-          onChange={(e) => setPattern(e.target.value)}
-        />
-        <input
-          id={`${uid}-note`}
-          className="ao-field"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-        />
-        <Button type="submit" variant="primary" disabled={!pattern.trim() || add.isPending}>
-          Add rule
-        </Button>
-      </form>
-      <p className="ao-prose small m-0 text-ink-faint">
-        Each part of a command is matched on its own:{" "}
-        <code className="ao-inline-code">npm run *</code> starts with,{" "}
-        <code className="ao-inline-code">*production*</code> anywhere,{" "}
-        <code className="ao-inline-code">git push</code> the command with any arguments, or a tool:{" "}
-        <code className="ao-inline-code">Write</code>,{" "}
-        <code className="ao-inline-code">Edit(src/**)</code>.
-      </p>
-      {add.error || remove.error || setMode.error ? (
-        <p role="alert" className="small m-0 text-failed">
-          {describeError(add.error ?? remove.error ?? setMode.error)}
-        </p>
-      ) : null}
+      <PatternHelp />
 
       <form
         className="flex flex-col gap-1"
@@ -239,7 +144,7 @@ export function ApprovalRulesCard({ projectId }: { projectId: string | null }) {
             id={`${uid}-try`}
             className="ao-field mono-small"
             rows={2}
-            placeholder="npm run typecheck && git push origin main"
+            placeholder="npm ci && npm run typecheck && git push origin main"
             value={tryText}
             onChange={(e) => setTryText(e.target.value)}
           />
@@ -248,20 +153,28 @@ export function ApprovalRulesCard({ projectId }: { projectId: string | null }) {
           </Button>
         </div>
       </form>
-      {trial.data ? (
+      {tried ? (
         <div className="flex flex-col gap-2" aria-label="Result">
           <p className="body m-0">
-            {trial.data.autoAllow ? (
-              <span className="text-success">Allowed automatically: {trial.data.autoAllow}.</span>
+            {tried.autoAllow ? (
+              <span className="text-success">Allowed automatically: {tried.autoAllow}.</span>
             ) : (
-              <span>Waits for you: {trial.data.whyNot}.</span>
+              <span>Waits for you: {tried.whyNot}.</span>
             )}
           </p>
-          <ApprovalSummary
-            approval={{
-              analysis: trial.data.analysis,
-            }}
-          />
+          {tried.parts.length > 0 ? (
+            <ul className="ao-part-list" aria-label="Parts">
+              {tried.parts.map((p, i) => (
+                <li key={i} className="ao-part-row">
+                  <code className="ao-part-text" title={p.text}>
+                    {p.text}
+                  </code>
+                  <PartLabel part={p} />
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <ApprovalSummary approval={{ analysis: tried.analysis }} />
         </div>
       ) : null}
       {trial.error ? (
@@ -270,5 +183,271 @@ export function ApprovalRulesCard({ projectId }: { projectId: string | null }) {
         </p>
       ) : null}
     </section>
+  );
+}
+
+function PartLabel({ part }: { part: PartVerdict }) {
+  switch (part.outcome) {
+    case "asked":
+      return (
+        <span className="ao-part-label ao-part-asked">
+          Always ask: <code>{part.rule}</code>
+        </span>
+      );
+    case "allowed_by_rule":
+      return (
+        <span className="ao-part-label ao-part-allowed">
+          Allow: <code>{part.rule}</code>
+        </span>
+      );
+    case "builtin_safe":
+      return <span className="ao-part-label">Safe built-in (counts in Low risk)</span>;
+    case "risky":
+      return (
+        <span className="ao-part-label ao-part-warn">
+          Risky on its own{part.risk ? ` (${part.risk})` : ""}: needs an allow rule
+        </span>
+      );
+    case "not_covered":
+      return <span className="ao-part-label ao-part-warn">No rule matches</span>;
+  }
+}
+
+function RuleGroup({
+  group,
+  projectId,
+  rules,
+  parts,
+  onChanged,
+}: {
+  group: (typeof GROUPS)[number];
+  projectId: string | null;
+  rules: ApprovalRule[];
+  parts: PartVerdict[] | null;
+  onChanged: () => void;
+}) {
+  const uid = useId();
+  const [pattern, setPattern] = useState("");
+  const [note, setNote] = useState("");
+  const [openNote, setOpenNote] = useState<string | null>(null);
+  const add = useMutation({
+    mutationFn: () => addApprovalRule(projectId, group.kind, pattern.trim(), note.trim() || null),
+    meta: { success: "Rule added" },
+    onSuccess: () => {
+      setPattern("");
+      setNote("");
+    },
+    onSettled: onChanged,
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => deleteApprovalRule(id),
+    meta: { success: "Rule removed" },
+    onSettled: onChanged,
+  });
+  const problem = patternProblem(pattern);
+  const hits =
+    parts && pattern.trim() ? parts.filter((p) => patternMatchesPart(pattern, p.text)) : null;
+  const danger = group.kind === "ask";
+  return (
+    <section className="flex flex-col gap-1" aria-label={`${group.title} rules`}>
+      <h3 className={danger ? "ao-rule-group-title ao-text-danger" : "ao-rule-group-title"}>
+        {group.title} <span className="ao-rule-group-count">· {rules.length}</span>
+      </h3>
+      <p className="ao-prose small m-0 text-ink-faint">{group.help}</p>
+      {rules.length === 0 ? (
+        <p className="small m-0 py-1 text-ink-faint">{group.empty}</p>
+      ) : (
+        <ul className="ao-rule-list">
+          {rules.map((r) => {
+            const open = openNote === r.id;
+            return (
+              <li key={r.id} className="ao-rule-row">
+                <code className="ao-rule-pattern" title={r.pattern}>
+                  {r.pattern}
+                </code>
+                {r.note ? (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    className="ao-rule-note"
+                    data-open={open}
+                    aria-expanded={open}
+                    title={open ? "Show less" : "Show the whole note"}
+                    onClick={() => setOpenNote(open ? null : r.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setOpenNote(open ? null : r.id);
+                      }
+                    }}
+                  >
+                    {r.note}
+                  </span>
+                ) : (
+                  <span className="ao-rule-spacer" />
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={`Remove rule ${r.pattern}`}
+                  disabled={remove.isPending}
+                  onClick={() => remove.mutate(r.id)}
+                >
+                  Remove
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <form
+        className="ao-rule-form"
+        aria-label={`Add an ${group.title.toLowerCase()} rule`}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (pattern.trim() && !problem) add.mutate();
+        }}
+      >
+        <label htmlFor={`${uid}-pattern`} className="label text-ink-muted">
+          Pattern
+        </label>
+        <label htmlFor={`${uid}-note`} className="label text-ink-muted">
+          Note (optional)
+        </label>
+        <span />
+        <input
+          id={`${uid}-pattern`}
+          className="ao-field mono-small"
+          placeholder={danger ? "e.g. git push" : "e.g. npm run *"}
+          aria-invalid={problem ? true : undefined}
+          value={pattern}
+          onChange={(e) => setPattern(e.target.value)}
+        />
+        <input
+          id={`${uid}-note`}
+          className="ao-field"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+        />
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={!pattern.trim() || problem !== null || add.isPending}
+        >
+          Add
+        </Button>
+      </form>
+      {problem ? (
+        <p role="alert" className="small m-0 text-failed">
+          {problem}
+        </p>
+      ) : hits ? (
+        <p className="small m-0 text-ink-muted" aria-live="polite">
+          {hits.length > 0 ? (
+            <>
+              Matches in the command below:{" "}
+              {hits.map((h, i) => (
+                <span key={i}>
+                  {i > 0 ? ", " : ""}
+                  <code className="ao-inline-code">{h.text}</code>
+                </span>
+              ))}
+            </>
+          ) : (
+            "Matches no part of the command below."
+          )}
+        </p>
+      ) : null}
+      {add.error || remove.error ? (
+        <p role="alert" className="small m-0 text-failed">
+          {describeError(add.error ?? remove.error)}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+const EXAMPLES: { pattern: string; rule: string; yes: string; no: string }[] = [
+  {
+    pattern: "git push",
+    rule: "The command, alone or with any arguments",
+    yes: "git push origin main",
+    no: "git pushx · echo git push",
+  },
+  {
+    pattern: "npm run *",
+    rule: "* is any text; the whole part must fit",
+    yes: "npm run lint",
+    no: "npx npm run lint",
+  },
+  {
+    pattern: "*production*",
+    rule: "The text anywhere in the part",
+    yes: "deploy --env production",
+    no: "deploy --env staging",
+  },
+  {
+    pattern: "Write(src/*)",
+    rule: "A tool, with a path from the worktree root",
+    yes: "Write src/a/b.ts",
+    no: "Write docs/a.md",
+  },
+];
+
+function PatternHelp() {
+  return (
+    <details className="ao-rule-help">
+      <summary>How patterns match</summary>
+      <div className="flex flex-col gap-2 pt-2">
+        <p className="ao-prose small m-0 text-ink-muted">
+          A command is split at <code className="ao-inline-code">&&</code>,{" "}
+          <code className="ao-inline-code">||</code>, <code className="ao-inline-code">;</code>,{" "}
+          <code className="ao-inline-code">|</code> and new lines. Each part is matched on its own,
+          after dropping a leading <code className="ao-inline-code">VAR=value</code> and
+          redirections such as <code className="ao-inline-code">&gt; out.log</code>. Case does not
+          matter.
+        </p>
+        <table className="ao-table">
+          <thead>
+            <tr>
+              <th>Pattern</th>
+              <th>Rule</th>
+              <th>Matches</th>
+              <th>Doesn&apos;t match</th>
+            </tr>
+          </thead>
+          <tbody>
+            {EXAMPLES.map((e) => (
+              <tr key={e.pattern}>
+                <td>
+                  <code className="mono-small">{e.pattern}</code>
+                </td>
+                <td className="small">{e.rule}</td>
+                <td>
+                  <code className="mono-small">{e.yes}</code>
+                </td>
+                <td>
+                  <code className="mono-small text-ink-faint">{e.no}</code>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <ul className="ao-prose small m-0 flex list-disc flex-col gap-1 pl-5 text-ink-muted">
+          <li>
+            <code className="ao-inline-code">*</code> also matches{" "}
+            <code className="ao-inline-code">/</code>, so{" "}
+            <code className="ao-inline-code">src/**</code> is the same as{" "}
+            <code className="ao-inline-code">src/*</code>.
+          </li>
+          <li>
+            Prefer <code className="ao-inline-code">git push</code> to{" "}
+            <code className="ao-inline-code">git push*</code>: the star also matches{" "}
+            <code className="ao-inline-code">git pushx</code>.
+          </li>
+          <li>There are no regular expressions; * is the only wildcard.</li>
+        </ul>
+      </div>
+    </details>
   );
 }

@@ -9,14 +9,20 @@ import { StatusBadge } from "../../components/aaop/Status";
 import { addProject, describeError, type Project } from "../../lib/api";
 import { homePath } from "../../lib/format";
 import { useProjects, useSessions, useTasks } from "../../lib/queries";
-import { ObservationCard } from "./ObservationCard";
-import { ApprovalRulesCard } from "../approvals/ApprovalRulesCard";
-import { VerificationPresets } from "./VerificationPresets";
-import { WorktreeSetupCard } from "./WorktreeSetupCard";
+import { ProjectSettingsPage } from "./ProjectSettingsPage";
 
-export function ProjectsPage({ projectId }: { projectId: string | undefined }) {
+export function ProjectsPage({
+  projectId,
+  view,
+}: {
+  projectId: string | undefined;
+  view?: "settings" | undefined;
+}) {
   const projects = useProjects();
   const project = projects.data?.find((p) => p.id === projectId);
+  if (projectId && project && view === "settings") {
+    return <ProjectSettingsPage key={project.id} project={project} />;
+  }
   if (projectId && project) return <ProjectDetail project={project} />;
   return <ProjectList />;
 }
@@ -126,6 +132,11 @@ function ProjectDetail({ project }: { project: Project }) {
         </span>
         <Spacer />
         <Button
+          onClick={() => navigate({ name: "projects", projectId: project.id, view: "settings" })}
+        >
+          Settings
+        </Button>
+        <Button
           variant="primary"
           kbd="C"
           onClick={() => navigate({ name: "task-new", projectId: project.id })}
@@ -134,24 +145,18 @@ function ProjectDetail({ project }: { project: Project }) {
         </Button>
       </PageHeader>
       <div className="min-h-0 flex-1 overflow-auto">
-        <div
-          className="grid max-w-[1180px] items-start gap-6 p-6"
-          style={{ gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)" }}
-        >
-          {project.isGit ? (
-            <WorktreeSetupCard project={project} />
-          ) : (
+        <div className="flex max-w-[1180px] flex-col gap-6 p-6">
+          {project.isGit ? null : (
             <section className="ao-card" aria-label="Isolation">
               <h2 className="heading m-0">No worktrees</h2>
-              <p className="small m-0 text-ink-muted">
+              <p className="ao-prose small m-0 text-ink-muted">
                 This folder is not a Git repository, so sessions cannot be isolated from each other.
                 AAOP runs them in place and allows only one at a time. Turn it into a Git repository
                 to run tasks side by side.
               </p>
             </section>
           )}
-          <ObservationCard project={project} />
-          <section className="col-span-full flex min-w-0 flex-col gap-2">
+          <section className="flex min-w-0 flex-col gap-2">
             <SectionHead title="Tasks" meta={tasks.data?.length ?? ""} />
             {tasks.data && tasks.data.length === 0 ? (
               <EmptyState title="No tasks in this project" />
@@ -167,12 +172,8 @@ function ProjectDetail({ project }: { project: Project }) {
               </ListBox>
             )}
           </section>
-          <VerificationPresets projectId={project.id} />
-          <div className="col-span-full">
-            <ApprovalRulesCard key={project.id} projectId={project.id} />
-          </div>
           {project.isGit ? (
-            <section aria-label="Worktrees" className="col-span-full flex flex-col gap-2">
+            <section aria-label="Worktrees" className="flex flex-col gap-2">
               <SectionHead
                 title="Worktrees"
                 meta={`${worktrees.filter((t) => !t.worktreeRemovedAt).length} · removing one never deletes its branch; uncommitted changes need a second confirmation`}
@@ -222,7 +223,7 @@ function ProjectDetail({ project }: { project: Project }) {
               )}
             </section>
           ) : null}
-          <section className="col-span-full flex flex-col gap-2">
+          <section className="flex flex-col gap-2">
             <SectionHead title="Sessions" meta={sessions.data?.length ?? ""} />
             {sessions.data && sessions.data.length === 0 ? (
               <p className="small m-0 text-ink-faint">No sessions yet.</p>

@@ -9,7 +9,7 @@ export type Route =
   | { name: "plans"; planId?: string; view?: "settings" | undefined }
   | { name: "sessions"; sessionId?: string; tab?: SessionListTab }
   | { name: "activity" }
-  | { name: "projects"; projectId?: string }
+  | { name: "projects"; projectId?: string; view?: "settings" | undefined }
   | { name: "settings" };
 
 export type TaskListTab = "active" | "attention" | "done" | "all";

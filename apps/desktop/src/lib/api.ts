@@ -490,6 +490,17 @@ export interface RuleVerdict {
   matched: MatchedRule[];
   autoAllow: string | null;
   whyNot: string | null;
+  parts: PartVerdict[];
+}
+
+export type PartOutcome = "asked" | "allowed_by_rule" | "builtin_safe" | "risky" | "not_covered";
+
+/** One part of a request (`npm run typecheck`, `Write src/a.ts`) and how AAOP read it. */
+export interface PartVerdict {
+  text: string;
+  outcome: PartOutcome;
+  rule: string | null;
+  risk: string | null;
 }
 
 export function listApprovalRules(projectId: string | null): Promise<ApprovalRule[]> {

@@ -62,6 +62,35 @@ pub struct RuleVerdict {
     pub auto_allow: Option<String>,
     /// Why it is not, otherwise.
     pub why_not: Option<String>,
+    /// How each part of the request was read, in order.
+    pub parts: Vec<PartVerdict>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartOutcome {
+    /// Matches an always-ask rule.
+    Asked,
+    /// Matches an allow rule.
+    AllowedByRule,
+    /// AAOP knows it as safe and it has no risk of its own (counts in `low` mode).
+    BuiltinSafe,
+    /// A command AAOP knows, but with a risk of its own; it needs an allow rule.
+    Risky,
+    /// No rule covers it and AAOP does not know it as safe.
+    NotCovered,
+}
+
+/// One part of a request (`npm run typecheck`, or `Write src/a.ts`) and how it was read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartVerdict {
+    pub text: String,
+    pub outcome: PartOutcome,
+    /// The rule that decided it, for `asked` and `allowed_by_rule`.
+    pub rule: Option<String>,
+    /// The part's own first risk, for `risky`.
+    pub risk: Option<String>,
 }
 
 /// What a rule is matched against: one simple command (`npm run typecheck`) or a tool call
@@ -459,11 +488,45 @@ pub fn evaluate(
             (Some(reason), None)
         }
     };
+    let parts = units
+        .iter()
+        .map(|u| {
+            let text = match (&u.path, u.tool.as_str()) {
+                (_, "bash") => u.text.clone(),
+                (Some(path), _) => format!("{} {path}", tool_name),
+                (None, _) => tool_name.to_owned(),
+            };
+            let first = |kind: RuleKind| {
+                rules
+                    .iter()
+                    .find(|r| r.kind == kind && matches(&r.pattern, u))
+                    .map(|r| r.pattern.trim().to_owned())
+            };
+            let (outcome, rule, risk) = if let Some(rule) = first(RuleKind::Ask) {
+                (PartOutcome::Asked, Some(rule), None)
+            } else if let Some(rule) = first(RuleKind::Allow) {
+                (PartOutcome::AllowedByRule, Some(rule), None)
+            } else if u.builtin_safe && u.risks.is_empty() {
+                (PartOutcome::BuiltinSafe, None, None)
+            } else if u.builtin_safe {
+                (PartOutcome::Risky, None, u.risks.first().cloned())
+            } else {
+                (PartOutcome::NotCovered, None, None)
+            };
+            PartVerdict {
+                text,
+                outcome,
+                rule,
+                risk,
+            }
+        })
+        .collect();
     RuleVerdict {
         analysis,
         matched,
         auto_allow,
         why_not,
+        parts,
     }
 }
 
@@ -636,5 +699,43 @@ mod tests {
                 .auto_allow
                 .is_none()
         );
+    }
+
+    #[test]
+    fn explains_each_part() {
+        let rules = [
+            rule(RuleKind::Allow, "npm ci"),
+            rule(RuleKind::Ask, "git push"),
+        ];
+        let v = evaluate(
+            "Bash",
+            &json!({ "command": "npm ci && npm run typecheck && git push origin main && curl x" }),
+            Some("/repo"),
+            &rules,
+            AutoMode::Low,
+        );
+        let got: Vec<(&str, PartOutcome, Option<&str>)> = v
+            .parts
+            .iter()
+            .map(|p| (p.text.as_str(), p.outcome, p.rule.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("npm ci", PartOutcome::AllowedByRule, Some("npm ci")),
+                ("npm run typecheck", PartOutcome::BuiltinSafe, None),
+                ("git push origin main", PartOutcome::Asked, Some("git push")),
+                ("curl x", PartOutcome::NotCovered, None),
+            ]
+        );
+        let write = evaluate(
+            "Write",
+            &json!({ "file_path": "/repo/src/a.ts" }),
+            Some("/repo"),
+            &[],
+            AutoMode::Low,
+        );
+        assert_eq!(write.parts[0].text, "Write src/a.ts");
+        assert_eq!(write.parts[0].outcome, PartOutcome::BuiltinSafe);
     }
 }

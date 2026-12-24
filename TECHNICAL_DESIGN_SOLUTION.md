@@ -1943,9 +1943,8 @@ Dashboard cards must be clickable and filter the corresponding list.
 - Add project through native directory picker.
 - Show root path and Git detection.
 - Show provider availability for this project.
-- Show tasks and sessions associated with the project.
-- Configure verification command presets.
-- Manage opt-in provider integration/hooks in later phase.
+- Show tasks, worktrees and sessions associated with the project.
+- Project settings live on their own screen (Settings on the project header, back to the project): worktree setup, verification command presets, opt-in Claude Code observation hooks, and approval rules with automatic approval (ADR-025).
 
 ### 13.4 Tasks screen
 
@@ -2093,7 +2092,7 @@ Keep command names typed and narrow. Exact names may follow the codebase convent
 - Approval rules (ADR-025):
   - `approval_rules_list(project_id?)`, `approval_rule_add(project_id?, kind, pattern, note)`, `approval_rule_delete(id)`;
   - `project_approval_auto(project_id)`, `project_set_approval_auto(project_id, off|rules|low)`;
-  - `approval_rule_test(project_id?, command)` → the analysis and whether it would be allowed automatically, without running anything.
+  - `approval_rule_test(project_id?, command)` → the analysis and whether it would be allowed automatically, without running anything. The verdict lists each part (`parts`: text, outcome `asked` / `allowed_by_rule` / `builtin_safe` / `risky` / `not_covered`, and the deciding rule or risk).
   - Listed approvals carry `matchedRules`, and their analysis includes Always ask matches.
 - Every listed approval carries `analysis` (`domain/command_analysis.rs`), read from the input when listed:
   - the agent's own `description`;

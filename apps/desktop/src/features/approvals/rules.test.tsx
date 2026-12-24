@@ -32,11 +32,12 @@ beforeEach(() => ipc.reset());
 afterEach(() => cleanup());
 
 describe("approval rules", () => {
-  it("lists rules, adds one, changes the mode and tries a command", async () => {
+  it("groups rules, adds one to a group, changes the mode and explains each part", async () => {
+    const allow: ApprovalRule = { ...rule, id: "r2", kind: "allow", pattern: "npm ci", note: null };
     ipc.respond = (command) => {
       switch (command) {
         case "approval_rules_list":
-          return Promise.resolve([rule]);
+          return Promise.resolve([allow, rule]);
         case "project_approval_auto":
           return Promise.resolve("off");
         case "approval_rule_test":
@@ -50,6 +51,11 @@ describe("approval rules", () => {
             matched: [{ id: "r1", kind: "ask", pattern: "git push*" }],
             autoAllow: null,
             whyNot: "it matches one of your always-ask rules",
+            parts: [
+              { text: "npm ci", outcome: "allowed_by_rule", rule: "npm ci", risk: null },
+              { text: "npm run typecheck", outcome: "builtin_safe", rule: null, risk: null },
+              { text: "git push origin main", outcome: "asked", rule: "git push*", risk: null },
+            ],
           });
         default:
           return Promise.resolve(command === "approval_rule_add" ? rule : "low");
@@ -57,12 +63,13 @@ describe("approval rules", () => {
     };
     render(wrap(<ApprovalRulesCard projectId="p1" />));
     const card = await screen.findByRole("region", { name: "Approval rules" });
-    expect(await within(card).findByText("git push*")).toBeInTheDocument();
-    expect(within(card).getByText("Always ask", { selector: "span" })).toHaveClass(
-      "ao-chip-danger",
-    );
+    const ask = within(card).getByRole("region", { name: "Always ask rules" });
+    const allowGroup = within(card).getByRole("region", { name: "Allow rules" });
+    expect(await within(ask).findByText("git push*")).toBeInTheDocument();
+    expect(within(allowGroup).getByText("npm ci")).toBeInTheDocument();
+    expect(within(ask).queryByText("npm ci")).toBeNull();
 
-    const note = within(card).getByRole("button", { name: "never without me" });
+    const note = within(ask).getByRole("button", { name: "never without me" });
     expect(note).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(note);
     expect(note).toHaveAttribute("aria-expanded", "true");
@@ -76,11 +83,14 @@ describe("approval rules", () => {
       }),
     );
 
-    fireEvent.change(within(card).getByLabelText("Kind"), { target: { value: "allow" } });
-    fireEvent.change(within(card).getByPlaceholderText(/git push\*/), {
-      target: { value: "npm run *" },
-    });
-    fireEvent.click(within(card).getByRole("button", { name: "Add rule" }));
+    // A pattern matching everything cannot be added.
+    const allowPattern = within(allowGroup).getByLabelText("Pattern");
+    fireEvent.change(allowPattern, { target: { value: "*" } });
+    expect(within(allowGroup).getByRole("alert")).toHaveTextContent(/every command/);
+    expect(within(allowGroup).getByRole("button", { name: "Add" })).toBeDisabled();
+
+    fireEvent.change(allowPattern, { target: { value: "npm run *" } });
+    fireEvent.click(within(allowGroup).getByRole("button", { name: "Add" }));
     await vi.waitFor(() =>
       expect(ipc.calls.find((c) => c.command === "approval_rule_add")?.args).toEqual({
         projectId: "p1",
@@ -91,12 +101,23 @@ describe("approval rules", () => {
     );
 
     fireEvent.change(within(card).getByLabelText("Try a command"), {
-      target: { value: "git push origin main" },
+      target: { value: "npm ci && npm run typecheck && git push origin main" },
     });
     fireEvent.click(within(card).getByRole("button", { name: "Check" }));
     const result = await within(card).findByLabelText("Result");
     expect(result).toHaveTextContent("Waits for you: it matches one of your always-ask rules");
-    expect(result).toHaveTextContent("Matches your rule: git push*");
+    const parts = within(result).getAllByRole("listitem");
+    expect(parts[0]).toHaveTextContent("npm ciAllow: npm ci");
+    expect(parts[1]).toHaveTextContent("Safe built-in");
+    expect(parts[2]).toHaveTextContent("Always ask: git push*");
+
+    // Typing a pattern previews which parts of the tried command it matches.
+    fireEvent.change(allowPattern, { target: { value: "npm run *" } });
+    expect(within(allowGroup).getByText(/Matches in the command below/)).toHaveTextContent(
+      "npm run typecheck",
+    );
+    fireEvent.change(allowPattern, { target: { value: "cargo *" } });
+    expect(within(allowGroup).getByText("Matches no part of the command below.")).toBeVisible();
   });
 
   it("labels requests allowed automatically", () => {

@@ -932,9 +932,6 @@ body {
   display: flex;
   align-items: center;
 }
-.ao-rule-row > .ao-rule-kind {
-  flex: 0 0 88px;
-}
 .ao-rule-row > .ao-rule-pattern {
   flex: 0 0 30ch;
 }
@@ -985,7 +982,7 @@ body {
 }
 .ao-rule-form {
   display: grid;
-  grid-template-columns: 140px minmax(0, 1fr) minmax(0, 220px) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 260px) auto;
   gap: 4px var(--space-2);
   align-items: center;
 }
@@ -1010,4 +1007,90 @@ body {
   background: var(--bg-300);
   color: var(--ink-muted);
   white-space: nowrap;
+}
+
+.ao-rule-group-title {
+  margin: var(--space-2) 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.ao-rule-group-count {
+  font-weight: 400;
+  color: var(--ink-faint);
+}
+.ao-text-danger {
+  color: var(--status-failed);
+}
+.ao-text-warn {
+  color: var(--status-attention);
+}
+.ao-rule-help {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-2);
+}
+.ao-rule-help > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+.ao-rule-help > summary:hover {
+  color: var(--ink);
+}
+.ao-rule-help td {
+  vertical-align: top;
+}
+.ao-part-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+.ao-part-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  padding: 6px var(--space-3);
+}
+.ao-part-row + .ao-part-row {
+  border-top: 1px solid var(--line);
+}
+.ao-part-text {
+  flex: 0 1 40ch;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink);
+}
+.ao-part-label {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.ao-part-label code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.ao-part-label.ao-part-asked {
+  color: var(--status-failed);
+}
+.ao-part-label.ao-part-allowed {
+  color: var(--status-success);
+}
+.ao-part-label.ao-part-warn {
+  color: var(--status-attention);
+}
+.ao-field.mono-small {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.ao-rule-help td {
+  font-size: 12px;
 }

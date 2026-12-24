@@ -333,8 +333,9 @@ Reference: commit `888b79a`.
 
 - **Where:**
   - Settings → Approval rules holds rules for every project.
-  - Projects → a project → Approval rules (below Tasks and Verification) holds that project's rules and its automatic approval.
-- **Reading the list:** one row per rule: kind, pattern, note, Remove. A long pattern ends in "…" (hover for all of it); a long note shows one line, and clicking it shows the whole note.
+  - Projects → a project → **Settings** (on the project header) → Approval rules holds that project's rules and its automatic approval. The same screen holds worktree setup, verification presets and observation; the project page keeps tasks, worktrees and sessions.
+- **Reading the list:** two groups, **Always ask** (red) and **Allow**, each sorted A→Z with its own add row (no kind to pick). One row per rule: pattern, note, Remove. A long pattern ends in "…" (hover for all of it); a long note shows one line, and clicking it shows the whole note. `*` and `Bash(*)` cannot be added.
+- **How patterns match** (folded help under the rules): without `*`, `git push` matches that command alone or with arguments (not `git pushx`); with `*`, the whole part must fit (`npm run *` matches `npm run lint`, not `npx npm run lint`); `*production*` matches the text anywhere; `Write(src/*)` matches the tool with a path from the worktree root. `*` also matches `/`; there are no regular expressions; case does not matter.
 - **Rules:**
   - **Always ask** (for example `git push*`, `*production*`, `npx prisma migrate*`) makes matching requests high risk. They always wait for you.
   - **Allow** (for example `npm run *`, `npx jest *`, `npm ci`) lets matching parts through when automatic approval is on.
@@ -349,7 +350,7 @@ Reference: commit `888b79a`.
   - high risk;
   - an Always ask match;
   - commands AAOP cannot fully read: `$(…)`, backticks, `eval`, `sudo`, `xargs`, a shell, inline scripts, `find -exec`.
-- **Try a command** shows what AAOP would do with a command, without running it.
+- **Try a command** shows what AAOP would do with a command, without running it, and how it read each part: "Always ask: rule", "Allow: rule", "Safe built-in (counts in Low risk)", "Risky on its own", or "No rule matches". After a try, typing a pattern shows which parts of that command it would match.
 - **Limits:**
   - It is a convenience, not a sandbox: `npm run x` runs whatever the project's `x` script does.
   - On the author's own history, Low risk with no rules would have allowed 38 of 166 past requests. Most of the rest used `$(mktemp -d)` or inline scripts.
@@ -357,7 +358,7 @@ Reference: commit `888b79a`.
 
 ## 10. Good practice and common pitfalls
 
-- **Add verification presets to the project** (Projects → Verification), for example `npm test`. Without them, steps stop at "Finished without checks", and each one must be accepted by hand from its task before it can be merged.
+- **Add verification presets to the project** (Projects → a project → Settings → Verification presets), for example `npm test`. Without them, steps stop at "Finished without checks", and each one must be accepted by hand from its task before it can be merged.
 - **Automatic drafting runs on Claude Code only.** With Codex or Gemini, write the steps yourself.
 - **Step agents run with `acceptEdits`:** they edit files without asking, and anything else, such as shell commands, goes to Approvals.
 - **Keep steps that run in parallel on different files** to avoid merge conflicts.

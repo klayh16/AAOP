@@ -3,7 +3,7 @@ import { useState } from "react";
 import { ConfirmDialog } from "../../components/aaop/ConfirmDialog";
 import { Button } from "../../components/aaop/Controls";
 import { QueryState } from "../../components/aaop/EmptyState";
-import { Field, SectionHead } from "../../components/aaop/Layout";
+import { Field } from "../../components/aaop/Layout";
 import {
   deleteVerificationCommand,
   describeError,
@@ -73,15 +73,18 @@ export function VerificationPresets({ projectId }: { projectId: string }) {
   });
 
   return (
-    <section aria-label="Verification presets" className="col-span-full flex flex-col gap-2">
-      <SectionHead
-        title="Verification presets"
-        meta="Run in the task's worktree when the agent finishes. Executable and arguments are stored separately, never as a shell line."
-      >
+    <section aria-label="Verification presets" className="ao-card">
+      <div className="flex items-center gap-2">
+        <h2 className="heading m-0">Verification presets</h2>
+        <div className="flex-1" />
         <Button size="sm" onClick={() => setDraft({ ...EMPTY })}>
           Add preset
         </Button>
-      </SectionHead>
+      </div>
+      <p className="ao-prose small m-0 text-ink-muted">
+        Run in the task&apos;s worktree when the agent finishes. Executable and arguments are stored
+        separately, never as a shell line.
+      </p>
       <QueryState query={presets} what="presets" />
       {presets.data && presets.data.length === 0 && !draft ? (
         <p className="small m-0 text-ink-faint">
