@@ -366,7 +366,8 @@ fn units(tool_name: &str, input: &serde_json::Value, cwd: &str) -> Vec<Unit> {
             let a = analyze("Bash", &serde_json::json!({ "command": text }), Some(cwd));
             let opaque_reason = opaque_segment(&seg);
             out.push(Unit {
-                builtin_safe: builtin_safe(&words),
+                // A part that hides what it runs is never one of AAOP's safe commands.
+                builtin_safe: opaque_reason.is_none() && builtin_safe(&words),
                 risk_level: a.risks.first().map(|r| r.level),
                 risks: a.risks.into_iter().map(|r| r.text).collect(),
                 opaque: opaque_reason.is_some(),
@@ -1040,6 +1041,49 @@ mod tests {
         assert!(bash(script, &exact, AutoMode::Low).auto_allow.is_some());
         let other = "python3 - <<'EOF'\nprint(2)\nEOF";
         assert!(bash(other, &exact, AutoMode::Low).auto_allow.is_none());
+    }
+
+    #[test]
+    fn loops_are_judged_by_the_commands_inside() {
+        let real = r#"git ls-files | grep assets/; grep -rnE "assetForm|saveAsset" src --include=*.ts | grep -v "^src/navigation/routes.ts"; for f in $(git ls-files src/features/assets | grep -vE "i18n|__tests__"); do echo "=== $f"; cat "$f"; done"#;
+        let v = bash(real, &[], AutoMode::Low);
+        let texts: Vec<&str> = v.parts.iter().map(|p| p.text.as_str()).collect();
+        assert!(
+            !texts.iter().any(|t| t.starts_with("do ") || *t == "done"),
+            "{texts:?}"
+        );
+        assert!(
+            texts.contains(&"echo === $f") && texts.contains(&"cat $f"),
+            "{texts:?}"
+        );
+        let header = v
+            .parts
+            .iter()
+            .find(|p| p.text.starts_with("for f in"))
+            .expect("loop header");
+        assert!(header.opaque);
+        assert_eq!(header.outcome, PartOutcome::NotCovered);
+        let exact = header.suggestion.clone().expect("exact command");
+        assert!(exact.starts_with("for f in $(git ls-files"), "{exact}");
+        assert!(v.auto_allow.is_none());
+        let ok = bash(real, &[rule(RuleKind::Allow, &exact)], AutoMode::Low);
+        assert!(ok.auto_allow.is_some(), "{:?}", ok.why_not);
+
+        // A loop that deletes is never low risk; one that reads is.
+        let del = bash("for f in *; do rm -rf \"$f\"; done", &[], AutoMode::Low);
+        assert!(del.auto_allow.is_none());
+        assert!(
+            rank(del.analysis.level) >= rank(RiskLevel::High),
+            "{:?}",
+            del.analysis
+        );
+        let cond = bash("if test -f a; then rm a; fi", &[], AutoMode::Low);
+        assert!(cond.auto_allow.is_none());
+        assert!(
+            bash("for f in a b; do cat $f; done", &[], AutoMode::Low)
+                .auto_allow
+                .is_some()
+        );
     }
 
     #[test]

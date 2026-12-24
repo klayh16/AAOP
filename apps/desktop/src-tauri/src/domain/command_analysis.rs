@@ -49,6 +49,8 @@ struct Findings {
     written: Vec<String>,
     /// Shell functions the command defines; calling them runs nothing new.
     functions: Vec<String>,
+    /// Variables this command sets from `mktemp`; paths under them are temporary.
+    temp_vars: Vec<String>,
 }
 
 impl Findings {
@@ -167,7 +169,19 @@ pub(crate) fn squash(text: &str) -> String {
 }
 
 fn bash(command: &str, cwd: &str, f: &mut Findings) {
-    for seg in segments(command) {
+    let all = segments(command);
+    for seg in &all {
+        for w in &seg.words {
+            let w = w.strip_prefix("export ").unwrap_or(w);
+            if let Some((name, value)) = w.split_once('=')
+                && is_assignment(w)
+                && value.contains("mktemp")
+            {
+                f.temp_vars.push(name.to_owned());
+            }
+        }
+    }
+    for seg in all {
         simple_command(&seg, cwd, f);
     }
 }
@@ -392,7 +406,10 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-/// The words after assignments, with redirections taken out.
+const LEADING_KEYWORDS: &[&str] = &["do", "then", "else", "elif", "if", "while", "until", "!"];
+const CLOSING: &[&str] = &["done", "fi", "esac", ";;"];
+
+/// The words after assignments and leading shell keywords, with redirections taken out.
 pub(crate) fn command_words(words: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut skip_next = false;
@@ -413,6 +430,13 @@ pub(crate) fn command_words(words: &[String]) -> Vec<String> {
             continue;
         }
         if out.is_empty() && (is_assignment(w) || (i == 0 && (w == "env" || w == "time"))) {
+            continue;
+        }
+        // Shell keywords before the command (`do rm x`, `if grep …`, `then if …`) and the
+        // words that only close a block (`done`, `fi`) are not the program that runs.
+        if out.is_empty()
+            && (LEADING_KEYWORDS.contains(&w.as_str()) || CLOSING.contains(&w.as_str()))
+        {
             continue;
         }
         if let Some((_, target)) = redirection(w) {
@@ -492,6 +516,23 @@ fn is_temporary(path: &str) -> bool {
         .any(|t| path.starts_with(t))
 }
 
+/// A path to delete that is temporary: under `/tmp` and the like, or under a variable this
+/// same command set from `mktemp` (`T=$(mktemp -d); rm -rf $T`). Any other variable, such as
+/// a loop's `$f`, could be anything.
+fn temporary_target(path: &str, temp_vars: &[String]) -> bool {
+    match path.strip_prefix('$') {
+        Some(rest) => {
+            let name: String = rest
+                .trim_start_matches('{')
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            name == "TMPDIR" || temp_vars.contains(&name)
+        }
+        None => is_temporary(path),
+    }
+}
+
 /// Writing outside the session's folder (other than temporary files) is high risk. Relative
 /// paths count as inside: a `cd` earlier in the command can move anywhere in the project.
 fn write_risk(path: &str, cwd: &str, f: &mut Findings) {
@@ -514,10 +555,9 @@ pub(crate) const READ_ONLY: &[&str] = &[
     "which", "type", "test", "[", "true", "false", "diff", "sort", "uniq", "cut", "tr", "jq",
     "stat", "file", "tree", "du", "df", "date", "sleep", "wait", "basename", "dirname", "realpath",
     "readlink", "env", "printenv", "column", "nl", "md5", "shasum", "cmp", "comm", "cd", "pushd",
-    "popd", "set", "export", "unset", "source", ".", "for", "do", "done", "if", "then", "else",
-    "fi", "while", "case", "esac", "exit", "return", "local", "read", "mktemp", "xxd", "od",
-    "strings", "awk", "lsof", "ps", "pgrep", "whoami", "uname", "id", "hostname", "sed", "break",
-    "continue", "trap", "shift", "seq", "tee",
+    "popd", "set", "export", "unset", "source", ".", "for", "case", "exit", "return", "local",
+    "read", "mktemp", "xxd", "od", "strings", "awk", "lsof", "ps", "pgrep", "whoami", "uname",
+    "id", "hostname", "sed", "break", "continue", "trap", "shift", "seq", "tee",
 ];
 
 fn simple_command(seg: &Segment, cwd: &str, f: &mut Findings) {
@@ -617,7 +657,7 @@ fn simple_command(seg: &Segment, cwd: &str, f: &mut Findings) {
                 .collect();
             // Temporary files, and files this same call created, are cleanup.
             let (cleanup, real): (Vec<&str>, Vec<&str>) = targets.iter().partition(|t| {
-                is_temporary(t)
+                temporary_target(t, &f.temp_vars)
                     || f.written
                         .iter()
                         .any(|w| w == *t || show_path(w, cwd) == **t)
@@ -1244,6 +1284,22 @@ mod tests {
         assert_eq!(out.len(), MAX_ACTIONS);
         assert_eq!(out.last().map(String::as_str), Some("and 4 more actions"));
         assert_eq!(summarize_actions(vec!["Runs x".into()]), vec!["Runs x"]);
+    }
+
+    #[test]
+    fn loops_and_conditions_are_read_by_the_command_inside() {
+        let del = bash("for f in *; do rm -rf \"$f\"; done");
+        assert!(rank(del.level) >= rank(RiskLevel::High), "{del:?}");
+        let cond = bash("if test -f a; then rm a; fi");
+        assert!(
+            cond.risks
+                .iter()
+                .any(|r| r.text.to_lowercase().contains("delet")),
+            "{cond:?}"
+        );
+        let read = bash("while read l; do echo $l; done < f");
+        assert!(read.risks.is_empty(), "{read:?}");
+        assert!(!read.actions.iter().any(|a| a.contains("done")), "{read:?}");
     }
 
     #[test]

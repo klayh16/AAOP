@@ -357,6 +357,10 @@ Reference: commit `888b79a`.
     - **Unless you allow that exact command** (ADR-026). Add rule… on its card offers it read-only, never ticked at first, with a warning that AAOP cannot check what it runs. A red notice appears once it is ticked, and the button reads "allow anyway".
     - Only the command exactly as written passes: quotes count, spaces don't. A pipe into a shell is matched as the whole pipeline, and an inline script with its body. One changed character asks again.
     - Broad rules such as `find *` never cover these, so an old rule cannot suddenly allow `find . -exec rm -rf {} \;`.
+- **Loops and conditions are read by the commands inside them:**
+  - `do rm -rf "$f"` is judged as `rm -rf`, and `if grep -q x f` as `grep`. `done` and `fi` are not parts.
+  - A loop header such as `for f in a b` is only a list. One built from `$(…)` cannot be checked, so it needs an exact allow rule; Add rule… offers it.
+  - Deleting through a variable (`rm -rf "$f"`) is a real delete. Only a variable this same command set from `mktemp` counts as temporary.
 - **Git global options are understood:** `git -C ../.. status`, `git -c k=v log` and `git --git-dir=… diff` are read by their subcommand (`status`, `log`, `diff`), so they count as safe reads and `git -C repo push` is still high risk. Pointing git at an absolute folder outside the project (`git -C /other/repo …`) adds a medium risk, "Runs git in another folder", so it is never allowed automatically without a rule.
 - **Try a command** shows what AAOP would do with a command, without running it, and how it read each part: "Always ask: rule", "Allow: rule", "Safe built-in (counts in Low risk)", "Risky on its own", or "No rule matches". After a try, typing a pattern shows which parts of that command it would match.
 - **Limits:**
