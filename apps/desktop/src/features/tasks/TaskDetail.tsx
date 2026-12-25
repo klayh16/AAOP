@@ -234,7 +234,7 @@ function TaskHeader({ task }: { task: TaskListItem }) {
           {task.budgetMaxAttempts !== null ? ` of ${task.budgetMaxAttempts}` : ""}
         </span>
       </div>
-      {task.status === "waiting_for_input" ? <YourTurn task={task} /> : null}
+      {task.status === "waiting_for_input" ? <YourTurn task={task} place={place} /> : null}
       {closable ? (
         <div className="ao-banner" role="status">
           <span className="flex-1">

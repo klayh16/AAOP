@@ -207,6 +207,10 @@ Reference: commit `f498763`.
   - does **not** stop running agents; they finish their current turn;
   - no new steps start;
   - turns that finish wait for the user (With you) instead of being finished automatically.
+  - the step's task says why: its header shows **Plan paused**, and Your turn reads "The plan is paused, so AAOP won't finish this turn for you", with a **Resume plan** button. Resuming lets AAOP finish that turn and carry on.
+- **Other reasons a plan step waits on its task screen:**
+  - **You worked with the agent in that step** (sent a follow-up yourself): AAOP leaves finishing to you. Finish the task and the plan carries on.
+  - **Milestone review:** the plan waits for you to review the milestone on the plan page.
 - **To stop one agent now:** open its task and press **Stop**.
 
 **Caveats:** users may expect Pause to stop agents. Say clearly that it does not.

@@ -31,6 +31,30 @@ export function placeOf(plans: PlanDetail[], taskId: string): StepPlace | null {
   return null;
 }
 
+/** Why the plan is not finishing this step's turn for the user, if it is not. */
+export type StepHold = "paused-ours" | "paused-yours" | "milestone" | "taken-over";
+
+/**
+ * The orchestrator presses Finish only for turns it started, and only while the plan is active
+ * (`sync_step`). `primarySessionId` is the task's primary session.
+ */
+export function stepHold(place: StepPlace, primarySessionId: string | null): StepHold | null {
+  const ours =
+    primarySessionId !== null &&
+    place.step.orchestratedSessionId !== null &&
+    primarySessionId === place.step.orchestratedSessionId;
+  switch (place.plan.status) {
+    case "paused":
+      return ours ? "paused-ours" : "paused-yours";
+    case "milestone_review":
+      return "milestone";
+    case "active":
+      return place.step.status === "with_you" && !ours ? "taken-over" : null;
+    default:
+      return null;
+  }
+}
+
 export function useStepPlace(taskId: string): StepPlace | null {
   const plans = usePlans();
   return placeOf(plans.data ?? [], taskId);
@@ -51,6 +75,10 @@ export function PlanStepLine({ place }: { place: StepPlace }) {
       <span>
         · milestone {place.milestone}/{place.milestones} · step {place.index}/{place.count}
       </span>
+      {place.plan.status === "paused" ? <span className="ao-chip">Plan paused</span> : null}
+      {place.plan.status === "milestone_review" ? (
+        <span className="ao-chip">Milestone review</span>
+      ) : null}
       {place.step.status === "pending" ? <span>· starts when the plan reaches it</span> : null}
       {place.step.autoRetriesUsed > 0 ? (
         <span>

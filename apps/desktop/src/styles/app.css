@@ -1175,3 +1175,15 @@ body {
   background: var(--bg-100);
   border-radius: var(--radius-md);
 }
+
+/* Why a plan step's turn waits for the user */
+.ao-hold {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-100);
+  border-left: 3px solid var(--status-attention);
+  border-radius: var(--radius-md);
+  color: var(--ink);
+}
