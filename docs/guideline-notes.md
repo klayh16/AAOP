@@ -449,6 +449,9 @@ Reference: commit `888b79a`.
 - **Add verification presets to the project** (Projects → a project → Settings → Verification presets), for example `npm test`. Without them, steps stop at "Finished without checks", and each one must be accepted by hand from its task before it can be merged.
 - **Automatic drafting runs on Claude Code only.** With Codex or Gemini, write the steps yourself.
 - **Step agents run with `acceptEdits`:** they edit files without asking, and anything else, such as shell commands, goes to Approvals.
+- **Closing AAOP while agents run:**
+  - Agents keep running, but every tool call that needs approval is denied ("the AAOP app is not running"), so an agent may finish without running its checks. Read its last message before you press Finish.
+  - When AAOP opens again, it reads the rest of each session's log, however long, and decides the session from its final result; the task then shows Your turn. A session marked "ended without an outcome AAOP could confirm" whose log still had unread output is re-read the same way on the next start.
 - **Going away while agents run:** unanswered requests are denied after the timeout and the agent works around them. Add allow rules, or turn on Low risk for the project, for commands you trust before you leave.
 - **Keep steps that run in parallel on different files** to avoid merge conflicts.
 - **Merge the plan branch into `main` yourself** when the plan is done.

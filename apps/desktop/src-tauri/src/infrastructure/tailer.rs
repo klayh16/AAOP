@@ -153,6 +153,40 @@ pub fn poll_session(
     Ok(Some(outcome))
 }
 
+/// Most chunks read in one drain: 10 GB at `MAX_CHUNK`, so a drain always ends.
+const MAX_DRAIN_CHUNKS: usize = 10_000;
+
+/// Reads everything left in a session's logs once its process is gone, chunk by chunk, then
+/// takes a last line that has no newline. One final poll reads at most `MAX_CHUNK`, so a log
+/// with more left than that (an agent that read a large image, say) would otherwise be decided
+/// without its final result. Returns the last outcome, or `None` when nothing was new.
+pub fn drain_session(
+    conn: &mut Connection,
+    session_id: &str,
+    adapter: &dyn ProviderAdapter,
+) -> AppResult<Option<IngestOutcome>> {
+    let mut last = None;
+    for _ in 0..MAX_DRAIN_CHUNKS {
+        match poll_session(conn, session_id, adapter, false)? {
+            Some(outcome) => last = Some(outcome),
+            None => break,
+        }
+    }
+    if let Some(outcome) = poll_session(conn, session_id, adapter, true)? {
+        last = Some(outcome);
+    }
+    Ok(last)
+}
+
+/// Whether a session's stdout log has bytes AAOP has not read yet.
+pub fn has_unread_output(session: &crate::domain::session::AgentSession) -> bool {
+    let Some(path) = session.stdout_log_path.as_deref() else {
+        return false;
+    };
+    let read = u64::try_from(session.stdout_offset).unwrap_or(0);
+    std::fs::metadata(path).is_ok_and(|m| m.len() > read)
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -240,6 +274,52 @@ mod tests {
         assert_eq!(out.inserted, 1);
         let events = list_for_session(&s.conn, &s.session_id, 0, 10).expect("events");
         assert_eq!(events[0].event_type, "session.started");
+    }
+
+    #[test]
+    fn drain_reads_past_a_line_longer_than_a_chunk() {
+        let mut s = setup();
+        append(&s.stdout, FIXTURE);
+        // An image read back as base64 on one line, longer than one chunk.
+        let huge = format!(
+            "{{\"type\":\"user\",\"message\":{{\"content\":\"{}\"}}}}\n",
+            "A".repeat(MAX_CHUNK + MAX_CHUNK / 2)
+        );
+        append(&s.stdout, &huge);
+        // A normal line that straddles the next chunk boundary, then the final result.
+        append(
+            &s.stdout,
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Done, nothing run.\",\"session_id\":\"x\"}\n",
+        );
+        let size = std::fs::metadata(&s.stdout).expect("size").len();
+        // One final poll alone stops after one chunk.
+        drain_session(&mut s.conn, &s.session_id, &ClaudeCodeAdapter).expect("drain");
+        let session = sessions::get(&s.conn, &s.session_id).expect("session");
+        assert_eq!(session.stdout_offset as u64, size);
+        assert!(!has_unread_output(&session));
+        assert_eq!(
+            crate::infrastructure::database::events::final_result(&s.conn, &s.session_id)
+                .expect("result"),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_line_across_a_chunk_boundary_is_not_cut() {
+        let mut s = setup();
+        // Pad so that the result line starts just before the 1 MB boundary.
+        let filler_line = format!("{}\n", "x".repeat(MAX_CHUNK - 40));
+        append(&s.stdout, &filler_line);
+        append(
+            &s.stdout,
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"session_id\":\"x\"}\n",
+        );
+        drain_session(&mut s.conn, &s.session_id, &ClaudeCodeAdapter).expect("drain");
+        assert_eq!(
+            crate::infrastructure::database::events::final_result(&s.conn, &s.session_id)
+                .expect("result"),
+            Some(true)
+        );
     }
 
     #[test]

@@ -846,7 +846,7 @@ impl Supervisor {
                     let adapter = adapter_for(session.provider);
                     self.db.with(|conn| {
                         if let Some(adapter) = adapter {
-                            tailer::poll_session(conn, &session.id, adapter, true)?;
+                            tailer::drain_session(conn, &session.id, adapter)?;
                         }
                         // Requests denied while AAOP was closed are only in the log (idempotent).
                         let logged = events::list_for_session(conn, &session.id, 0, 10_000)?;
@@ -871,7 +871,43 @@ impl Supervisor {
                 }
             }
         }
+        self.rescue_unknown()?;
         Ok(count)
+    }
+
+    /// Sessions decided `unknown` while part of their log was still unread (an app restart, a
+    /// final line longer than one chunk): read the rest now and decide again from the evidence.
+    /// A final result moves them to completed or failed (TDS §6.2); nothing found leaves them.
+    fn rescue_unknown(&self) -> AppResult<()> {
+        let stuck: Vec<AgentSession> = self
+            .db
+            .with(|conn| sessions::list_unknown_managed(conn))?
+            .into_iter()
+            .filter(tailer::has_unread_output)
+            .collect();
+        for session in stuck {
+            let Some(adapter) = adapter_for(session.provider) else {
+                continue;
+            };
+            let result = self.db.with(|conn| {
+                tailer::drain_session(conn, &session.id, adapter)?;
+                finalize(
+                    conn,
+                    &session.id,
+                    ExitInfo::Unknown("exit status unavailable after an app restart"),
+                )
+            });
+            match result {
+                Ok((out, task)) => {
+                    self.sink.session_updated(&out);
+                    if let Some(task) = task {
+                        self.after_task_change(&task);
+                    }
+                }
+                Err(e) => eprintln!("AAOP could not re-read session {}: {e}", session.id),
+            }
+        }
+        Ok(())
     }
 
     pub fn is_watching(&self, session_id: &str) -> bool {
@@ -943,12 +979,18 @@ impl Supervisor {
             };
             let final_pass = exited.is_some();
             let result = self.db.with(|conn| {
-                let polled = tailer::poll_session(conn, session_id, adapter, final_pass)?;
+                // Once the process is gone, read everything it left, not just one more chunk.
+                let polled = if final_pass {
+                    tailer::drain_session(conn, session_id, adapter)?
+                } else {
+                    tailer::poll_session(conn, session_id, adapter, false)?
+                };
                 let finished = match exited {
                     Some(info) => Some(finalize(conn, session_id, info)?),
                     None => None,
                 };
-                let new_events = events::list_for_session(conn, session_id, last_seq, 1_000)?;
+                let limit = if final_pass { 100_000 } else { 1_000 };
+                let new_events = events::list_for_session(conn, session_id, last_seq, limit)?;
                 let denied = crate::application::approvals::record_unavailable_denials(
                     conn,
                     session_id,

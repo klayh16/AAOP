@@ -495,3 +495,86 @@ fn a_partial_last_line_from_a_dead_provider_is_kept_without_crashing() {
         stored.iter().map(|e| e.event_type.as_str()).collect::<Vec<_>>()
     );
 }
+
+/// Kills the provider behind AAOP's back and returns its stdout log path.
+fn kill_detached(env: &Env, id: &str) -> (String, std::path::PathBuf) {
+    let s = env.launch(id, "", false).expect("launch");
+    let running = env.wait(|| {
+        let s = env.session(&s.id);
+        (s.status == SessionStatus::Running).then_some(s)
+    });
+    env.sup.detach_all();
+    let group = u32::try_from(running.process_group_id.expect("pgid")).expect("u32");
+    process::signal_group(group, nix::sys::signal::Signal::SIGKILL).expect("kill");
+    env.wait(|| (!process::group_exists(group)).then_some(()));
+    (
+        s.id,
+        std::path::PathBuf::from(running.stdout_log_path.expect("log")),
+    )
+}
+
+/// An image read back as base64 on one line longer than a tailer chunk, then the final result.
+fn append_big_line_then_result(log: &std::path::Path) {
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(log)
+        .expect("open");
+    let huge = format!(
+        "{{\"type\":\"user\",\"message\":{{\"content\":\"{}\"}}}}\n",
+        "A".repeat(1_600_000)
+    );
+    f.write_all(huge.as_bytes()).expect("huge");
+    f.write_all(
+        br#"{"type":"result","subtype":"success","is_error":false,"result":"Written, but none of it has been run.","session_id":"x"}
+"#,
+    )
+    .expect("result");
+}
+
+#[test]
+fn a_final_result_after_a_huge_line_is_read_when_the_provider_died_while_aaop_was_closed() {
+    let env = setup();
+    let id = env.task("scenario=hang");
+    let (session_id, log) = kill_detached(&env, &id);
+    append_big_line_then_result(&log);
+
+    let sup = Supervisor::new(env.db.clone(), Arc::new(Quiet), env.dir.path());
+    sup.recover().expect("recover");
+    let after = env.session(&session_id);
+    assert_eq!(
+        after.status,
+        SessionStatus::Completed,
+        "{:?}",
+        after.status_reason
+    );
+    assert_eq!(env.task_now(&id).status, TaskStatus::WaitingForInput);
+}
+
+#[test]
+fn a_session_left_unknown_with_unread_log_is_decided_on_the_next_start() {
+    let env = setup();
+    let id = env.task("scenario=hang");
+    let (session_id, log) = kill_detached(&env, &id);
+    // First restart: nothing more in the log yet, so AAOP cannot decide.
+    Supervisor::new(env.db.clone(), Arc::new(Quiet), env.dir.path())
+        .recover()
+        .expect("recover");
+    assert_eq!(env.session(&session_id).status, SessionStatus::Unknown);
+    assert_eq!(env.task_now(&id).status, TaskStatus::Running);
+    // The provider's last output reaches the file later (or was never fully read).
+    append_big_line_then_result(&log);
+
+    let sup = Supervisor::new(env.db.clone(), Arc::new(Quiet), env.dir.path());
+    sup.recover().expect("recover again");
+    let after = env.session(&session_id);
+    assert_eq!(
+        after.status,
+        SessionStatus::Completed,
+        "{:?}",
+        after.status_reason
+    );
+    assert_eq!(env.task_now(&id).status, TaskStatus::WaitingForInput);
+    // Nothing left to read: another start changes nothing.
+    sup.recover().expect("recover a third time");
+    assert_eq!(env.session(&session_id).status, SessionStatus::Completed);
+}

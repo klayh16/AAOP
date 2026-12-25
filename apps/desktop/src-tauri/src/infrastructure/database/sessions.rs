@@ -118,6 +118,17 @@ pub fn list_active_managed(conn: &Connection) -> AppResult<Vec<AgentSession>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Managed sessions AAOP could not decide (`unknown`); they leave it only through evidence.
+pub fn list_unknown_managed(conn: &Connection) -> AppResult<Vec<AgentSession>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM agent_sessions
+         WHERE origin = 'managed' AND status = 'unknown'
+         ORDER BY created_at"
+    ))?;
+    let rows = stmt.query_map([], from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// The task this session is the primary session of, if any (TDS §5.6).
 pub fn primary_task_id(conn: &Connection, session_id: &str) -> AppResult<Option<String>> {
     Ok(conn
