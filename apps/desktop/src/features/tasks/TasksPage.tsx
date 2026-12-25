@@ -79,7 +79,7 @@ export function TasksPage({ taskId, tab }: { taskId: string | undefined; tab: Ta
           ) : tasks.data && shown.length === 0 ? (
             <p className="small p-4 text-ink-faint">No tasks in this list.</p>
           ) : (
-            <div role="grid" aria-label="Tasks">
+            <div role="grid" aria-label="Tasks" className="ao-task-list">
               <TaskListHeader />
               {shown.map((t) => (
                 <TaskRow

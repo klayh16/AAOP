@@ -1187,3 +1187,28 @@ body {
   border-radius: var(--radius-md);
   color: var(--ink);
 }
+
+/* Task rows: the title keeps room as the list narrows (the list pane is resizable). */
+.ao-list,
+.ao-task-list {
+  container-type: inline-size;
+}
+.ao-task-grid {
+  grid-template-columns: 20px minmax(0, 1fr) 120px 150px 72px;
+}
+@container (max-width: 520px) {
+  .ao-task-grid {
+    grid-template-columns: 20px minmax(0, 1fr) 140px 48px;
+  }
+  .ao-task-grid > .ao-task-project {
+    display: none;
+  }
+}
+@container (max-width: 380px) {
+  .ao-task-grid {
+    grid-template-columns: 20px minmax(0, 1fr) 132px;
+  }
+  .ao-task-grid > .ao-task-updated {
+    display: none;
+  }
+}

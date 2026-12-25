@@ -16,20 +16,20 @@ function activate(onOpen: () => void) {
   };
 }
 
-export const TASK_COLUMNS = "20px minmax(0,1fr) 120px 150px 72px";
-
+/** Task rows use `.ao-task-grid`: it drops Project, then Updated, when the list is narrow. */
 export function TaskListHeader() {
   return (
     <div
-      className="label grid gap-3 border-b border-line px-4 py-1 text-ink-faint"
-      style={{ gridTemplateColumns: TASK_COLUMNS }}
+      className="label ao-task-grid grid gap-3 border-b border-line px-4 py-1 text-ink-faint"
       role="row"
     >
       <span />
       <span role="columnheader">Task</span>
-      <span role="columnheader">Project</span>
+      <span role="columnheader" className="ao-task-project">
+        Project
+      </span>
       <span role="columnheader">Status</span>
-      <span role="columnheader" className="text-right">
+      <span role="columnheader" className="ao-task-updated text-right">
         Updated
       </span>
     </div>
@@ -47,8 +47,7 @@ export function TaskRow({
 }) {
   return (
     <div
-      className="ao-row ao-task-row"
-      style={{ gridTemplateColumns: TASK_COLUMNS }}
+      className="ao-row ao-task-row ao-task-grid"
       role="row"
       tabIndex={0}
       aria-selected={selected ? "true" : undefined}
@@ -59,11 +58,11 @@ export function TaskRow({
         <span className="ao-row-id">{shortId(task.id)}</span>
         {task.title}
       </div>
-      <div className="ao-cell">{task.projectName ?? "No project"}</div>
+      <div className="ao-cell ao-task-project">{task.projectName ?? "No project"}</div>
       <div className="min-w-0 overflow-hidden">
         <StatusBadge status={task.status} reason={task.statusReason} plain />
       </div>
-      <div className="ao-cell-right">{ago(task.updatedAt)}</div>
+      <div className="ao-cell-right ao-task-updated">{ago(task.updatedAt)}</div>
     </div>
   );
 }
