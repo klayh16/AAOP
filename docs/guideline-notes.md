@@ -458,6 +458,10 @@ Reference: commit `888b79a`.
   - Agents keep running, but every tool call that needs approval is denied ("the AAOP app is not running"), so an agent may finish without running its checks. Read its last message before you press Finish.
   - When AAOP opens again, it reads the rest of each session's log, however long, and decides the session from its final result; the task then shows Your turn. A session marked "ended without an outcome AAOP could confirm" whose log still had unread output is re-read the same way on the next start.
 - **Agent guidance** (Project settings → Approval rules, on by default): Claude Code sessions that ask AAOP for permission get a short note asking them to edit files with their own tools, keep commands plain, run checks with the project's scripts and keep git and installs separate. Fewer requests then need you. It is advice, not a rule: AAOP still judges each request. It applies to sessions started after the change. Its effect on steps and tokens is to be measured (see `docs/experiments/agent-guidance-ab.md`).
+- **Not missing a request:**
+  - every new request shows a notification, and the Dock icon carries the number waiting;
+  - a request that is still waiting about 2 minutes before it would be denied shows one more notification ("approval still waiting");
+  - quitting AAOP while agents run asks first ("Quit while agents are running?"), because while AAOP is closed every request is denied. Cancel keeps it open.
 - **Going away while agents run:** unanswered requests are denied after the timeout and the agent works around them. Add allow rules, or turn on Low risk for the project, for commands you trust before you leave.
 - **Keep steps that run in parallel on different files** to avoid merge conflicts.
 - **Merge the plan branch into `main` yourself** when the plan is done.

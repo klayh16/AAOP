@@ -30,7 +30,12 @@ pub struct ApprovalService {
     sink: Arc<dyn EventSink>,
     /// Helper connections waiting for a decision, by request id.
     waiters: Mutex<HashMap<String, Vec<Sender<Decision>>>>,
+    /// Requests already reminded about, so each gets one reminder.
+    reminded: Mutex<std::collections::HashSet<String>>,
 }
+
+/// How long before the deadline a waiting request is brought up again.
+pub const REMIND_BEFORE: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// What the user chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -46,7 +51,45 @@ impl ApprovalService {
             db,
             sink,
             waiters: Mutex::new(HashMap::new()),
+            reminded: Mutex::new(std::collections::HashSet::new()),
         })
+    }
+
+    /// Reminds once about each request that will be denied within `REMIND_BEFORE`. Returns
+    /// how many reminders went out. Requests with a deadline shorter than that get none: their
+    /// first notification is recent enough.
+    pub fn remind_due(&self) -> AppResult<usize> {
+        let now = chrono::Utc::now();
+        let until = now + chrono::Duration::from_std(REMIND_BEFORE).unwrap_or_default();
+        let fmt = |t: chrono::DateTime<chrono::Utc>| {
+            t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        };
+        let soon = self
+            .db
+            .with(|conn| approvals::due_soon(conn, &fmt(now), &fmt(until)))?;
+        let mut reminded = self
+            .reminded
+            .lock()
+            .map_err(|e| crate::error::AppError::Internal(e.to_string()))?;
+        let mut sent = 0;
+        for approval in soon {
+            let long_enough = chrono::DateTime::parse_from_rfc3339(&approval.requested_at)
+                .ok()
+                .zip(
+                    approval
+                        .timeout_at
+                        .as_deref()
+                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()),
+                )
+                .is_some_and(|(asked, deadline)| {
+                    (deadline - asked).to_std().unwrap_or_default() > REMIND_BEFORE * 2
+                });
+            if long_enough && reminded.insert(approval.id.clone()) {
+                self.sink.approval_reminder(&approval);
+                sent += 1;
+            }
+        }
+        Ok(sent)
     }
 
     pub fn db(&self) -> &Db {
@@ -529,4 +572,69 @@ pub fn record_unavailable_denials(
         )?);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::domain::entities::AgentEvent;
+    use crate::domain::session::AgentSession;
+    use crate::domain::task::Task;
+    use crate::infrastructure::database::approvals::{ToolPermissionRequest, upsert_request};
+    use crate::infrastructure::database::sessions::{self, fixtures};
+    use crate::infrastructure::database::test_support::db;
+
+    #[derive(Default)]
+    struct Reminders(Mutex<Vec<String>>);
+    impl EventSink for Reminders {
+        fn session_updated(&self, _: &AgentSession) {}
+        fn agent_event(&self, _: &AgentEvent) {}
+        fn task_updated(&self, _: &Task) {}
+        fn approval_reminder(&self, approval: &Approval) {
+            self.0.lock().expect("lock").push(approval.id.clone());
+        }
+    }
+
+    fn at(offset_secs: i64) -> String {
+        (chrono::Utc::now() + chrono::Duration::seconds(offset_secs))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    }
+
+    #[test]
+    fn a_waiting_request_is_reminded_once_before_its_deadline() {
+        let conn = db();
+        let session = sessions::insert(&conn, &fixtures::managed()).expect("session");
+        let ask = |id: &str, asked: i64, deadline: i64| {
+            let (a, _) = upsert_request(
+                &conn,
+                &ToolPermissionRequest {
+                    session_id: session.id.clone(),
+                    task_id: None,
+                    request_id: id.into(),
+                    tool_name: "Bash".into(),
+                    input: serde_json::json!({ "command": "npm ci" }),
+                    timeout_at: at(deadline),
+                },
+            )
+            .expect("request");
+            conn.execute(
+                "UPDATE approvals SET requested_at = ?2 WHERE id = ?1",
+                rusqlite::params![a.id, at(asked)],
+            )
+            .expect("asked");
+            a.id
+        };
+        // Asked 9 minutes ago, denied in 1: remind. Asked just now with a 90 s deadline: no.
+        let late = ask("toolu_late", -540, 60);
+        ask("toolu_short", 0, 90);
+        // Denied in 9 minutes: not yet.
+        ask("toolu_early", -60, 540);
+        let sink = Arc::new(Reminders::default());
+        let service = ApprovalService::new(Db::new(conn), sink.clone());
+        assert_eq!(service.remind_due().expect("remind"), 1);
+        assert_eq!(service.remind_due().expect("again"), 0, "only once");
+        assert_eq!(*sink.0.lock().expect("lock"), vec![late]);
+    }
 }

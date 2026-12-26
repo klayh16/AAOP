@@ -14,7 +14,7 @@ pub mod providers;
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 
 use application::approvals::ApprovalService;
@@ -111,6 +111,20 @@ impl EventSink for TauriSink {
         }
     }
 
+    fn approval_reminder(&self, approval: &Approval) {
+        // The tool name only: the input may hold paths or secrets (TDS §15.4).
+        let tool = approval.tool_name.as_deref().unwrap_or("A tool");
+        let _ = self
+            .0
+            .notification()
+            .builder()
+            .title("AAOP: approval still waiting")
+            .body(format!(
+                "{tool} is denied in about 2 minutes unless you answer."
+            ))
+            .show();
+    }
+
     fn plan_updated(&self, plan_id: &str) {
         let _ = self.0.emit(
             TOPIC_PLAN_UPDATED,
@@ -204,6 +218,9 @@ pub fn run() {
                 None => Supervisor::new(db.clone(), Arc::clone(&sink), &data_dir),
             };
             app.manage(IpcState(std::sync::Mutex::new(server.ok())));
+            app.manage(commands::app::QuitConfirmed(
+                std::sync::atomic::AtomicBool::new(false),
+            ));
             app.manage(db.clone());
             app.manage(Arc::clone(&supervisor));
             app.manage(Arc::clone(&approvals));
@@ -233,6 +250,9 @@ pub fn run() {
                 loop {
                     if let Err(e) = sweeper.expire_due() {
                         eprintln!("AAOP approval sweep failed: {e}");
+                    }
+                    if let Err(e) = sweeper.remind_due() {
+                        eprintln!("AAOP approval reminder failed: {e}");
                     }
                     if let Err(e) = silence.mark_silent() {
                         eprintln!("AAOP observed-session sweep failed: {e}");
@@ -265,6 +285,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::app::app_get_runtime_status,
+            commands::app::app_quit,
             commands::projects::project_add,
             commands::projects::project_create,
             commands::projects::project_list,
@@ -339,6 +360,43 @@ pub fn run() {
             commands::sessions::session_get_events,
             commands::sessions::session_events_page,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running AAOP");
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && quit_needs_confirming(window.app_handle())
+            {
+                api.prevent_close();
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building AAOP")
+        .run(|app, event| {
+            if let RunEvent::ExitRequested { api, .. } = event
+                && quit_needs_confirming(app)
+            {
+                api.prevent_exit();
+            }
+        });
+}
+
+/// Topic asking the window to confirm quitting while agents run; payload: how many.
+const TOPIC_QUIT_REQUESTED: &str = "app://quit-requested";
+
+/// While AAOP is closed every request that needs approval is denied, so quitting with agents
+/// running asks first (once the user confirms, `app_quit` exits).
+fn quit_needs_confirming(app: &AppHandle) -> bool {
+    let confirmed = app
+        .try_state::<commands::app::QuitConfirmed>()
+        .is_some_and(|c| c.0.load(std::sync::atomic::Ordering::SeqCst));
+    if confirmed {
+        return false;
+    }
+    let Some(db) = app.try_state::<Db>() else {
+        return false;
+    };
+    let running = commands::app::running_agents(&db);
+    if running == 0 {
+        return false;
+    }
+    let _ = app.emit(TOPIC_QUIT_REQUESTED, running);
+    true
 }

@@ -1,3 +1,4 @@
+import { QuitGuard } from "./QuitGuard";
 import { useEffect } from "react";
 import { CommandPalette } from "../components/aaop/CommandPalette";
 import { NAV_ITEMS, Sidebar, type NavId } from "../components/aaop/Sidebar";
@@ -118,6 +119,7 @@ export function Shell() {
         <Page route={route} />
       </main>
       <CommandPalette />
+      <QuitGuard pendingApprovals={pendingApprovals} />
     </div>
   );
 }

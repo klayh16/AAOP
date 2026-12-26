@@ -52,3 +52,20 @@ mod tests {
         );
     }
 }
+
+/// Set once the user has agreed to quit while agents are running.
+pub struct QuitConfirmed(pub std::sync::atomic::AtomicBool);
+
+/// Agents AAOP launched that are still running; quitting now denies their approvals.
+pub fn running_agents(db: &Db) -> usize {
+    db.with(|conn| crate::infrastructure::database::sessions::list_active_managed(conn))
+        .map(|s| s.len())
+        .unwrap_or(0)
+}
+
+/// Quits after the user confirmed it in the window (TDS §16).
+#[tauri::command]
+pub fn app_quit(app: tauri::AppHandle, confirmed: State<'_, QuitConfirmed>) {
+    confirmed.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    app.exit(0);
+}

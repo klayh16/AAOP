@@ -191,6 +191,17 @@ pub fn pending_count(conn: &Connection, session_id: &str) -> AppResult<i64> {
     )?)
 }
 
+/// Pending approvals whose deadline falls between `now` and `until`.
+pub fn due_soon(conn: &Connection, now: &str, until: &str) -> AppResult<Vec<Approval>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM approvals
+         WHERE status = 'pending' AND timeout_at IS NOT NULL
+           AND timeout_at > ?1 AND timeout_at <= ?2"
+    ))?;
+    let rows = stmt.query_map([now, until], from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Pending approvals whose deadline has passed.
 pub fn due(conn: &Connection, now: &str) -> AppResult<Vec<Approval>> {
     let mut stmt = conn.prepare(&format!(

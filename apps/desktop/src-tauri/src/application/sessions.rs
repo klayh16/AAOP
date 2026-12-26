@@ -46,6 +46,8 @@ pub trait EventSink: Send + Sync + 'static {
     fn verification_updated(&self, _task_id: &str) {}
     /// A plan, its milestones or its steps changed (ADR-022).
     fn plan_updated(&self, _plan_id: &str) {}
+    /// A request is still waiting and will be denied soon unless the user answers.
+    fn approval_reminder(&self, _approval: &Approval) {}
 }
 
 /// Where the permission helper connects, and the binary that runs it (ADR-016, ADR-018).
