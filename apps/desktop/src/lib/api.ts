@@ -530,6 +530,16 @@ export function getApprovalAuto(projectId: string): Promise<AutoMode> {
 export function setApprovalAuto(projectId: string, mode: AutoMode): Promise<AutoMode> {
   return invoke<AutoMode>("project_set_approval_auto", { projectId, mode });
 }
+/** What a project's recent requests say about its rules. */
+export interface RuleInsights {
+  days: number;
+  suggestions: { pattern: string; count: number; lastAt: string }[];
+  usage: { ruleId: string; count: number }[];
+  neverApplies: { ruleId: string; reason: string; detail: string }[];
+}
+export function getRuleInsights(projectId: string): Promise<RuleInsights> {
+  return invoke<RuleInsights>("approval_rule_insights", { projectId });
+}
 /** Whether agents in a project get AAOP's command guidance (on by default). */
 export function getAgentGuidance(projectId: string): Promise<boolean> {
   return invoke<boolean>("project_agent_guidance", { projectId });

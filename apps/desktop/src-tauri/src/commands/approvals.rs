@@ -206,3 +206,14 @@ pub async fn project_set_agent_guidance(
         })
         .await?)
 }
+
+/// What the project's recent requests say about its rules (suggestions, usage, dead rules).
+#[tauri::command]
+pub async fn approval_rule_insights(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<approval_rules::RuleInsights, ApiError> {
+    Ok(db
+        .call(move |conn| approval_rules::insights(conn, &project_id))
+        .await?)
+}

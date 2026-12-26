@@ -168,4 +168,58 @@ describe("approval rules", () => {
       }),
     );
   });
+
+  it("suggests patterns approved by hand and labels unused and dead rules", async () => {
+    const allow: ApprovalRule = { ...rule, id: "r2", kind: "allow", pattern: "npm ci", note: null };
+    const dead: ApprovalRule = {
+      ...rule,
+      id: "r3",
+      kind: "allow",
+      pattern: "rm -rf /tmp/*",
+      note: null,
+    };
+    ipc.respond = (command) => {
+      switch (command) {
+        case "approval_rules_list":
+          return Promise.resolve([allow, dead]);
+        case "project_approval_auto":
+          return Promise.resolve("low");
+        case "project_agent_guidance":
+          return Promise.resolve(true);
+        case "approval_rule_insights":
+          return Promise.resolve({
+            days: 14,
+            suggestions: [{ pattern: "npx expo", count: 8, lastAt: "2026-12-24T10:00:00.000Z" }],
+            usage: [
+              { ruleId: "r2", count: 34 },
+              { ruleId: "r3", count: 0 },
+            ],
+            neverApplies: [
+              { ruleId: "r3", reason: "Never applies: high risk", detail: "It is high risk." },
+            ],
+          });
+        case "approval_rule_add":
+          return Promise.resolve({ ...allow, id: "r4", pattern: "npx expo" });
+        default:
+          return Promise.resolve([]);
+      }
+    };
+    render(wrap(<ApprovalRulesCard projectId="p1" />));
+    const box = await screen.findByLabelText("Suggested from your approvals");
+    expect(box).toHaveTextContent("npx expo");
+    expect(box).toHaveTextContent("approved by you 8×");
+    const allowRules = screen.getByRole("region", { name: "Allow rules" });
+    expect(within(allowRules).getByText("used 34× in 14 days")).toBeInTheDocument();
+    expect(within(allowRules).getByText("Never applies: high risk")).toBeInTheDocument();
+    fireEvent.click(within(box).getByRole("button", { name: "Add…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add rule" }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "approval_rule_add")?.args).toEqual({
+        projectId: "p1",
+        kind: "allow",
+        pattern: "npx expo",
+        note: null,
+      }),
+    );
+  });
 });

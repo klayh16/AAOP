@@ -2,12 +2,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { ApprovalSummary } from "../../components/aaop/ApprovalCard";
 import { Button, Segmented } from "../../components/aaop/Controls";
+import { ConfirmDialog } from "../../components/aaop/ConfirmDialog";
 import { QueryState } from "../../components/aaop/EmptyState";
 import {
   addApprovalRule,
   deleteApprovalRule,
   describeError,
   getAgentGuidance,
+  getRuleInsights,
   getApprovalAuto,
   listApprovalRules,
   setAgentGuidance,
@@ -16,6 +18,7 @@ import {
   type ApprovalRule,
   type AutoMode,
   type PartVerdict,
+  type RuleInsights,
   type RuleKind,
 } from "../../lib/api";
 import { clip, patternMatchesPart, patternProblem, shortPattern } from "../../lib/rulePattern";
@@ -84,6 +87,11 @@ export function ApprovalRulesCard({ projectId }: { projectId: string | null }) {
     mutationFn: (on: boolean) => setAgentGuidance(projectId ?? "", on),
     meta: { success: "Agent guidance updated" },
     onSettled: () => void client.invalidateQueries({ queryKey: ["agent-guidance"] }),
+  });
+  const insights = useQuery({
+    queryKey: ["approval-rules", "insights", projectId],
+    queryFn: () => getRuleInsights(projectId ?? ""),
+    enabled: projectId !== null,
   });
   const [tryText, setTryText] = useState("");
   const trial = useMutation({ mutationFn: () => testApprovalRule(projectId, tryText) });
@@ -156,6 +164,9 @@ export function ApprovalRulesCard({ projectId }: { projectId: string | null }) {
             .filter((r) => r.kind === g.kind)
             .sort((a, b) => a.pattern.localeCompare(b.pattern))}
           parts={tried?.parts ?? null}
+          insights={
+            g.kind === "allow" && Array.isArray(insights.data?.usage) ? insights.data : null
+          }
           onChanged={invalidate}
         />
       ))}
@@ -258,15 +269,26 @@ function RuleGroup({
   projectId,
   rules,
   parts,
+  insights = null,
   onChanged,
 }: {
   group: (typeof GROUPS)[number];
   projectId: string | null;
   rules: ApprovalRule[];
   parts: PartVerdict[] | null;
+  insights?: RuleInsights | null;
   onChanged: () => void;
 }) {
   const uid = useId();
+  const usage = new Map(insights?.usage.map((u) => [u.ruleId, u.count]));
+  const dead = new Map(insights?.neverApplies.map((u) => [u.ruleId, u]));
+  const [suggesting, setSuggesting] = useState<{ pattern: string; count: number } | null>(null);
+  const adopt = useMutation({
+    mutationFn: (p: string) => addApprovalRule(projectId, "allow", p, null),
+    meta: { success: "Rule added" },
+    onSuccess: () => setSuggesting(null),
+    onSettled: onChanged,
+  });
   const [pattern, setPattern] = useState("");
   const [note, setNote] = useState("");
   const [openNote, setOpenNote] = useState<string | null>(null);
@@ -298,6 +320,45 @@ function RuleGroup({
         {group.title} <span className="ao-rule-group-count">· {rules.length}</span>
       </h3>
       <p className="ao-prose small m-0 text-ink-faint">{group.help}</p>
+      {insights && insights.suggestions.length ? (
+        <div className="ao-rule-suggest" aria-label="Suggested from your approvals">
+          <span className="label text-ink-muted">
+            Suggested from your approvals · last {insights.days} days
+          </span>
+          <ul className="m-0 flex list-none flex-col p-0">
+            {insights.suggestions.map((s) => (
+              <li key={s.pattern} className="ao-rule-suggest-row">
+                <code className="ao-rule-pattern" title={clip(s.pattern)}>
+                  {s.pattern}
+                </code>
+                <span className="small text-ink-muted">approved by you {s.count}×</span>
+                <Button size="sm" onClick={() => setSuggesting(s)}>
+                  Add…
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      <ConfirmDialog
+        open={suggesting !== null}
+        onOpenChange={(o) => {
+          if (!o) setSuggesting(null);
+        }}
+        title="Add this allow rule?"
+        body={
+          suggesting ? (
+            <>
+              You approved <code className="ao-inline-code">{suggesting.pattern}</code>{" "}
+              {suggesting.count} times by hand. With this rule it is allowed automatically in this
+              project, unless it is high risk or an always-ask rule matches.
+            </>
+          ) : null
+        }
+        confirmLabel="Add rule"
+        busy={adopt.isPending}
+        onConfirm={() => suggesting && adopt.mutate(suggesting.pattern)}
+      />
       {rules.length === 0 ? (
         <p className="small m-0 py-1 text-ink-faint">{group.empty}</p>
       ) : (
@@ -330,6 +391,16 @@ function RuleGroup({
                 ) : (
                   <span className="ao-rule-spacer" />
                 )}
+                {insights ? (
+                  <span
+                    className={dead.has(r.id) ? "ao-rule-usage ao-text-warn" : "ao-rule-usage"}
+                    title={dead.get(r.id)?.detail}
+                  >
+                    {dead.has(r.id)
+                      ? dead.get(r.id)?.reason
+                      : `used ${usage.get(r.id) ?? 0}× in ${insights.days} days`}
+                  </span>
+                ) : null}
                 <Button
                   size="sm"
                   variant="ghost"

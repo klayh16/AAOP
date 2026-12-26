@@ -314,6 +314,7 @@ pub fn run() {
             commands::approvals::project_set_agent_guidance,
             commands::approvals::approval_rule_test,
             commands::approvals::approval_rule_preview,
+            commands::approvals::approval_rule_insights,
             commands::approvals::approval_decide,
             commands::recovery::checkpoint_list,
             commands::recovery::checkpoint_save,

@@ -457,6 +457,9 @@ Reference: commit `888b79a`.
 - **Closing AAOP while agents run:**
   - Agents keep running, but every tool call that needs approval is denied ("the AAOP app is not running"), so an agent may finish without running its checks. Read its last message before you press Finish.
   - When AAOP opens again, it reads the rest of each session's log, however long, and decides the session from its final result; the task then shows Your turn. A session marked "ended without an outcome AAOP could confirm" whose log still had unread output is re-read the same way on the next start.
+- **Rule insights** (Project settings → Approval rules, last 14 days of this project's requests):
+  - **Suggested from your approvals:** patterns you approved by hand at least 3 times that no rule covers yet ("approved by you 8×"), with **Add…** and a confirmation. Never suggested: high risk, commands AAOP cannot read, one URL, a shell function the agent defined.
+  - Each allow rule shows how often it let part of a request through ("used 12× in 14 days"), or why it does nothing: **Never applies: high risk**, **Never applies: always ask wins**, **Not needed in Low risk**, **Unused one-off command**. Hover for the full reason; Remove is next to it.
 - **Agent guidance** (Project settings → Approval rules, on by default): Claude Code sessions that ask AAOP for permission get a short note asking them to edit files with their own tools, keep commands plain, run checks with the project's scripts and keep git and installs separate. Fewer requests then need you. It is advice, not a rule: AAOP still judges each request. It applies to sessions started after the change. Its effect on steps and tokens is to be measured (see `docs/experiments/agent-guidance-ab.md`).
 - **Not missing a request:**
   - every new request shows a notification, and the Dock icon carries the number waiting;
