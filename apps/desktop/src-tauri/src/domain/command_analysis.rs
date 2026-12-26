@@ -505,15 +505,29 @@ fn show_path(path: &str, cwd: &str) -> String {
 /// Temporary locations, and paths held in a variable (`$T`, `$(mktemp -d)`), which are almost
 /// always scratch folders.
 fn is_temporary(path: &str) -> bool {
-    path.starts_with('$')
-        || [
-            "/tmp",
-            "/private/tmp",
-            "/var/folders/",
-            "/private/var/folders/",
-        ]
-        .iter()
-        .any(|t| path.starts_with(t))
+    if path.starts_with('$') {
+        return true;
+    }
+    // Inside a temporary folder, folder by folder (`/tmp/x`, never `/tmpfoo`), and never by
+    // climbing out of it (`/tmp/../Users/me`).
+    !path.split('/').any(|part| part == "..")
+        && TEMP_ROOTS
+            .iter()
+            .any(|root| path == *root || path.starts_with(&format!("{root}/")))
+}
+
+const TEMP_ROOTS: &[&str] = &[
+    "/tmp",
+    "/private/tmp",
+    "/var/folders",
+    "/private/var/folders",
+];
+
+/// A temporary folder itself, or everything in it at once (`/tmp`, `/tmp/`, `/tmp/*`): other
+/// apps' temporary files go too.
+fn wipes_temp_root(path: &str) -> bool {
+    let p = path.trim_end_matches('*').trim_end_matches('/');
+    TEMP_ROOTS.contains(&p)
 }
 
 /// A path to delete that is temporary: under `/tmp` and the like, or under a variable this
@@ -656,6 +670,22 @@ fn simple_command(seg: &Segment, cwd: &str, f: &mut Findings) {
                 .filter(|a| !a.starts_with('-'))
                 .collect();
             // Temporary files, and files this same call created, are cleanup.
+            let wipes: Vec<&str> = targets
+                .iter()
+                .copied()
+                .filter(|t| wipes_temp_root(t))
+                .collect();
+            for root in &wipes {
+                f.action(format!("Deletes {root}"));
+                f.risk(
+                    RiskLevel::High,
+                    format!("Deletes all temporary files on this Mac ({root})"),
+                );
+            }
+            let targets: Vec<&str> = targets
+                .into_iter()
+                .filter(|t| !wipes_temp_root(t))
+                .collect();
             let (cleanup, real): (Vec<&str>, Vec<&str>) = targets.iter().partition(|t| {
                 temporary_target(t, &f.temp_vars)
                     || f.written
@@ -1300,6 +1330,49 @@ mod tests {
         let read = bash("while read l; do echo $l; done < f");
         assert!(read.risks.is_empty(), "{read:?}");
         assert!(!read.actions.iter().any(|a| a.contains("done")), "{read:?}");
+    }
+
+    #[test]
+    fn temporary_files_are_inside_a_temporary_folder() {
+        let clean = bash("rm -rf /tmp/ham-clean.cYbB2S /tmp/ham-nav.log");
+        assert!(clean.risks.is_empty(), "{clean:?}");
+        assert!(
+            clean.actions.iter().all(|a| a.starts_with("Cleans up")),
+            "{clean:?}"
+        );
+        for out in [
+            "rm -rf /tmp/../Users/me/Documents",
+            "rm -rf /tmpfoo",
+            "rm -rf /tmp-backup",
+        ] {
+            let a = bash(out);
+            assert_eq!(a.level, RiskLevel::High, "{out}: {a:?}");
+            assert!(
+                a.actions.iter().any(|x| x.starts_with("Deletes")),
+                "{out}: {a:?}"
+            );
+        }
+        for wipe in [
+            "rm -rf /tmp",
+            "rm -rf /tmp/*",
+            "rm -rf /private/var/folders/",
+        ] {
+            let a = bash(wipe);
+            assert_eq!(a.level, RiskLevel::High, "{wipe}: {a:?}");
+            assert!(
+                a.risks
+                    .iter()
+                    .any(|r| r.text.starts_with("Deletes all temporary files")),
+                "{wipe}: {a:?}"
+            );
+        }
+        assert!(bash("echo x > /tmp/a").risks.is_empty());
+        assert_eq!(bash("echo x > /tmp/../etc/hosts").level, RiskLevel::High);
+        let git = bash("git -C /tmp/../Users/x status");
+        assert!(
+            git.risks.iter().any(|r| r.text.contains("another folder")),
+            "{git:?}"
+        );
     }
 
     #[test]

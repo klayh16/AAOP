@@ -178,7 +178,26 @@ describe("approval summary", () => {
     const summary = screen.getByLabelText("Summary");
     expect(summary).not.toHaveTextContent("Reads only");
     expect(summary).toHaveTextContent("Nothing risky found");
+    expect(summary).toHaveTextContent("inside the project or temporary folders");
     expect(summary).toHaveTextContent("Writes 13 files");
+  });
+
+  it("says when a call only cleans up temporary files", () => {
+    render(
+      <ApprovalCard
+        approval={approval({
+          analysis: {
+            description: null,
+            actions: ["Cleans up /tmp/ham-clean.cYbB2S, /tmp/ham-nav.log"],
+            risks: [],
+            level: "low",
+          },
+        })}
+      />,
+    );
+    expect(screen.getByLabelText("Summary")).toHaveTextContent(
+      "Nothing risky found: it only cleans up temporary files.",
+    );
   });
 });
 

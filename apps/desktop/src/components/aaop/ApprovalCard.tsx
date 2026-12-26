@@ -120,9 +120,11 @@ export function ApprovalSummary({ approval }: { approval: Pick<ApprovalListItem,
           </ul>
         ) : (
           <span className="small text-ink-faint">
-            {analysis.actions.length
-              ? "Nothing risky found: changes stay inside the project."
-              : "Reads only; nothing found that changes files."}
+            {!analysis.actions.length
+              ? "Reads only; nothing found that changes files."
+              : analysis.actions.every((x) => x.startsWith("Cleans up"))
+                ? "Nothing risky found: it only cleans up temporary files."
+                : "Nothing risky found: changes stay inside the project or temporary folders."}
           </span>
         )}
       </div>
