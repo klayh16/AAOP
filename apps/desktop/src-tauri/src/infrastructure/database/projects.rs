@@ -160,8 +160,159 @@ pub fn set_agent_guidance(conn: &Connection, project_id: &str, on: bool) -> AppR
     Ok(())
 }
 
+/// A project's shell sandbox for Claude Code (ADR-027).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxSettings {
+    pub enabled: bool,
+    /// Hosts commands may reach through the sandbox proxy.
+    pub domains: Vec<String>,
+    /// Folders outside the worktree commands may write (package caches).
+    pub write_paths: Vec<String>,
+}
+
+pub fn sandbox(conn: &Connection, project_id: &str) -> AppResult<SandboxSettings> {
+    let (enabled, domains, paths): (i64, String, String) = conn.query_row(
+        "SELECT sandbox_shell, sandbox_domains, sandbox_write_paths FROM projects WHERE id = ?1",
+        [project_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok(SandboxSettings {
+        enabled: enabled != 0,
+        domains: serde_json::from_str(&domains).unwrap_or_default(),
+        write_paths: serde_json::from_str(&paths).unwrap_or_default(),
+    })
+}
+
+/// Hosts are bare names or `*.example.com`, optionally with a port; paths are absolute or start
+/// with `~/`. Blank lines are dropped and duplicates removed.
+pub fn set_sandbox(
+    conn: &Connection,
+    project_id: &str,
+    settings: &SandboxSettings,
+) -> AppResult<()> {
+    let clean = |items: &[String]| {
+        let mut out: Vec<String> = Vec::new();
+        for item in items.iter().map(|i| i.trim()).filter(|i| !i.is_empty()) {
+            if !out.iter().any(|o| o == item) {
+                out.push(item.to_owned());
+            }
+        }
+        out
+    };
+    let domains = clean(&settings.domains);
+    let paths = clean(&settings.write_paths);
+    if let Some(bad) = domains.iter().find(|d| {
+        d.contains("://")
+            || d.contains('/')
+            || d.contains(' ')
+            || *d == "*"
+            || d.starts_with("*.") && d.len() < 4
+    }) {
+        return Err(crate::error::AppError::InvalidInput(format!(
+            "{bad} is not a host name; write example.com or *.example.com"
+        )));
+    }
+    if let Some(bad) = paths
+        .iter()
+        .find(|p| !(p.starts_with('/') || p.starts_with("~/")) || p.split('/').any(|x| x == ".."))
+    {
+        return Err(crate::error::AppError::InvalidInput(format!(
+            "{bad}: write an absolute path or one starting with ~/"
+        )));
+    }
+    if paths
+        .iter()
+        .any(|p| matches!(p.trim_end_matches('/'), "" | "~" | "/Users" | "/"))
+    {
+        return Err(crate::error::AppError::InvalidInput(
+            "allowing writes to the whole home folder or disk would undo the sandbox".into(),
+        ));
+    }
+    let n = conn.execute(
+        "UPDATE projects SET sandbox_shell = ?2, sandbox_domains = ?3, sandbox_write_paths = ?4,
+                updated_at = ?5 WHERE id = ?1",
+        rusqlite::params![
+            project_id,
+            i64::from(settings.enabled),
+            serde_json::to_string(&domains).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(&paths).unwrap_or_else(|_| "[]".into()),
+            crate::domain::now_utc()
+        ],
+    )?;
+    if n == 0 {
+        return Err(crate::error::AppError::NotFound {
+            entity: "project",
+            id: project_id.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// The `--settings` document that turns the sandbox on for one session.
+pub fn sandbox_settings_document(settings: &SandboxSettings) -> serde_json::Value {
+    serde_json::json!({
+        "sandbox": {
+            "enabled": true,
+            // AAOP keeps every decision and its history (ADR-027).
+            "autoAllowBashIfSandboxed": false,
+            // Never run unsandboxed while the session claims a sandbox.
+            "failIfUnavailable": true,
+            "network": { "allowedDomains": settings.domains },
+            "filesystem": { "allowWrite": settings.write_paths },
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sandbox_settings_default_off_and_are_checked() {
+        let conn = crate::infrastructure::database::test_support::db();
+        let dir = tempfile::tempdir().expect("tmp");
+        let project = crate::application::projects::add(&conn, &dir.path().to_string_lossy())
+            .expect("project");
+        let s = super::sandbox(&conn, &project.id).expect("read");
+        assert!(!s.enabled);
+        assert_eq!(s.domains, ["registry.npmjs.org"]);
+        assert_eq!(s.write_paths, ["~/.npm"]);
+        let on = super::SandboxSettings {
+            enabled: true,
+            domains: vec![
+                " registry.npmjs.org ".into(),
+                "".into(),
+                "*.expo.dev".into(),
+                "registry.npmjs.org".into(),
+            ],
+            write_paths: vec!["~/.npm".into(), "~/Library/Caches/expo".into()],
+        };
+        super::set_sandbox(&conn, &project.id, &on).expect("set");
+        let s = super::sandbox(&conn, &project.id).expect("read");
+        assert!(s.enabled);
+        assert_eq!(s.domains, ["registry.npmjs.org", "*.expo.dev"]);
+        for bad_domain in ["https://e.com", "*", "e.com/x"] {
+            let mut bad = on.clone();
+            bad.domains = vec![bad_domain.into()];
+            assert!(
+                super::set_sandbox(&conn, &project.id, &bad).is_err(),
+                "{bad_domain}"
+            );
+        }
+        for bad_path in ["relative/dir", "~", "/", "~/x/../.."] {
+            let mut bad = on.clone();
+            bad.write_paths = vec![bad_path.into()];
+            assert!(
+                super::set_sandbox(&conn, &project.id, &bad).is_err(),
+                "{bad_path}"
+            );
+        }
+        let doc = super::sandbox_settings_document(&s);
+        assert_eq!(doc["sandbox"]["enabled"], true);
+        assert_eq!(doc["sandbox"]["autoAllowBashIfSandboxed"], false);
+        assert_eq!(doc["sandbox"]["failIfUnavailable"], true);
+        assert_eq!(doc["sandbox"]["network"]["allowedDomains"][1], "*.expo.dev");
+    }
+
     #[test]
     fn agent_guidance_is_on_by_default_and_can_be_turned_off() {
         let conn = crate::infrastructure::database::test_support::db();

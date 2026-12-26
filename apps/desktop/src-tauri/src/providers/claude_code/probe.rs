@@ -24,6 +24,7 @@ pub const KNOWN_FLAGS: &[&str] = &[
     "--disallowedTools",
     "--mcp-config",
     "--append-system-prompt",
+    "--settings",
 ];
 
 /// Flags a managed launch needs (TDS §7.5).

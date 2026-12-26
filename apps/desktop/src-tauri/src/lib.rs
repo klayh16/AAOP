@@ -312,6 +312,8 @@ pub fn run() {
             commands::approvals::project_set_approval_auto,
             commands::approvals::project_agent_guidance,
             commands::approvals::project_set_agent_guidance,
+            commands::approvals::project_sandbox,
+            commands::approvals::project_set_sandbox,
             commands::approvals::approval_rule_test,
             commands::approvals::approval_rule_preview,
             commands::approvals::approval_rule_insights,

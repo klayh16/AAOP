@@ -414,7 +414,7 @@ Reference: commit `888b79a`.
 
 ## 9d. Project settings
 
-- **Where:** Projects → a project → **Settings** (on the project header). Four cards, each saving itself: Worktree setup, Verification presets, Observe Claude Code sessions, Approval rules. The project page keeps tasks, worktrees and sessions.
+- **Where:** Projects → a project → **Settings** (on the project header). Five cards, each saving itself: Worktree setup, Verification presets, Observe Claude Code sessions, Sandboxed shell, Approval rules. The project page keeps tasks, worktrees and sessions.
 - **Verification presets:** see section 10. **Approval rules:** see section 9c.
 
 ### Worktree setup (ADR-013)
@@ -437,6 +437,18 @@ Reference: commit `888b79a`.
   3. tasks whose worktree was removed: the next launch creates a new worktree and runs the setup.
   - Tasks that are running or have run keep their worktree; a retry or resume does not rerun the setup.
 - **Tip:** put `npm ci` (and `.env` if the project has one) in the setup. The agent then does not run it itself, and no approval is raised for its network use.
+
+### Sandboxed shell (ADR-027)
+
+- **What it does:** Claude Code runs its shell commands in a macOS sandbox. They can write only inside the task's worktree and the folders you list, and reach only the hosts you list. Off by default; applies to sessions started after the change.
+- **What changes in Approvals:**
+  - a shell command inside the sandbox is allowed automatically, even one AAOP cannot read (`$(…)`, inline scripts), whatever the automatic approval mode. History shows "it runs in the sandbox";
+  - **still waits for you:** high risk (`git push`, writes outside the project, `rm -rf` on wide paths) and anything matching an Always ask rule;
+  - a command that fails in the sandbox may be retried by the agent **outside** it. That request shows "Asks to run outside the sandbox" and is judged as without a sandbox (your allow rules, Low risk, otherwise you).
+- **Hosts commands may reach:** one per line, `example.com` or `*.example.com`. Other hosts are refused by the sandbox without asking you; the agent sees a "403" error. Add your package registries (default `registry.npmjs.org`).
+- **Folders outside the worktree commands may write:** absolute or `~/…`, such as package caches (default `~/.npm`). The whole home folder or disk is refused.
+- **Not sandboxed:** Edit, Write and web tools; they follow your approval rules. Codex and Gemini are not affected.
+- **Known snags:** Jest needs `--no-watchman`; simulators, Docker and tools that write elsewhere ask to run outside the sandbox.
 
 ### Observe Claude Code sessions (M6, ADR-019)
 

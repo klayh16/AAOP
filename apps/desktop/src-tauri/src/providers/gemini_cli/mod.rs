@@ -357,6 +357,7 @@ mod tests {
                 bridge_mcp_config: None,
                 resume_provider_session: None,
                 append_system_prompt: None,
+                settings_file: None,
             },
             &common::listed_flags(HELP, KNOWN_FLAGS),
         )

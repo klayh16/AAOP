@@ -97,6 +97,8 @@ pub struct LaunchRequest<'a> {
     pub resume_provider_session: Option<&'a str>,
     /// Added to the provider's system prompt when it supports that (`--append-system-prompt`).
     pub append_system_prompt: Option<&'a str>,
+    /// A per-session settings file (`--settings`), used for the shell sandbox (ADR-027).
+    pub settings_file: Option<&'a std::path::Path>,
 }
 
 /// One normalized event produced from one provider line.

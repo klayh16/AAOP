@@ -4,7 +4,7 @@ use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::approval_rules::{
-    ApprovalRule, AutoMode, RuleKind, RuleVerdict, evaluate, pattern_problem,
+    ApprovalRule, AutoMode, RuleKind, RuleVerdict, evaluate, evaluate_in, pattern_problem,
 };
 use crate::domain::{new_id, now_utc};
 use crate::error::{AppError, AppResult};
@@ -97,6 +97,19 @@ fn session_scope(conn: &Connection, session_id: Option<&str>) -> (Option<String>
     }
 }
 
+/// Whether a session launched with the shell sandbox (ADR-027).
+fn session_sandboxed(conn: &Connection, session_id: Option<&str>) -> bool {
+    session_id.is_some_and(|id| {
+        conn.query_row(
+            "SELECT sandboxed FROM agent_sessions WHERE id = ?1",
+            [id],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|v| v != 0)
+        .unwrap_or(false)
+    })
+}
+
 /// A request read against the rules of its session's project and that project's mode. A session
 /// outside any project gets the rules for every project and no automatic approval.
 pub fn verdict(
@@ -111,7 +124,14 @@ pub fn verdict(
         Some(id) => auto_mode(conn, id).unwrap_or(AutoMode::Off),
         None => AutoMode::Off,
     };
-    Ok(evaluate(tool_name, input, folder.as_deref(), &rules, mode))
+    Ok(evaluate_in(
+        tool_name,
+        input,
+        folder.as_deref(),
+        &rules,
+        mode,
+        session_sandboxed(conn, session_id),
+    ))
 }
 
 /// A rule the user is thinking of adding from an approval; nothing is stored.
@@ -197,12 +217,13 @@ pub fn preview(
         .get("input")
         .cloned()
         .unwrap_or(serde_json::Value::Null);
-    let verdict = evaluate(
+    let verdict = evaluate_in(
         approval.tool_name.as_deref().unwrap_or(""),
         &input,
         folder.as_deref(),
         &rules,
         mode,
+        session_sandboxed(conn, approval.session_id.as_deref()),
     );
     let blocking_ask = stored
         .into_iter()

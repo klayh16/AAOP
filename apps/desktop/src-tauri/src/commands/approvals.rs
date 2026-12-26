@@ -217,3 +217,28 @@ pub async fn approval_rule_insights(
         .call(move |conn| approval_rules::insights(conn, &project_id))
         .await?)
 }
+
+/// A project's shell sandbox for Claude Code (ADR-027).
+#[tauri::command]
+pub async fn project_sandbox(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<crate::infrastructure::database::projects::SandboxSettings, ApiError> {
+    Ok(db
+        .call(move |conn| crate::infrastructure::database::projects::sandbox(conn, &project_id))
+        .await?)
+}
+
+#[tauri::command]
+pub async fn project_set_sandbox(
+    db: State<'_, Db>,
+    project_id: String,
+    settings: crate::infrastructure::database::projects::SandboxSettings,
+) -> Result<crate::infrastructure::database::projects::SandboxSettings, ApiError> {
+    Ok(db
+        .call(move |conn| {
+            crate::infrastructure::database::projects::set_sandbox(conn, &project_id, &settings)?;
+            crate::infrastructure::database::projects::sandbox(conn, &project_id)
+        })
+        .await?)
+}

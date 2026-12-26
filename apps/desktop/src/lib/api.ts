@@ -530,6 +530,18 @@ export function getApprovalAuto(projectId: string): Promise<AutoMode> {
 export function setApprovalAuto(projectId: string, mode: AutoMode): Promise<AutoMode> {
   return invoke<AutoMode>("project_set_approval_auto", { projectId, mode });
 }
+/** A project's shell sandbox for Claude Code (ADR-027). */
+export interface SandboxSettings {
+  enabled: boolean;
+  domains: string[];
+  writePaths: string[];
+}
+export function getSandbox(projectId: string): Promise<SandboxSettings> {
+  return invoke<SandboxSettings>("project_sandbox", { projectId });
+}
+export function setSandbox(projectId: string, settings: SandboxSettings): Promise<SandboxSettings> {
+  return invoke<SandboxSettings>("project_set_sandbox", { projectId, settings });
+}
 /** What a project's recent requests say about its rules. */
 export interface RuleInsights {
   days: number;

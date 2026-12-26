@@ -126,6 +126,17 @@ pub fn build_args(
     {
         args.extend(["--append-system-prompt".into(), note.into()]);
     }
+    // The shell sandbox (ADR-027). Without the flag the session must not claim a sandbox,
+    // so the caller checks support before asking for it.
+    if let Some(settings) = request.settings_file {
+        if !has("--settings") {
+            return Err(AppError::InvalidInput(
+                "the sandboxed shell needs --settings, which this Claude Code version does not list"
+                    .into(),
+            ));
+        }
+        args.extend(["--settings".into(), settings.as_os_str().to_owned()]);
+    }
     Ok(args)
 }
 
@@ -150,6 +161,7 @@ mod tests {
                 bridge_mcp_config: None,
                 resume_provider_session: None,
                 append_system_prompt: None,
+                settings_file: None,
             },
             &all_flags(),
         )
@@ -170,6 +182,7 @@ mod tests {
             bridge_mcp_config: None,
             resume_provider_session: None,
             append_system_prompt: note,
+            settings_file: None,
         };
         let with = build_args(
             &request(Some(super::super::guidance::GUIDANCE)),
@@ -190,6 +203,30 @@ mod tests {
         assert!(!without.iter().any(|a| a == "--append-system-prompt"));
         let none = build_args(&request(None), &all_flags()).expect("args");
         assert!(!none.iter().any(|a| a == "--append-system-prompt"));
+    }
+
+    #[test]
+    fn the_sandbox_settings_file_is_passed_only_when_listed() {
+        let policy = PermissionPolicy::default();
+        let file = std::path::Path::new("/data/sessions/s1/settings.json");
+        let request = LaunchRequest {
+            provider_session_id: "11111111-2222-4333-8444-555555555555",
+            prompt: "Fix it",
+            permission_policy: &policy,
+            bridge_mcp_config: None,
+            resume_provider_session: None,
+            append_system_prompt: None,
+            settings_file: Some(file),
+        };
+        let args = build_args(&request, &all_flags()).expect("args");
+        let at = args.iter().position(|a| a == "--settings").expect("flag");
+        assert_eq!(args[at + 1].to_str(), file.to_str());
+        let mut older = all_flags();
+        older.insert("--settings".into(), false);
+        assert!(
+            build_args(&request, &older).is_err(),
+            "never claims a sandbox it cannot set"
+        );
     }
 
     #[test]
@@ -224,6 +261,7 @@ mod tests {
                 bridge_mcp_config: Some(config),
                 resume_provider_session: None,
                 append_system_prompt: None,
+                settings_file: None,
             },
             &all_flags(),
         )
@@ -256,6 +294,7 @@ mod tests {
                     bridge_mcp_config: Some(config),
                     resume_provider_session: None,
                     append_system_prompt: None,
+                    settings_file: None,
                 },
                 &old,
             )
@@ -323,6 +362,7 @@ mod tests {
                 bridge_mcp_config: None,
                 resume_provider_session: None,
                 append_system_prompt: None,
+                settings_file: None,
             },
             &flags,
         )
@@ -341,6 +381,7 @@ mod tests {
                 bridge_mcp_config: None,
                 resume_provider_session: Some("old-id"),
                 append_system_prompt: None,
+                settings_file: None,
             },
             &all_flags(),
         )
@@ -366,6 +407,7 @@ mod tests {
                     bridge_mcp_config: None,
                     resume_provider_session: Some("o"),
                     append_system_prompt: None,
+                    settings_file: None,
                 },
                 &missing,
             )

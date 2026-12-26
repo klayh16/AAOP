@@ -373,6 +373,18 @@ impl Supervisor {
                 .db
                 .with(|conn| projects::agent_guidance(conn, &input.project_id))
                 .unwrap_or(true);
+        // The shell sandbox (ADR-027): only with the bridge, which AAOP needs to keep deciding,
+        // and only when the CLI lists `--settings`.
+        let sandbox = if bridge.is_some() && probe.flags.get("--settings").copied().unwrap_or(false)
+        {
+            self.db
+                .with(|conn| projects::sandbox(conn, &input.project_id))
+                .ok()
+                .filter(|s| s.enabled)
+        } else {
+            None
+        };
+        let settings_path = dir.join("settings.json");
         let mcp_config_path = dir.join("mcp.json");
         let timeout_secs = u64::from(policy.approval_timeout_seconds.clamp(1, 3600));
         let args = adapter.build_launch_args(
@@ -386,6 +398,7 @@ impl Supervisor {
                     .and_then(|s| s.provider_session_id.as_deref()),
                 append_system_prompt: guidance
                     .then_some(crate::providers::claude_code::guidance::GUIDANCE),
+                settings_file: sandbox.as_ref().map(|_| settings_path.as_path()),
             },
             &probe.flags,
         )?;
@@ -465,6 +478,13 @@ impl Supervisor {
             std::fs::write(&mcp_config_path, doc.to_string())
                 .map_err(|e| AppError::Process(format!("cannot write the MCP config: {e}")))?;
         }
+        if let Some(settings) = &sandbox {
+            std::fs::write(
+                &settings_path,
+                projects::sandbox_settings_document(settings).to_string(),
+            )
+            .map_err(|e| AppError::Process(format!("cannot write the sandbox settings: {e}")))?;
+        }
         let permission_bridge = if bridge.is_some() {
             PermissionBridge::AaopMcp
         } else {
@@ -507,6 +527,12 @@ impl Supervisor {
                     stderr_log_path: Some(path_string(&stderr_file)),
                 },
             )?;
+            if sandbox.is_some() {
+                conn.execute(
+                    "UPDATE agent_sessions SET sandboxed = 1 WHERE id = ?1",
+                    [&session.id],
+                )?;
+            }
             if let Some(previous) = &resume_from {
                 conn.execute(
                     "UPDATE agent_sessions SET resumed_from_session_id = ?2 WHERE id = ?1",

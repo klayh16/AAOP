@@ -25,6 +25,13 @@ export function remaining(timeoutAt: string | null, now: number): string {
 }
 
 /** The exact input the agent asked for, never truncated (TDS §7.5.1). */
+/** A Bash request that asks to run outside Claude Code's sandbox (ADR-027). */
+export function leavesSandbox(approval: Pick<ApprovalListItem, "operationPayload">): boolean {
+  const input = (approval.operationPayload as { input?: { dangerouslyDisableSandbox?: unknown } })
+    ?.input;
+  return input?.dangerouslyDisableSandbox === true;
+}
+
 export function approvalInput(approval: ApprovalListItem): string {
   const input = approval.operationPayload.input;
   if (
@@ -217,6 +224,9 @@ export function ApprovalCard({
         <span className="ao-card-title">{approval.toolName ?? "Tool"}</span>
         {level === "high" || level === "critical" ? (
           <span className="ao-chip ao-chip-danger">{level} risk</span>
+        ) : null}
+        {leavesSandbox(approval) ? (
+          <span className="ao-chip ao-chip-warn">Asks to run outside the sandbox</span>
         ) : null}
         <span className="flex-1" />
         {pending ? (

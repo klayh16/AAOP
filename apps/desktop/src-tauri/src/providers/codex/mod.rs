@@ -227,6 +227,7 @@ mod tests {
                 bridge_mcp_config: None,
                 resume_provider_session: resume,
                 append_system_prompt: None,
+                settings_file: None,
             },
             &flags(),
         )
@@ -289,6 +290,7 @@ mod tests {
             bridge_mcp_config: None,
             resume_provider_session: None,
             append_system_prompt: None,
+            settings_file: None,
         };
         assert!(build_args(&req, &f).is_err());
     }

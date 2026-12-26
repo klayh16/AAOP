@@ -1266,3 +1266,15 @@ body {
 .ao-rule-row > .ao-rule-usage.ao-text-warn {
   color: var(--status-attention);
 }
+
+.ao-chip.ao-chip-warn {
+  color: var(--status-attention);
+  border-color: color-mix(in srgb, var(--status-attention) 45%, transparent);
+  background: color-mix(in srgb, var(--status-attention) 12%, transparent);
+}
+
+.ao-sandbox-lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--space-4);
+}

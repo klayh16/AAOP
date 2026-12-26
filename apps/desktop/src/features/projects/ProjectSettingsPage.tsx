@@ -4,6 +4,7 @@ import type { Project } from "../../lib/api";
 import { homePath } from "../../lib/format";
 import { ApprovalRulesCard } from "../approvals/ApprovalRulesCard";
 import { ObservationCard } from "./ObservationCard";
+import { SandboxCard } from "./SandboxCard";
 import { VerificationPresets } from "./VerificationPresets";
 import { WorktreeSetupCard } from "./WorktreeSetupCard";
 
@@ -33,6 +34,7 @@ export function ProjectSettingsPage({ project }: { project: Project }) {
           {project.isGit ? <WorktreeSetupCard project={project} /> : null}
           <VerificationPresets projectId={project.id} />
           <ObservationCard project={project} />
+          <SandboxCard projectId={project.id} />
           <ApprovalRulesCard projectId={project.id} />
         </div>
       </div>

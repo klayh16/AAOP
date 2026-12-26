@@ -1,6 +1,6 @@
-# ADR-027: A sandboxed shell for Claude Code sessions (proposed)
+# ADR-027: A sandboxed shell for Claude Code sessions
 
-- Status: **proposed**. Not implemented; awaiting the user's decision.
+- Status: **accepted**, implemented 2026-12-26 (migration 0014).
 - Date: 2026-12-26
 - Related: ADR-014 (permission bridge), ADR-025 (approval rules), ADR-026 (exact allow), TDS §7.5.1
 - Evidence: `docs/provider-notes/claude-code.md`, "Sandbox spike (2026-12-26, CLI 2.1.358)"
@@ -46,4 +46,13 @@
   - Jest with `--no-watchman`;
   - Expo, Xcode and simulator commands;
   - the sandbox with `--resume`.
+## Implementation notes (2026-12-26)
+
+- **Data:** `projects.sandbox_shell` (off), `sandbox_domains` (`["registry.npmjs.org"]`), `sandbox_write_paths` (`["~/.npm"]`); `agent_sessions.sandboxed` records what a session really launched with, and approvals read that, not the project setting.
+- **Launch:** only with the permission bridge and only when the CLI lists `--settings`; otherwise the session runs as before and is not marked sandboxed. The document is written to the session folder as `settings.json`. A resumed session is a new session and gets the current setting.
+- **Checks when saving:** hosts are bare names or `*.example.com` (no scheme, path or bare `*`); write paths are absolute or `~/…`, without `..`, and never the whole home folder or disk.
+- **Decision:** `evaluate_in(…, sandboxed)`. A Bash request without `dangerouslyDisableSandbox` passes with the note "it runs in the sandbox (writes stay in the worktree, network only to allowed hosts)", whatever the auto mode, unless an Always ask rule matches or it is high risk. A request to leave the sandbox gets a display-only medium risk "Runs outside the sandbox…" and is judged exactly as without a sandbox.
+- **Verified with a real session (Haiku, 2026-12-26):** a write in the worktree passed as sandboxed; a write to the home folder was high risk and waited; `curl` to an unlisted host passed AAOP but the sandbox refused the connection (403); the retry with `dangerouslyDisableSandbox` waited in Approvals with the "Asks to run outside the sandbox" chip and was denied.
+- **Still to watch:** Expo, Xcode and simulator commands; Jest without `--no-watchman`.
+
 - The docs say Bash sandboxing "isn't a security boundary". AAOP presents it as a strong guard rail, not a guarantee.

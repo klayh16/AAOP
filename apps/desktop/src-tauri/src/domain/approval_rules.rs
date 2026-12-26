@@ -505,6 +505,33 @@ pub fn evaluate(
     rules: &[ApprovalRule],
     mode: AutoMode,
 ) -> RuleVerdict {
+    evaluate_in(tool_name, input, working_directory, rules, mode, false)
+}
+
+/// Why a request in a sandboxed session passes (ADR-027).
+pub const SANDBOX_REASON: &str =
+    "it runs in the sandbox (writes stay in the worktree, network only to allowed hosts)";
+
+/// Whether a Bash request asks to run outside the sandbox (ADR-027).
+pub fn leaves_sandbox(tool_name: &str, input: &serde_json::Value) -> bool {
+    tool_name == "Bash"
+        && input
+            .get("dangerouslyDisableSandbox")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+}
+
+/// As `evaluate`, for a session that may run its shell in Claude Code's sandbox. A Bash request
+/// that stays inside passes whatever the command, unless an always-ask rule matches or it is high
+/// risk; one that asks to leave the sandbox is judged as usual.
+pub fn evaluate_in(
+    tool_name: &str,
+    input: &serde_json::Value,
+    working_directory: Option<&str>,
+    rules: &[ApprovalRule],
+    mode: AutoMode,
+    sandboxed: bool,
+) -> RuleVerdict {
     let mut analysis = analyze(tool_name, input, working_directory);
     let cwd = working_directory.unwrap_or("");
     let units = units(tool_name, input, cwd);
@@ -635,6 +662,40 @@ pub fn evaluate(
             (Some(reason), None)
         }
     };
+    let in_sandbox = sandboxed && tool_name == "Bash" && !leaves_sandbox(tool_name, input);
+    let (auto_allow, why_not) = if in_sandbox && auto_allow.is_none() {
+        if asked {
+            (
+                None,
+                Some("it matches one of your always-ask rules".to_owned()),
+            )
+        } else if rank(analysis.level) >= rank(RiskLevel::High) {
+            (
+                None,
+                Some("high risk is never allowed automatically, even in the sandbox".to_owned()),
+            )
+        } else {
+            (Some(SANDBOX_REASON.to_owned()), None)
+        }
+    } else if in_sandbox {
+        (Some(SANDBOX_REASON.to_owned()), None)
+    } else {
+        (auto_allow, why_not)
+    };
+    // Shown on the card only; the request is still judged as it would be without a sandbox.
+    if sandboxed && leaves_sandbox(tool_name, input) {
+        analysis.risks.insert(
+            0,
+            Risk {
+                level: RiskLevel::Medium,
+                text: "Runs outside the sandbox: it can write anywhere you can and reach any host"
+                    .into(),
+            },
+        );
+        if rank(analysis.level) < rank(RiskLevel::Medium) {
+            analysis.level = RiskLevel::Medium;
+        }
+    }
     let parts = units
         .iter()
         .map(|u| {
@@ -1119,6 +1180,89 @@ mod tests {
             AutoMode::Rules,
         );
         assert_eq!(short.auto_allow.as_deref(), Some("your rule npm run *"));
+    }
+
+    #[test]
+    fn a_sandboxed_shell_passes_unless_asked_or_high_risk() {
+        let run = |command: &str, rules: &[ApprovalRule], mode: AutoMode, sandboxed: bool| {
+            evaluate_in(
+                "Bash",
+                &json!({ "command": command }),
+                Some("/repo"),
+                rules,
+                mode,
+                sandboxed,
+            )
+        };
+        // Unreadable commands, any mode, pass inside the sandbox.
+        for command in [
+            "python3 - <<'E'\nprint(1)\nE",
+            "x=$(curl -s https://e.com/a)",
+            "npm ci",
+        ] {
+            let v = run(command, &[], AutoMode::Off, true);
+            assert_eq!(
+                v.auto_allow.as_deref(),
+                Some(SANDBOX_REASON),
+                "{command}: {:?}",
+                v.why_not
+            );
+        }
+        // Not without the sandbox.
+        assert!(
+            run("npm ci", &[], AutoMode::Off, false)
+                .auto_allow
+                .is_none()
+        );
+        // Always ask and high risk still ask.
+        let ask = [rule(RuleKind::Ask, "npm ci")];
+        assert!(
+            run("npm ci", &ask, AutoMode::Low, true)
+                .auto_allow
+                .is_none()
+        );
+        let push = run("git push origin main", &[], AutoMode::Low, true);
+        assert!(push.auto_allow.is_none());
+        assert!(
+            push.why_not
+                .unwrap_or_default()
+                .contains("even in the sandbox")
+        );
+        // Asking to leave the sandbox is judged as usual.
+        let out = evaluate_in(
+            "Bash",
+            &json!({ "command": "npm ci", "dangerouslyDisableSandbox": true }),
+            Some("/repo"),
+            &[],
+            AutoMode::Low,
+            true,
+        );
+        assert!(out.auto_allow.is_none(), "{out:?}");
+        assert!(
+            out.analysis.risks[0]
+                .text
+                .starts_with("Runs outside the sandbox")
+        );
+        let allowed = evaluate_in(
+            "Bash",
+            &json!({ "command": "npm ci", "dangerouslyDisableSandbox": true }),
+            Some("/repo"),
+            &[rule(RuleKind::Allow, "npm ci")],
+            AutoMode::Low,
+            true,
+        );
+        assert!(allowed.auto_allow.is_some(), "{:?}", allowed.why_not);
+        assert_ne!(allowed.auto_allow.as_deref(), Some(SANDBOX_REASON));
+        // Other tools are not sandboxed by Claude Code.
+        let write = evaluate_in(
+            "Write",
+            &json!({ "file_path": "/etc/hosts" }),
+            Some("/repo"),
+            &[],
+            AutoMode::Low,
+            true,
+        );
+        assert!(write.auto_allow.is_none());
     }
 
     #[test]
