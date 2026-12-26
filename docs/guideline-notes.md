@@ -364,6 +364,8 @@ Reference: commit `888b79a`.
 - **Temporary files:** deleting or writing inside `/tmp` or `/var/folders` (or a folder this same command made with `mktemp`) is cleanup, not a risk. The card then says "Nothing risky found: it only cleans up temporary files".
   - Paths are checked folder by folder: `/tmpfoo` is not temporary, and a path with `..` never is.
   - Deleting a temporary folder itself or everything in it (`rm -rf /tmp`, `rm -rf /tmp/*`) is high risk: other apps' temporary files go too.
+- **Substitutions that only read hide nothing:** `$(mktemp -d)`, `$(git rev-parse --show-toplevel)`, `$(sysctl -n hw.ncpu)`, `$(git ls-files … | grep …)` and the like no longer make a command unreadable. A substitution that runs anything else (`$(curl …)`, `$(rm …)`, a redirect, a nested substitution) still does.
+- **Background jobs that are waited for** (`npm run lint & npm test & wait`) are not counted as left running in the background; `nohup`, `disown` and jobs never waited for still are.
 - **Loops and conditions are read by the commands inside them:**
   - `do rm -rf "$f"` is judged as `rm -rf`, and `if grep -q x f` as `grep`. `done` and `fi` are not parts.
   - A loop header such as `for f in a b` is only a list. One built from `$(…)` cannot be checked, so it needs an exact allow rule; Add rule… offers it.

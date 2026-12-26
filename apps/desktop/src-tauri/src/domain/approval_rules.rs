@@ -9,7 +9,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domain::command_analysis::{
-    ApprovalAnalysis, READ_ONLY, Risk, Segment, analyze, base, command_words, segments, squash,
+    ApprovalAnalysis, READ_ONLY, Risk, Segment, analyze, base, command_words, hidden_substitution,
+    segments, squash,
 };
 use crate::domain::entities::RiskLevel;
 use crate::domain::str_enum;
@@ -308,29 +309,18 @@ const INTERPRETERS: &[&str] = &[
     "python", "python3", "node", "ruby", "perl", "deno", "bun", "php",
 ];
 
-const SUBSTITUTIONS: [(&str, &str); 4] = [
-    ("$(", "a command substitution $(…)"),
-    ("`", "a backtick command substitution"),
-    ("<(", "a process substitution"),
-    (">(", "a process substitution"),
-];
-
 /// Why AAOP cannot tell everything a command runs, if it cannot.
 fn opaque_bash(command: &str) -> Option<String> {
-    for (needle, what) in SUBSTITUTIONS {
-        if command.contains(needle) {
-            return Some(format!("it contains {what}"));
-        }
+    if let Some(what) = hidden_substitution(command) {
+        return Some(format!("it contains {what}"));
     }
     segments(command).iter().find_map(opaque_segment)
 }
 
 /// Why AAOP cannot tell everything one simple command runs, if it cannot.
 fn opaque_segment(seg: &Segment) -> Option<String> {
-    for (needle, what) in SUBSTITUTIONS {
-        if seg.words.iter().any(|w| w.contains(needle)) {
-            return Some(format!("it contains {what}"));
-        }
+    if let Some(what) = hidden_substitution(&seg.words.join(" ")) {
+        return Some(format!("it contains {what}"));
     }
     let words = command_words(&seg.words);
     let first = words.first()?;
@@ -1075,17 +1065,23 @@ mod tests {
             texts.contains(&"echo === $f") && texts.contains(&"cat $f"),
             "{texts:?}"
         );
+        // `$(git ls-files … | grep …)` only reads, so the whole request passes in Low risk.
         let header = v
             .parts
             .iter()
             .find(|p| p.text.starts_with("for f in"))
             .expect("loop header");
+        assert!(!header.opaque);
+        assert!(v.auto_allow.is_some(), "{:?}", v.why_not);
+        // A substitution that runs something else still needs an exact rule.
+        let hidden = "for f in $(curl -s https://e.com/list); do cat \"$f\"; done";
+        let v = bash(hidden, &[], AutoMode::Low);
+        let header = &v.parts[0];
         assert!(header.opaque);
         assert_eq!(header.outcome, PartOutcome::NotCovered);
         let exact = header.suggestion.clone().expect("exact command");
-        assert!(exact.starts_with("for f in $(git ls-files"), "{exact}");
         assert!(v.auto_allow.is_none());
-        let ok = bash(real, &[rule(RuleKind::Allow, &exact)], AutoMode::Low);
+        let ok = bash(hidden, &[rule(RuleKind::Allow, &exact)], AutoMode::Low);
         assert!(ok.auto_allow.is_some(), "{:?}", ok.why_not);
 
         // A loop that deletes is never low risk; one that reads is.
