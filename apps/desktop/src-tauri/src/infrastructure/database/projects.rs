@@ -137,8 +137,43 @@ pub fn set_worktree_setup(
     get_worktree_setup(conn, project_id)
 }
 
+/// Whether agents launched for this project get AAOP's command guidance (default on).
+pub fn agent_guidance(conn: &Connection, project_id: &str) -> AppResult<bool> {
+    Ok(conn.query_row(
+        "SELECT agent_guidance FROM projects WHERE id = ?1",
+        [project_id],
+        |r| r.get::<_, i64>(0),
+    )? != 0)
+}
+
+pub fn set_agent_guidance(conn: &Connection, project_id: &str, on: bool) -> AppResult<()> {
+    let n = conn.execute(
+        "UPDATE projects SET agent_guidance = ?2, updated_at = ?3 WHERE id = ?1",
+        rusqlite::params![project_id, i64::from(on), crate::domain::now_utc()],
+    )?;
+    if n == 0 {
+        return Err(crate::error::AppError::NotFound {
+            entity: "project",
+            id: project_id.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_guidance_is_on_by_default_and_can_be_turned_off() {
+        let conn = crate::infrastructure::database::test_support::db();
+        let dir = tempfile::tempdir().expect("tmp");
+        let project = crate::application::projects::add(&conn, &dir.path().to_string_lossy())
+            .expect("project");
+        assert!(super::agent_guidance(&conn, &project.id).expect("read"));
+        super::set_agent_guidance(&conn, &project.id, false).expect("set");
+        assert!(!super::agent_guidance(&conn, &project.id).expect("read"));
+        assert!(super::set_agent_guidance(&conn, "missing", true).is_err());
+    }
+
     use super::*;
     use crate::infrastructure::database::test_support::db;
 

@@ -179,3 +179,30 @@ pub async fn approval_rule_preview(
         })
         .await?)
 }
+
+/// Whether agents in this project get AAOP's command guidance.
+#[tauri::command]
+pub async fn project_agent_guidance(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<bool, ApiError> {
+    Ok(db
+        .call(move |conn| {
+            crate::infrastructure::database::projects::agent_guidance(conn, &project_id)
+        })
+        .await?)
+}
+
+#[tauri::command]
+pub async fn project_set_agent_guidance(
+    db: State<'_, Db>,
+    project_id: String,
+    on: bool,
+) -> Result<bool, ApiError> {
+    Ok(db
+        .call(move |conn| {
+            crate::infrastructure::database::projects::set_agent_guidance(conn, &project_id, on)?;
+            crate::infrastructure::database::projects::agent_guidance(conn, &project_id)
+        })
+        .await?)
+}

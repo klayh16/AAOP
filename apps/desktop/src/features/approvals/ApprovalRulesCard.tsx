@@ -7,8 +7,10 @@ import {
   addApprovalRule,
   deleteApprovalRule,
   describeError,
+  getAgentGuidance,
   getApprovalAuto,
   listApprovalRules,
+  setAgentGuidance,
   setApprovalAuto,
   testApprovalRule,
   type ApprovalRule,
@@ -73,6 +75,16 @@ export function ApprovalRulesCard({ projectId }: { projectId: string | null }) {
     meta: { success: "Automatic approval updated" },
     onSettled: invalidate,
   });
+  const guidance = useQuery({
+    queryKey: ["agent-guidance", projectId],
+    queryFn: () => getAgentGuidance(projectId ?? ""),
+    enabled: projectId !== null,
+  });
+  const setGuidance = useMutation({
+    mutationFn: (on: boolean) => setAgentGuidance(projectId ?? "", on),
+    meta: { success: "Agent guidance updated" },
+    onSettled: () => void client.invalidateQueries({ queryKey: ["agent-guidance"] }),
+  });
   const [tryText, setTryText] = useState("");
   const trial = useMutation({ mutationFn: () => testApprovalRule(projectId, tryText) });
   const tried = trial.data;
@@ -108,6 +120,27 @@ export function ApprovalRulesCard({ projectId }: { projectId: string | null }) {
           {setMode.error ? (
             <p role="alert" className="small m-0 text-failed">
               {describeError(setMode.error)}
+            </p>
+          ) : null}
+          <label className="ao-guidance-toggle small">
+            <input
+              type="checkbox"
+              checked={guidance.data ?? true}
+              disabled={guidance.isPending || setGuidance.isPending}
+              onChange={(e) => setGuidance.mutate(e.target.checked)}
+            />
+            <span className="flex flex-col gap-0.5">
+              <span>Guide agents toward commands AAOP can check</span>
+              <span className="text-ink-muted">
+                Claude Code sessions get a short note: edit files with its tools, keep commands
+                plain, run checks with the project&apos;s scripts. Fewer requests then wait for you.
+                Applies to sessions started after the change.
+              </span>
+            </span>
+          </label>
+          {setGuidance.error ? (
+            <p role="alert" className="small m-0 text-failed">
+              {describeError(setGuidance.error)}
             </p>
           ) : null}
         </div>

@@ -95,6 +95,8 @@ pub struct LaunchRequest<'a> {
     /// Continue this provider session's conversation under the new id (`--resume <id>
     /// --fork-session`, verified on 2.1.354; TDS §12.3).
     pub resume_provider_session: Option<&'a str>,
+    /// Added to the provider's system prompt when it supports that (`--append-system-prompt`).
+    pub append_system_prompt: Option<&'a str>,
 }
 
 /// One normalized event produced from one provider line.

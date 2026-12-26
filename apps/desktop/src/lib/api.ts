@@ -530,6 +530,13 @@ export function getApprovalAuto(projectId: string): Promise<AutoMode> {
 export function setApprovalAuto(projectId: string, mode: AutoMode): Promise<AutoMode> {
   return invoke<AutoMode>("project_set_approval_auto", { projectId, mode });
 }
+/** Whether agents in a project get AAOP's command guidance (on by default). */
+export function getAgentGuidance(projectId: string): Promise<boolean> {
+  return invoke<boolean>("project_agent_guidance", { projectId });
+}
+export function setAgentGuidance(projectId: string, on: boolean): Promise<boolean> {
+  return invoke<boolean>("project_set_agent_guidance", { projectId, on });
+}
 /** What AAOP would do with a command, without running it. */
 export function testApprovalRule(projectId: string | null, command: string): Promise<RuleVerdict> {
   return invoke<RuleVerdict>("approval_rule_test", { projectId, command });

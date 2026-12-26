@@ -365,6 +365,12 @@ impl Supervisor {
             }
             _ => None,
         };
+        // Agents that ask AAOP get a short note steering them toward commands AAOP can read.
+        let guidance = bridge.is_some()
+            && self
+                .db
+                .with(|conn| projects::agent_guidance(conn, &input.project_id))
+                .unwrap_or(true);
         let mcp_config_path = dir.join("mcp.json");
         let timeout_secs = u64::from(policy.approval_timeout_seconds.clamp(1, 3600));
         let args = adapter.build_launch_args(
@@ -376,6 +382,8 @@ impl Supervisor {
                 resume_provider_session: resume_from
                     .as_ref()
                     .and_then(|s| s.provider_session_id.as_deref()),
+                append_system_prompt: guidance
+                    .then_some(crate::providers::claude_code::guidance::GUIDANCE),
             },
             &probe.flags,
         )?;

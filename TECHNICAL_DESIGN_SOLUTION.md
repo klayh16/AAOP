@@ -1226,7 +1226,10 @@ Use the installed Claude Code CLI's documented non-interactive/print mode for a 
          --permission-prompts host
          --permission-prompt-tool mcp__aaop__approve
          --mcp-config <per-session JSON file in app-data>
+         [--append-system-prompt <AAOP command guidance>]
   ```
+
+  The guidance (`providers/claude_code/guidance.rs`, about 120 tokens) is advice that steers the agent toward commands AAOP can read: its own Edit/Write tools, plain commands without `$(…)`, heredocs or background jobs unless needed, the project's scripts for checks, git and network installs as separate commands. It is added only with the bridge, when the CLI lists the flag and the project keeps `projects.agent_guidance` on (default). AAOP still judges every request itself.
 
   with cwd = the task worktree (ADR-013), stdin = null, stdout/stderr = per-session files (ADR-015). `--output-format stream-json` with `-p` requires `--verbose` on current versions; verify per version.
 - If the permission bridge is unavailable or disabled for the task, launch with `--permission-prompts none` plus the task's static permission mode and allow/deny lists, and record `permission_bridge = static`. Never default to `bypassPermissions`; it requires an explicit per-task user choice with a warning.

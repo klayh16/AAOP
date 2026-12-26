@@ -118,6 +118,14 @@ pub fn build_args(
         // `--session-id` above names the fork; the conversation comes from `previous`.
         args.extend(["--resume".into(), previous.into(), "--fork-session".into()]);
     }
+    // Advice only; an older CLI without the flag simply runs without it.
+    if let Some(note) = request
+        .append_system_prompt
+        .filter(|n| !n.trim().is_empty())
+        && has("--append-system-prompt")
+    {
+        args.extend(["--append-system-prompt".into(), note.into()]);
+    }
     Ok(args)
 }
 
@@ -141,6 +149,7 @@ mod tests {
                 permission_policy: policy,
                 bridge_mcp_config: None,
                 resume_provider_session: None,
+                append_system_prompt: None,
             },
             &all_flags(),
         )
@@ -149,6 +158,38 @@ mod tests {
                 .map(|s| s.into_string().expect("utf8"))
                 .collect()
         })
+    }
+
+    #[test]
+    fn guidance_is_appended_only_when_the_cli_lists_the_flag() {
+        let policy = PermissionPolicy::default();
+        let request = |note| LaunchRequest {
+            provider_session_id: "11111111-2222-4333-8444-555555555555",
+            prompt: "Fix it",
+            permission_policy: &policy,
+            bridge_mcp_config: None,
+            resume_provider_session: None,
+            append_system_prompt: note,
+        };
+        let with = build_args(
+            &request(Some(super::super::guidance::GUIDANCE)),
+            &all_flags(),
+        )
+        .expect("args");
+        let at = with
+            .iter()
+            .position(|a| a == "--append-system-prompt")
+            .expect("flag");
+        assert_eq!(
+            with[at + 1].to_str(),
+            Some(super::super::guidance::GUIDANCE)
+        );
+        let mut older = all_flags();
+        older.insert("--append-system-prompt".into(), false);
+        let without = build_args(&request(Some("note")), &older).expect("args");
+        assert!(!without.iter().any(|a| a == "--append-system-prompt"));
+        let none = build_args(&request(None), &all_flags()).expect("args");
+        assert!(!none.iter().any(|a| a == "--append-system-prompt"));
     }
 
     #[test]
@@ -182,6 +223,7 @@ mod tests {
                 permission_policy: &PermissionPolicy::default(),
                 bridge_mcp_config: Some(config),
                 resume_provider_session: None,
+                append_system_prompt: None,
             },
             &all_flags(),
         )
@@ -213,6 +255,7 @@ mod tests {
                     permission_policy: &PermissionPolicy::default(),
                     bridge_mcp_config: Some(config),
                     resume_provider_session: None,
+                    append_system_prompt: None,
                 },
                 &old,
             )
@@ -279,6 +322,7 @@ mod tests {
                 permission_policy: &PermissionPolicy::default(),
                 bridge_mcp_config: None,
                 resume_provider_session: None,
+                append_system_prompt: None,
             },
             &flags,
         )
@@ -296,6 +340,7 @@ mod tests {
                 permission_policy: &policy,
                 bridge_mcp_config: None,
                 resume_provider_session: Some("old-id"),
+                append_system_prompt: None,
             },
             &all_flags(),
         )
@@ -320,6 +365,7 @@ mod tests {
                     permission_policy: &policy,
                     bridge_mcp_config: None,
                     resume_provider_session: Some("o"),
+                    append_system_prompt: None,
                 },
                 &missing,
             )

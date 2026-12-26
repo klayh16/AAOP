@@ -226,6 +226,7 @@ mod tests {
                 permission_policy: &policy,
                 bridge_mcp_config: None,
                 resume_provider_session: resume,
+                append_system_prompt: None,
             },
             &flags(),
         )
@@ -287,6 +288,7 @@ mod tests {
             permission_policy: &policy,
             bridge_mcp_config: None,
             resume_provider_session: None,
+            append_system_prompt: None,
         };
         assert!(build_args(&req, &f).is_err());
     }

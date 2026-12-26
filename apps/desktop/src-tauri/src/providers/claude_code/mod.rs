@@ -3,6 +3,7 @@
 
 /// Shared with the other providers; kept here so existing paths keep working.
 pub use super::checkpoint_block;
+pub mod guidance;
 pub mod hook_helper;
 mod launch;
 mod parser;

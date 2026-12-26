@@ -17,6 +17,8 @@ Results come from the Milestone 0 spike, which ran real `claude -p` sessions in 
 
 Listed in `--help`: `-p/--print`, `--output-format text|json|stream-json`, `--input-format`, `--verbose`, `--session-id <uuid>`, `-r/--resume`, `--permission-mode` (`acceptEdits`, `auto`, `bypassPermissions`, `manual`, `dontAsk`, `plan`), `--permission-prompts host|none` (v2.1.259+, default `host`), `--allowedTools`, `--mcp-config`.
 
+`--append-system-prompt <prompt>` is listed in `--help` on 2.1.358 ("Add text to the end of the default system prompt"). AAOP passes its command guidance with it (`providers/claude_code/guidance.rs`) when the session uses the permission bridge and the project keeps guidance on; an older CLI without the flag runs without it.
+
 `--permission-prompt-tool` is **not in `--help` but is documented** in the CLI reference (https://code.claude.com/docs/en/cli-reference): "Specify an MCP tool to handle permission prompts in non-interactive mode. Pass the full name, such as `mcp__<server>__<tool>` … Claude Code waits for that tool's MCP server to connect before running the first turn, up to the `MCP_TIMEOUT` startup timeout, 30 seconds by default."
 
 ## 1. Detached launch

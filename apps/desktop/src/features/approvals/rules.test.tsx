@@ -147,4 +147,25 @@ describe("approval rules", () => {
     expect(screen.getByText("Allowed automatically")).toBeInTheDocument();
     expect(screen.getByText(/your rule npm run \*/)).toBeInTheDocument();
   });
+
+  it("turns agent guidance off for the project", async () => {
+    ipc.respond = (command) => {
+      if (command === "project_agent_guidance") return Promise.resolve(true);
+      if (command === "project_set_agent_guidance") return Promise.resolve(false);
+      if (command === "project_approval_auto") return Promise.resolve("low");
+      return Promise.resolve([]);
+    };
+    render(wrap(<ApprovalRulesCard projectId="p1" />));
+    const box = await screen.findByRole("checkbox", {
+      name: /Guide agents toward commands AAOP can check/,
+    });
+    await vi.waitFor(() => expect(box).toBeChecked());
+    fireEvent.click(box);
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "project_set_agent_guidance")?.args).toEqual({
+        projectId: "p1",
+        on: false,
+      }),
+    );
+  });
 });
