@@ -142,6 +142,19 @@ Source: the official Hooks reference (code.claude.com/docs/en/hooks) and setting
 - `--resume <id> --fork-session --session-id <new>`: the init event and the result carry `<new>`, and the conversation is kept. AAOP uses this, so every AAOP session has its own provider session id (needed for hook dedupe and recovery).
 - Resuming from a different working folder also worked. AAOP still requires the task's worktree to exist, because the conversation refers to its files.
 
+## Sandbox spike (2026-12-26, CLI 2.1.358)
+
+Setup: a throwaway Git repo with a worktree under the home folder (not under `/tmp`, which the sandbox may treat as writable), `--settings` with `{"sandbox": {"enabled": true, "autoAllowBashIfSandboxed": false, "network": {"allowedDomains": ["registry.npmjs.org"]}}}`, `--permission-mode manual --permission-prompts host`, and a stub `approve` tool that allowed everything except calls marked `dangerouslyDisableSandbox`. Model `claude-haiku-5-5`, 8 turns, $0.01.
+
+- **Every Bash call still reached the approval tool**, sandboxed or not, because auto-allow was off. A sandboxed call's input carries no sandbox field: `{"command": "…", "description": "…"}`.
+- **A retry outside the sandbox is marked:** the input gains `"dangerouslyDisableSandbox": true`. AAOP can tell the two apart from the input alone.
+- **Writing outside the working directory failed** inside the sandbox: `operation not permitted: /Users/…/outside.txt`. The agent then asked to retry unsandboxed. The stub denied it, and nothing was written.
+- **Network to a host off the list failed** without reaching the approval tool. curl got `CONNECT tunnel failed, response 403` and a `<sandbox_violations> deny network-outbound example.com:443 (user denied)` note. In `-p` with a prompt host, a network prompt is not routed to the permission tool; it is denied.
+- **`npm view` failed** with `EPERM` on `~/.npm/_cacache` (the npm cache lives outside the worktree), and npm printed a misleading "root-owned files" message. Package tools need their cache folders in `sandbox.filesystem.allowWrite`, for example `~/.npm`.
+- **`git add` and `git commit` in a worktree worked**, although the worktree's Git data lives in the main repo's `.git/worktrees/…`.
+- stderr: "Sandboxed commands can't read your SSH credentials by default." The `system/init` event carries `sandbox_enabled`.
+- See `docs/adr/0027-sandboxed-shell.md` (proposed).
+
 ## Still open
 
 - Behavior of `--permission-prompt-tool` when the helper process itself dies mid-request.
