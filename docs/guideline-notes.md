@@ -416,7 +416,7 @@ Reference: commit `888b79a`.
 
 - **Columns:** pin, Name (with a **Not Git** chip for a plain folder: one session at a time, in the folder itself), Folder (hidden when the window is narrow), **Last activity** (the latest change to one of its tasks or sessions; hover for the exact time), Tasks (with "· N active" for tasks running, verifying or waiting for you).
 - **Order:** pinned projects first, the most recently pinned on top; then the others by last activity, newest first; projects with no activity last, by name. Lists that pick a project (New task, Plans) use the same order.
-- **Pinning:** the pin button at the start of a row (shown on hover for unpinned projects) or **Pin / Unpin** on the project's header. At most **3** projects; with three pinned, unpin one first ("You can pin up to 3 projects"). Pinning does not open the project.
+- **Pinning:** the star at the start of a row (yellow when pinned; shown on hover for unpinned projects) or **Pin / Unpin** on the project's header. At most **3** projects; with three pinned, unpin one first ("You can pin up to 3 projects"). Pinning does not open the project.
 - **Sidebar remembers where you were:** each section (Tasks, Plans, Agent sessions, Projects…) reopens on the screen you left it on, for example the project you were looking at. Clicking the section you are already in goes back to its list. ⌘1–8 and the command palette's "Go to" behave the same. New task is not remembered: coming back to Tasks shows the list or the task you had open.
 
 ## 9d. Project settings

@@ -1315,8 +1315,14 @@ body {
   opacity: 0;
 }
 .ao-pin.ao-pin[data-pinned] {
-  color: var(--ink);
+  color: var(--status-approval);
   opacity: 1;
+}
+.ao-star {
+  display: inline-flex;
+}
+.ao-star[data-pinned] {
+  color: var(--status-approval);
 }
 tr:hover .ao-pin,
 tr:focus-within .ao-pin,
@@ -1325,6 +1331,8 @@ tr:focus-within .ao-pin,
 }
 .ao-pin:hover:not(:disabled) {
   background: var(--bg-300);
+}
+.ao-pin:not([data-pinned]):hover:not(:disabled) {
   color: var(--ink);
 }
 .ao-pin:disabled {

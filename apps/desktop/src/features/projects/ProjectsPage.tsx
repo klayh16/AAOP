@@ -76,11 +76,11 @@ function usePin() {
   });
 }
 
-function PinIcon({ filled }: { filled: boolean }) {
+function StarIcon({ filled }: { filled: boolean }) {
   return (
     <svg width={14} height={14} viewBox="0 0 16 16" aria-hidden="true">
       <path
-        d="M6 2h4l-.5 4 2.5 2.5V10H8.6v4L8 15l-.6-1v-4H4V8.5L6.5 6 6 2Z"
+        d="M8 1.6l1.95 3.95 4.36.63-3.15 3.08.74 4.34L8 11.55 4.1 13.6l.74-4.34L1.69 6.18l4.36-.63L8 1.6Z"
         fill={filled ? "currentColor" : "none"}
         stroke="currentColor"
         strokeWidth={1.2}
@@ -115,7 +115,9 @@ function PinButton({
   if (label) {
     return (
       <Button disabled={full || pin.isPending} title={title} onClick={onClick}>
-        <PinIcon filled={pinned} />
+        <span className="ao-star" data-pinned={pinned || undefined}>
+          <StarIcon filled={pinned} />
+        </span>
         {pinned ? "Unpin" : "Pin"}
       </Button>
     );
@@ -132,7 +134,7 @@ function PinButton({
       onClick={onClick}
       onKeyDown={(e) => e.stopPropagation()}
     >
-      <PinIcon filled={pinned} />
+      <StarIcon filled={pinned} />
     </button>
   );
 }
