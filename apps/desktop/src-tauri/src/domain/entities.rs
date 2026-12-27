@@ -20,6 +20,10 @@ pub struct Project {
     pub created_at: String,
     pub updated_at: String,
     pub archived_at: Option<String>,
+    /// When the user pinned it; pinned projects come first (at most three).
+    pub pinned_at: Option<String>,
+    /// The latest change to one of its tasks or sessions.
+    pub last_activity_at: Option<String>,
 }
 
 str_enum! {

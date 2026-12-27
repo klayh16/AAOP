@@ -1278,3 +1278,66 @@ body {
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: var(--space-4);
 }
+
+/* Projects list: pin column, name with chip, folder hidden when narrow. */
+.ao-project-table {
+  container-type: inline-size;
+}
+.ao-project-table .ao-table {
+  table-layout: fixed;
+  width: 100%;
+}
+.ao-project-table th:nth-child(2) {
+  width: 30%;
+}
+.ao-project-table th:nth-child(4),
+.ao-project-table th:nth-child(5) {
+  width: 130px;
+}
+.ao-project-table .ao-pin-col {
+  width: 44px;
+  padding-right: 0;
+}
+.ao-project-name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+.ao-pin {
+  display: inline-flex;
+  height: 24px;
+  width: 24px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  color: var(--ink-faint);
+  opacity: 0;
+}
+.ao-pin.ao-pin[data-pinned] {
+  color: var(--ink);
+  opacity: 1;
+}
+tr:hover .ao-pin,
+tr:focus-within .ao-pin,
+.ao-pin:focus-visible {
+  opacity: 1;
+}
+.ao-pin:hover:not(:disabled) {
+  background: var(--bg-300);
+  color: var(--ink);
+}
+.ao-pin:disabled {
+  cursor: not-allowed;
+}
+tr:hover .ao-pin:disabled {
+  opacity: 0.35;
+}
+@container (max-width: 640px) {
+  .ao-project-table .ao-project-folder {
+    display: none;
+  }
+  .ao-project-table th:nth-child(2) {
+    width: auto;
+  }
+}

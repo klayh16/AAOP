@@ -6,8 +6,14 @@ import { EmptyState, QueryState } from "../../components/aaop/EmptyState";
 import { ListBox, PageHeader, SectionHead, Spacer, Title } from "../../components/aaop/Layout";
 import { SessionRow, TaskRow } from "../../components/aaop/Rows";
 import { StatusBadge } from "../../components/aaop/Status";
-import { addProject, describeError, type Project } from "../../lib/api";
-import { homePath } from "../../lib/format";
+import {
+  addProject,
+  describeError,
+  MAX_PINNED_PROJECTS,
+  setProjectPinned,
+  type Project,
+} from "../../lib/api";
+import { ago, homePath } from "../../lib/format";
 import { useProjects, useSessions, useTasks } from "../../lib/queries";
 import { ProjectSettingsPage } from "./ProjectSettingsPage";
 
@@ -47,11 +53,96 @@ function useAddProject() {
   });
 }
 
+/** Task states that are still in motion or waiting for the user. */
+const OPEN_TASK = new Set([
+  "queued",
+  "running",
+  "waiting_for_input",
+  "waiting_for_approval",
+  "verifying",
+]);
+
+function usePin() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, pinned }: { id: string; pinned: boolean }) => setProjectPinned(id, pinned),
+    meta: {
+      success: (data) => {
+        const p = data as Project;
+        return p.pinnedAt ? `Pinned ${p.name}` : `Unpinned ${p.name}`;
+      },
+    },
+    onSettled: () => void client.invalidateQueries({ queryKey: ["projects"] }),
+  });
+}
+
+function PinIcon({ filled }: { filled: boolean }) {
+  return (
+    <svg width={14} height={14} viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        d="M6 2h4l-.5 4 2.5 2.5V10H8.6v4L8 15l-.6-1v-4H4V8.5L6.5 6 6 2Z"
+        fill={filled ? "currentColor" : "none"}
+        stroke="currentColor"
+        strokeWidth={1.2}
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/** Pin or unpin; at the limit, unpinned projects cannot be pinned. */
+function PinButton({
+  project,
+  pinnedCount,
+  label = false,
+}: {
+  project: Project;
+  pinnedCount: number;
+  label?: boolean;
+}) {
+  const pin = usePin();
+  const pinned = project.pinnedAt !== null;
+  const full = !pinned && pinnedCount >= MAX_PINNED_PROJECTS;
+  const title = full
+    ? `You can pin up to ${MAX_PINNED_PROJECTS} projects`
+    : pinned
+      ? `Unpin ${project.name}`
+      : `Pin ${project.name} to the top`;
+  const onClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    pin.mutate({ id: project.id, pinned: !pinned });
+  };
+  if (label) {
+    return (
+      <Button disabled={full || pin.isPending} title={title} onClick={onClick}>
+        <PinIcon filled={pinned} />
+        {pinned ? "Unpin" : "Pin"}
+      </Button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="ao-pin"
+      data-pinned={pinned || undefined}
+      aria-pressed={pinned}
+      aria-label={title}
+      title={title}
+      disabled={full || pin.isPending}
+      onClick={onClick}
+      onKeyDown={(e) => e.stopPropagation()}
+    >
+      <PinIcon filled={pinned} />
+    </button>
+  );
+}
+
 function ProjectList() {
   const navigate = useApp((s) => s.navigate);
   const projects = useProjects();
   const tasks = useTasks();
   const add = useAddProject();
+  const pinnedCount = (projects.data ?? []).filter((p) => p.pinnedAt).length;
   return (
     <>
       <PageHeader>
@@ -77,36 +168,80 @@ function ProjectList() {
             />
           ) : null}
           {projects.data && projects.data.length > 0 ? (
-            <table className="ao-table">
-              <thead>
-                <tr>
-                  <th scope="col">Name</th>
-                  <th scope="col">Folder</th>
-                  <th scope="col">Type</th>
-                  <th scope="col">Tasks</th>
-                </tr>
-              </thead>
-              <tbody>
-                {projects.data.map((p) => (
-                  <tr
-                    key={p.id}
-                    className="cursor-pointer hover:bg-bg-200"
-                    tabIndex={0}
-                    onClick={() => navigate({ name: "projects", projectId: p.id })}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") navigate({ name: "projects", projectId: p.id });
-                    }}
-                  >
-                    <td className="font-medium">{p.name}</td>
-                    <td className="mono-small text-ink-muted">{homePath(p.rootPath)}</td>
-                    <td>
-                      {p.isGit ? "Git: one worktree per task" : "Folder: one session at a time"}
-                    </td>
-                    <td>{(tasks.data ?? []).filter((t) => t.projectId === p.id).length}</td>
+            <div className="ao-project-table">
+              <table className="ao-table">
+                <thead>
+                  <tr>
+                    <th scope="col" className="ao-pin-col">
+                      <span className="sr-only">Pinned</span>
+                    </th>
+                    <th scope="col">Name</th>
+                    <th scope="col" className="ao-project-folder">
+                      Folder
+                    </th>
+                    <th scope="col">Last activity</th>
+                    <th scope="col">Tasks</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {projects.data.map((p) => {
+                    const own = (tasks.data ?? []).filter((t) => t.projectId === p.id);
+                    const open = own.filter((t) => OPEN_TASK.has(t.status)).length;
+                    return (
+                      <tr
+                        key={p.id}
+                        className="cursor-pointer hover:bg-bg-200"
+                        tabIndex={0}
+                        onClick={() => navigate({ name: "projects", projectId: p.id })}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") navigate({ name: "projects", projectId: p.id });
+                        }}
+                      >
+                        <td className="ao-pin-col">
+                          <PinButton project={p} pinnedCount={pinnedCount} />
+                        </td>
+                        <td className="font-medium">
+                          <span className="ao-project-name">
+                            <span className="truncate" title={p.name}>
+                              {p.name}
+                            </span>
+                            {p.isGit ? null : (
+                              <span
+                                className="ao-chip"
+                                title="Not a Git repository: one session at a time, in the folder itself"
+                              >
+                                Not Git
+                              </span>
+                            )}
+                          </span>
+                        </td>
+                        <td className="ao-project-folder mono-small text-ink-muted">
+                          <span className="block truncate" title={homePath(p.rootPath)}>
+                            {homePath(p.rootPath)}
+                          </span>
+                        </td>
+                        <td
+                          className="whitespace-nowrap text-ink-muted"
+                          title={
+                            p.lastActivityAt
+                              ? new Date(p.lastActivityAt).toLocaleString()
+                              : undefined
+                          }
+                        >
+                          {p.lastActivityAt ? `${ago(p.lastActivityAt)} ago` : "—"}
+                        </td>
+                        <td className="whitespace-nowrap">
+                          {own.length}
+                          {open > 0 ? (
+                            <span className="text-ink-muted"> · {open} active</span>
+                          ) : null}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           ) : null}
         </div>
       </div>
@@ -119,6 +254,8 @@ function ProjectDetail({ project }: { project: Project }) {
   const tasks = useTasks({ projectId: project.id });
   const sessions = useSessions({ projectId: project.id });
   const worktrees = (tasks.data ?? []).filter((t) => t.worktreePath);
+  const projects = useProjects();
+  const pinnedCount = (projects.data ?? []).filter((p) => p.pinnedAt).length;
   return (
     <>
       <PageHeader>
@@ -131,6 +268,7 @@ function ProjectDetail({ project }: { project: Project }) {
           {homePath(project.rootPath)} · {project.isGit ? "Git" : "Not a Git repository"}
         </span>
         <Spacer />
+        <PinButton project={project} pinnedCount={pinnedCount} label />
         <Button
           onClick={() => navigate({ name: "projects", projectId: project.id, view: "settings" })}
         >

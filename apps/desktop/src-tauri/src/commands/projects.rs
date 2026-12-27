@@ -42,6 +42,17 @@ pub async fn project_list(
 }
 
 #[tauri::command]
+pub async fn project_set_pinned(
+    db: State<'_, Db>,
+    project_id: String,
+    pinned: bool,
+) -> Result<Project, ApiError> {
+    Ok(db
+        .call(move |conn| projects::set_pinned(conn, &project_id, pinned))
+        .await?)
+}
+
+#[tauri::command]
 pub async fn project_get(db: State<'_, Db>, project_id: String) -> Result<Project, ApiError> {
     Ok(db
         .call(move |conn| projects::get(conn, &project_id))

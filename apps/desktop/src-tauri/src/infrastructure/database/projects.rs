@@ -17,7 +17,16 @@ pub struct NewProject {
 }
 
 const COLUMNS: &str = "id, name, root_path, display_path, is_git, git_remote_url, default_branch,
-    created_at, updated_at, archived_at";
+    created_at, updated_at, archived_at, pinned_at,
+    (SELECT MAX(at) FROM (
+        SELECT MAX(updated_at) AS at FROM tasks WHERE tasks.project_id = projects.id
+        UNION ALL
+        SELECT MAX(COALESCE(last_activity_at, started_at, created_at)) FROM agent_sessions
+         WHERE agent_sessions.project_id = projects.id
+    )) AS last_activity_at";
+
+/// How many projects may be pinned at once.
+pub const MAX_PINNED: i64 = 3;
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -31,6 +40,8 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
         archived_at: row.get("archived_at")?,
+        pinned_at: row.get("pinned_at")?,
+        last_activity_at: row.get("last_activity_at")?,
     })
 }
 
@@ -79,15 +90,43 @@ pub fn exists(conn: &Connection, id: &str) -> AppResult<bool> {
         .is_some())
 }
 
-/// Active projects by name; archived ones only when asked.
+/// Active projects: pinned first (latest pin on top), then by latest activity, then by name.
+/// Archived ones only when asked.
 pub fn list(conn: &Connection, include_archived: bool) -> AppResult<Vec<Project>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM projects
          WHERE ?1 OR archived_at IS NULL
-         ORDER BY name COLLATE NOCASE, created_at"
+         ORDER BY pinned_at IS NULL, pinned_at DESC,
+                  last_activity_at IS NULL, last_activity_at DESC,
+                  name COLLATE NOCASE, created_at"
     ))?;
     let rows = stmt.query_map([include_archived], from_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Pin or unpin a project. Pinning a fourth one is refused; pinning again moves it to the top.
+pub fn set_pinned(conn: &Connection, project_id: &str, pinned: bool) -> AppResult<Project> {
+    if pinned {
+        let others: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM projects
+             WHERE pinned_at IS NOT NULL AND archived_at IS NULL AND id <> ?1",
+            [project_id],
+            |r| r.get(0),
+        )?;
+        if others >= MAX_PINNED {
+            return Err(AppError::InvalidInput(format!(
+                "You can pin up to {MAX_PINNED} projects. Unpin one first."
+            )));
+        }
+    }
+    let n = conn.execute(
+        "UPDATE projects SET pinned_at = ?2 WHERE id = ?1",
+        params![project_id, pinned.then(now_utc)],
+    )?;
+    if n == 0 {
+        return Err(AppError::not_found("project", project_id));
+    }
+    get(conn, project_id)
 }
 
 /// The project's worktree setup preset; the default (nothing to do) when none was saved.
@@ -266,6 +305,63 @@ pub fn sandbox_settings_document(settings: &SandboxSettings) -> serde_json::Valu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pins_come_first_then_latest_activity() {
+        let conn = crate::infrastructure::database::test_support::db();
+        let mut ids = Vec::new();
+        for name in ["alpha", "bravo", "charlie", "delta", "echo"] {
+            let dir = tempfile::tempdir().expect("tmp").keep();
+            let p = crate::application::projects::add(&conn, &dir.to_string_lossy()).expect("add");
+            conn.execute("UPDATE projects SET name = ?2 WHERE id = ?1", [&p.id, name])
+                .expect("name");
+            ids.push(p.id);
+        }
+        let names = |conn: &Connection| -> Vec<String> {
+            super::list(conn, false)
+                .expect("list")
+                .into_iter()
+                .map(|p| p.name)
+                .collect()
+        };
+        // No activity: by name.
+        assert_eq!(names(&conn), ["alpha", "bravo", "charlie", "delta", "echo"]);
+        // Activity: a task in delta, a newer session in bravo.
+        conn.execute(
+            "INSERT INTO tasks (id, project_id, title, objective, status, created_at, updated_at)
+             VALUES ('t1', ?1, 't', 'o', 'running', '2026-12-01T00:00:00Z', '2026-12-20T00:00:00Z')",
+            [&ids[3]],
+        )
+        .expect("task");
+        conn.execute(
+            "INSERT INTO agent_sessions (id, provider, project_id, origin, control_mode, status,
+                 permission_bridge, capabilities_snapshot_json, created_at, updated_at, last_activity_at)
+             VALUES ('s1', 'claude_code', ?1, 'managed', 'owned_process', 'running', 'none', '{}',
+                 '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-25T00:00:00Z')",
+            [&ids[1]],
+        )
+        .expect("session");
+        assert_eq!(names(&conn), ["bravo", "delta", "alpha", "charlie", "echo"]);
+        let delta = super::get(&conn, &ids[3]).expect("get");
+        assert_eq!(
+            delta.last_activity_at.as_deref(),
+            Some("2026-12-20T00:00:00Z")
+        );
+        // Pins: latest pin on top, at most three.
+        for id in [&ids[4], &ids[0], &ids[2]] {
+            super::set_pinned(&conn, id, true).expect("pin");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(names(&conn), ["charlie", "alpha", "echo", "bravo", "delta"]);
+        let err = super::set_pinned(&conn, &ids[1], true).expect_err("fourth");
+        assert!(err.to_string().contains("up to 3"), "{err}");
+        // Pinning a pinned one again is allowed and moves it up.
+        super::set_pinned(&conn, &ids[4], true).expect("repin");
+        assert_eq!(names(&conn)[0], "echo");
+        super::set_pinned(&conn, &ids[0], false).expect("unpin");
+        super::set_pinned(&conn, &ids[1], true).expect("now fits");
+        assert_eq!(names(&conn), ["bravo", "echo", "charlie", "delta", "alpha"]);
+    }
+
     #[test]
     fn sandbox_settings_default_off_and_are_checked() {
         let conn = crate::infrastructure::database::test_support::db();

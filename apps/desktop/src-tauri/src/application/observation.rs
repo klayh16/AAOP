@@ -801,6 +801,8 @@ mod tests {
             created_at: String::new(),
             updated_at: String::new(),
             archived_at: None,
+            pinned_at: None,
+            last_activity_at: None,
         };
         let all = [
             p("outer", "/nonexistent/work"),

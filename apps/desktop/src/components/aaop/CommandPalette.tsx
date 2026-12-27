@@ -40,7 +40,7 @@ export function CommandPalette() {
             <Command.Item
               key={item.id}
               value={`go ${item.label}`}
-              onSelect={() => navigate({ name: item.id })}
+              onSelect={() => useApp.getState().openSection(item.id)}
             >
               <NavIcon name={item.id} />
               {item.label}

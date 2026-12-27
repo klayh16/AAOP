@@ -1,7 +1,7 @@
 import { QuitGuard } from "./QuitGuard";
 import { useEffect } from "react";
 import { CommandPalette } from "../components/aaop/CommandPalette";
-import { NAV_ITEMS, Sidebar, type NavId } from "../components/aaop/Sidebar";
+import { NAV_ITEMS, Sidebar } from "../components/aaop/Sidebar";
 import { ActivityPage } from "../features/activity/ActivityPage";
 import { ApprovalsPage } from "../features/approvals/ApprovalsPage";
 import { OverviewPage } from "../features/overview/OverviewPage";
@@ -13,11 +13,7 @@ import { stepsNeedingYou } from "../features/plans/PlanDetail";
 import { NewTaskPage } from "../features/tasks/NewTaskPage";
 import { TasksPage } from "../features/tasks/TasksPage";
 import { useDashboard, useLiveUpdates, usePlans } from "../lib/queries";
-import { useApp, type Route } from "./store";
-
-function navId(route: Route): NavId {
-  return route.name === "task-new" ? "tasks" : route.name;
-}
+import { sectionOf, useApp, type Route } from "./store";
 
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -39,7 +35,7 @@ function useShortcuts() {
         const item = NAV_ITEMS.find((i) => i.shortcut === e.key);
         if (item) {
           e.preventDefault();
-          navigate({ name: item.id });
+          useApp.getState().openSection(item.id);
         }
         return;
       }
@@ -86,7 +82,6 @@ export function Shell() {
   useLiveUpdates();
   useShortcuts();
   const route = useApp((s) => s.route);
-  const navigate = useApp((s) => s.navigate);
   const dashboard = useDashboard();
   const activeSessions = dashboard.data?.activeSessions.length ?? 0;
   const pendingApprovals = dashboard.data?.pendingApprovals.length ?? 0;
@@ -100,9 +95,9 @@ export function Shell() {
     <div className="flex h-full min-h-0 bg-bg-000 text-ink">
       <div className="flex w-[232px] flex-none bg-bg-100">
         <Sidebar
-          active={navId(route)}
+          active={sectionOf(route)}
           counts={{ sessions: activeSessions, approvals: pendingApprovals, plans: planWaiting }}
-          onNavigate={(id) => navigate({ name: id })}
+          onNavigate={(id) => useApp.getState().openSection(id)}
           footer={
             <button
               type="button"

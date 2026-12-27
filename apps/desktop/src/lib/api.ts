@@ -32,6 +32,16 @@ export interface Project {
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
+  /** Pinned projects come first, latest pin on top (at most three). */
+  pinnedAt: string | null;
+  /** The latest change to one of its tasks or sessions. */
+  lastActivityAt: string | null;
+}
+
+export const MAX_PINNED_PROJECTS = 3;
+
+export function setProjectPinned(projectId: string, pinned: boolean): Promise<Project> {
+  return invoke<Project>("project_set_pinned", { projectId, pinned });
 }
 
 export function addProject(path: string): Promise<Project> {

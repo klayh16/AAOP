@@ -1928,6 +1928,8 @@ Primary sidebar:
 
 Keep navigation compact. Do not add separate navigation sections for every backend concept in v1.
 
+Each section reopens on the screen it was left on (`lastBySection` in the app store); choosing the section already open returns to its list. New task is not remembered.
+
 ### 13.2 Overview dashboard
 
 Show:
@@ -1946,6 +1948,7 @@ Dashboard cards must be clickable and filter the corresponding list.
 ### 13.3 Projects screen
 
 - Add project through native directory picker.
+- List order: pinned projects first (`projects.pinned_at`, newest pin on top, at most three), then by last activity (latest `tasks.updated_at` or session activity), then by name. Columns: pin, name (Not Git chip), folder, last activity, tasks with the active count.
 - Show root path and Git detection.
 - Show provider availability for this project.
 - Show tasks, worktrees and sessions associated with the project.
