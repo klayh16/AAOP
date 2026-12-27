@@ -342,6 +342,8 @@ pub fn run() {
             commands::plans::plan_approve_milestone,
             commands::plans::plan_set_paused,
             commands::plans::plan_cancel,
+            commands::plans::plan_reopen,
+            commands::plans::plan_discard_reopen,
             commands::plans::plan_update_settings,
             commands::observation::observation_status,
             commands::observation::observation_preview,

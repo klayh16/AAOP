@@ -67,6 +67,8 @@ function plan(overrides: Partial<Plan> = {}): Plan {
     reviewEnabled: true,
     autoAcceptUnchecked: true,
     autoMerge: false,
+    finalReview: true,
+    round: 0,
     integrationTaskId: "checks1",
     plannerSessionId: null,
     baseCommit: "abc",
@@ -83,6 +85,7 @@ function plan(overrides: Partial<Plan> = {}): Plan {
         approvedAt: null,
         checkStatus: null,
         checkNote: null,
+        round: 0,
       },
       {
         id: "m2",
@@ -92,6 +95,7 @@ function plan(overrides: Partial<Plan> = {}): Plan {
         approvedAt: null,
         checkStatus: null,
         checkNote: null,
+        round: 0,
       },
     ],
     steps: [],
@@ -169,6 +173,7 @@ describe("plans", () => {
           reviewEnabled: true,
           autoAcceptUnchecked: true,
           autoMerge: false,
+          finalReview: true,
         },
       }),
     );
@@ -355,6 +360,7 @@ describe("plans", () => {
           approvedAt: null,
           checkStatus: "failed",
           checkNote: "The plan branch fails its checks (failed).",
+          round: 0,
         },
         {
           id: "m2",
@@ -364,6 +370,7 @@ describe("plans", () => {
           approvedAt: null,
           checkStatus: null,
           checkNote: null,
+          round: 0,
         },
       ],
       steps: [step("a", { status: "merged" })],
@@ -431,6 +438,7 @@ describe("plans", () => {
           reviewEnabled: false,
           autoAcceptUnchecked: true,
           autoMerge: true,
+          finalReview: true,
         },
       }),
     );
@@ -446,5 +454,78 @@ describe("plans", () => {
     render(wrap(<PlanDetail planId="plan1" />));
     await screen.findByText(/steps merged/);
     expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
+  });
+});
+
+describe("reopening a done plan", () => {
+  const done = () =>
+    plan({
+      status: "done",
+      statusReason: "Every milestone is merged into the plan branch.",
+      milestones: plan().milestones.map((m) => ({ ...m, approvedAt: "2026-12-26T00:00:00Z" })),
+      steps: [step("a", { status: "merged" }), step("b", { status: "merged", milestoneId: "m2" })],
+    });
+
+  it("asks what is missing, then sends it to the planning agent", async () => {
+    let current = done();
+    ipc.respond = (command, args) => {
+      if (command === "plan_get") return Promise.resolve(current);
+      if (command === "plan_reopen") {
+        current = { ...current, status: "drafting", round: 1 };
+        expect((args as { feedback: string }).feedback).toContain("OCR misses dates");
+        return Promise.resolve(current);
+      }
+      return Promise.resolve([]);
+    };
+    render(wrap(<PlanDetail planId="plan1" />));
+    fireEvent.click(await screen.findByRole("button", { name: "Reopen with changes…" }));
+    const dialog = await screen.findByRole("dialog");
+    const send = within(dialog).getByRole("button", { name: "Reopen and plan" });
+    expect(send).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText("What is missing, or what to add"), {
+      target: { value: "The OCR misses dates; add export." },
+    });
+    fireEvent.click(send);
+    await vi.waitFor(() => expect(ipc.calls.some((c) => c.command === "plan_reopen")).toBe(true));
+  });
+
+  it("shows finished milestones locked in the new draft, and can drop the new ones", async () => {
+    const base = done();
+    const draft: Plan = {
+      ...base,
+      status: "draft",
+      round: 1,
+      milestones: [
+        ...base.milestones,
+        {
+          id: "m3",
+          planId: "plan1",
+          position: 2,
+          name: "M3 Fix what you found",
+          approvedAt: null,
+          checkStatus: null,
+          checkNote: null,
+          round: 1,
+        },
+      ],
+      steps: [...base.steps, step("c", { milestoneId: "m3", taskId: null })],
+    };
+    ipc.respond = (command) => {
+      if (command === "plan_get") return Promise.resolve(draft);
+      if (command === "plan_discard_reopen") return Promise.resolve({ ...base });
+      return Promise.resolve([]);
+    };
+    render(wrap(<PlanDetail planId="plan1" />));
+    expect(
+      await screen.findByText(/Done in earlier rounds · 2 milestone\(s\), 2 step\(s\)/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Reopened · round 1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve new milestones" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Discard changes" }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.some((c) => c.command === "plan_discard_reopen")).toBe(true),
+    );
   });
 });

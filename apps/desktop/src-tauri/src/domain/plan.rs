@@ -56,6 +56,9 @@ impl PlanStatus {
                 | (P::MilestoneReview, P::Active)
                 | (P::MilestoneReview, P::Done)
                 | (P::Active, P::Done)
+                // Reopened with changes, and a reopening dropped (ADR-028).
+                | (P::Done, P::Drafting)
+                | (P::Draft, P::Done)
                 | (
                     P::Drafting | P::Draft | P::Active | P::Paused | P::MilestoneReview,
                     P::Cancelled
@@ -112,6 +115,10 @@ pub struct Plan {
     /// Ready steps merge, and milestones whose plan-branch checks did not fail are approved,
     /// without the user (ADR-024).
     pub auto_merge: bool,
+    /// The last milestone of a round always waits for the user, even with `auto_merge` (ADR-028).
+    pub final_review: bool,
+    /// How many times the plan was reopened after it was done (0: never).
+    pub round: i64,
     /// The hidden task that checks the plan branch at milestone gates.
     pub integration_task_id: Option<String>,
     pub planner_session_id: Option<String>,
@@ -129,6 +136,8 @@ pub struct PlanMilestone {
     pub plan_id: String,
     pub position: i64,
     pub name: String,
+    /// The reopening this milestone was added in (0: the original plan).
+    pub round: i64,
     pub approved_at: Option<String>,
     /// Checks of the plan branch at this milestone's gate: running, passed, failed or skipped.
     pub check_status: Option<String>,
@@ -253,6 +262,8 @@ pub struct PlanSettings {
     pub auto_accept_unchecked: bool,
     #[serde(default)]
     pub auto_merge: bool,
+    #[serde(default = "default_true")]
+    pub final_review: bool,
 }
 
 impl PlanSettings {
@@ -291,6 +302,8 @@ pub struct NewPlan {
     pub auto_accept_unchecked: bool,
     #[serde(default)]
     pub auto_merge: bool,
+    #[serde(default = "default_true")]
+    pub final_review: bool,
 }
 
 fn default_true() -> bool {

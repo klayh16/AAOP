@@ -169,6 +169,7 @@ impl Env {
                 review_enabled: review,
                 auto_accept_unchecked: true,
                 auto_merge: false,
+                final_review: true,
             })
             .expect("plan")
             .id
@@ -698,6 +699,7 @@ fn imported_documents_and_the_brief_are_committed_on_the_plan_branch_only() {
             review_enabled: false,
             auto_accept_unchecked: true,
             auto_merge: false,
+            final_review: true,
         })
         .expect("plan");
     assert_eq!(
@@ -755,6 +757,7 @@ fn a_plan_needs_documents_or_a_description() {
         review_enabled: false,
         auto_accept_unchecked: true,
         auto_merge: false,
+        final_review: true,
     };
     assert!(env.plans.create(base.clone()).is_err());
     let missing = NewPlan {
@@ -819,6 +822,7 @@ fn a_plan_can_start_a_brand_new_project() {
             review_enabled: false,
             auto_accept_unchecked: true,
             auto_merge: false,
+            final_review: true,
         })
         .expect("plan");
     let o = outline(vec![(
@@ -1498,6 +1502,7 @@ fn settings(
         review_enabled: review,
         auto_accept_unchecked: true,
         auto_merge: false,
+        final_review: true,
     }
 }
 
@@ -1605,6 +1610,8 @@ fn automated(
     let mut s = settings(parallel, retries, review);
     s.auto_accept_unchecked = accept;
     s.auto_merge = merge;
+    // The M9.3 behaviour: AAOP may approve the last milestone too.
+    s.final_review = false;
     env.plans.update_settings(id, &s).expect("settings");
 }
 
@@ -1735,4 +1742,208 @@ fn a_paused_plan_does_not_merge_automatically() {
     env.until(&id, "merged after resume", |d| {
         d.plan.status == PlanStatus::Done
     });
+}
+
+#[test]
+fn with_final_review_the_last_milestone_waits_for_the_user() {
+    let env = setup(&["true"]);
+    let id = env.plan_with("", 1, 0, false);
+    let mut s = settings(1, 0, false);
+    s.auto_merge = true;
+    env.plans.update_settings(&id, &s).expect("settings");
+    let o = outline(vec![
+        ("M1", vec![step("a", "scenario=ok write=a.txt", &[])]),
+        ("M2", vec![step("b", "scenario=ok write=b.txt", &["a"])]),
+    ]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    let d = env.until(&id, "the last milestone waits", |d| {
+        d.plan.status == PlanStatus::MilestoneReview
+            && Env::statuses(d, &["a", "b"], StepStatus::Merged)
+    });
+    assert!(
+        d.milestones[0].approved_at.is_some(),
+        "M1 was approved by AAOP"
+    );
+    assert!(d.milestones[1].approved_at.is_none());
+    std::thread::sleep(Duration::from_millis(200));
+    env.plans.reconcile(&id).expect("reconcile");
+    assert_eq!(
+        env.detail(&id).plan.status,
+        PlanStatus::MilestoneReview,
+        "still waiting"
+    );
+    let reason = env.detail(&id).plan.status_reason.unwrap_or_default();
+    assert!(reason.contains("Final review by you"), "{reason}");
+    let done = env.plans.approve_milestone(&id).expect("approve M2");
+    assert_eq!(done.plan.status, PlanStatus::Done);
+}
+
+/// Runs a two-milestone plan to the end with AAOP merging and approving everything.
+fn done_plan(env: &Env) -> String {
+    let id = env.plan_with("", 1, 0, false);
+    automated(env, &id, true, true, 1, 0, false);
+    let o = outline(vec![
+        ("M1 Base", vec![step("a", "scenario=ok write=a.txt", &[])]),
+        (
+            "M2 More",
+            vec![step("b", "scenario=ok write=b.txt", &["a"])],
+        ),
+    ]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    env.until(&id, "plan done", |d| d.plan.status == PlanStatus::Done);
+    id
+}
+
+#[test]
+fn a_done_plan_reopens_with_new_milestones_on_the_same_branch() {
+    let env = setup(&["true"]);
+    let id = done_plan(&env);
+    let before = env.detail(&id);
+    let worktree = PathBuf::from(before.plan.worktree_path.clone().expect("worktree"));
+    let task_a = env.task(&id, "a").id;
+    // The planner answers with a copy of a finished milestone, a reused key and two new ones.
+    let proposal = outline(vec![
+        ("M1 Base", vec![step("a", "changed", &[])]),
+        (
+            "M3 Fix what the user found",
+            vec![
+                step("c", "scenario=ok write=c.txt", &["a"]),
+                step("b", "reused key", &[]),
+            ],
+        ),
+        (
+            "M4 Export",
+            vec![step("d", "scenario=ok write=d.txt", &["c"])],
+        ),
+    ]);
+    std::fs::write(
+        worktree.join("aaop-plan.json"),
+        serde_json::to_string(&proposal).expect("json"),
+    )
+    .expect("plan file");
+
+    assert!(env.plans.reopen(&id, "  ").is_err(), "feedback is required");
+    let reopened = env
+        .plans
+        .reopen(&id, "scenario=plan The OCR misses dates; also add export.")
+        .expect("reopen");
+    assert_eq!(reopened.plan.status, PlanStatus::Drafting);
+    assert_eq!(reopened.plan.round, 1);
+    let d = env.until(&id, "the new milestones", |d| {
+        d.plan.status == PlanStatus::Draft
+    });
+    let names: Vec<_> = d
+        .milestones
+        .iter()
+        .map(|m| (m.name.as_str(), m.round))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("M1 Base", 0),
+            ("M2 More", 0),
+            ("M3 Fix what the user found", 1),
+            ("M4 Export", 1)
+        ]
+    );
+    let a = d.steps.iter().find(|s| s.key == "a").expect("a");
+    assert_eq!(
+        a.objective, "scenario=ok write=a.txt",
+        "finished steps do not change"
+    );
+    assert_eq!(a.status, StepStatus::Merged);
+    assert_eq!(
+        d.steps.iter().filter(|s| s.key == "b").count(),
+        1,
+        "a finished key is not reused"
+    );
+    assert!(d.problems.is_empty(), "{:?}", d.problems);
+    assert!(
+        d.messages
+            .iter()
+            .any(|m| m.role == "user" && m.text.contains("OCR misses dates"))
+    );
+    assert!(d.messages.iter().any(|m| {
+        m.note
+            .as_deref()
+            .unwrap_or("")
+            .contains("Proposed 2 new milestone(s), 2 step(s)")
+    }));
+
+    // Editing the draft cannot touch the finished part.
+    let edited = outline(vec![
+        (
+            "M3 Fix what the user found",
+            vec![step("c", "scenario=ok write=c.txt", &["a"])],
+        ),
+        (
+            "M4 Export",
+            vec![step("d", "scenario=ok write=d.txt", &["c"])],
+        ),
+    ]);
+    let d = env.plans.save_outline(&id, &edited).expect("save");
+    assert_eq!(d.milestones.len(), 4);
+
+    std::fs::remove_file(worktree.join("aaop-plan.json")).expect("remove fixture");
+    let d = env.plans.approve(&id).expect("approve");
+    assert_eq!(d.plan.status, PlanStatus::Active);
+    assert_eq!(
+        env.task(&id, "a").id,
+        task_a,
+        "finished steps keep their tasks"
+    );
+    let d = env.until(&id, "the plan is done again", |d| {
+        d.plan.status == PlanStatus::Done
+    });
+    assert!(Env::statuses(&d, &["a", "b", "c", "d"], StepStatus::Merged));
+    assert!(
+        worktree.join("c.txt").exists()
+            && worktree.join("d.txt").exists()
+            && worktree.join("a.txt").exists()
+    );
+}
+
+#[test]
+fn a_reopening_can_be_dropped_and_needs_the_worktree() {
+    let env = setup(&["true"]);
+    let id = done_plan(&env);
+    let worktree = PathBuf::from(
+        env.detail(&id)
+            .plan
+            .worktree_path
+            .clone()
+            .expect("worktree"),
+    );
+    let proposal = outline(vec![(
+        "M3 Extra",
+        vec![step("c", "scenario=ok write=c.txt", &["a"])],
+    )]);
+    std::fs::write(
+        worktree.join("aaop-plan.json"),
+        serde_json::to_string(&proposal).expect("json"),
+    )
+    .expect("plan file");
+    env.plans
+        .reopen(&id, "scenario=plan add an extra")
+        .expect("reopen");
+    assert!(
+        env.plans.discard_reopen(&id).is_err(),
+        "not while the planner answers"
+    );
+    env.until(&id, "the draft", |d| d.plan.status == PlanStatus::Draft);
+    let d = env.plans.discard_reopen(&id).expect("discard");
+    assert_eq!(d.plan.status, PlanStatus::Done);
+    assert_eq!(d.plan.round, 0);
+    assert_eq!(d.milestones.len(), 2);
+    assert!(d.milestones.iter().all(|m| m.approved_at.is_some()));
+    assert!(env.plans.discard_reopen(&id).is_err());
+
+    std::fs::remove_dir_all(&worktree).expect("remove worktree");
+    let err = env
+        .plans
+        .reopen(&id, "scenario=plan again")
+        .expect_err("no worktree");
+    assert!(err.to_string().contains("worktree is gone"), "{err}");
 }

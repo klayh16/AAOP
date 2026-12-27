@@ -13,7 +13,7 @@ use crate::error::{AppError, AppResult};
 const PLAN_COLUMNS: &str =
     "id, project_id, title, source_path, notes, documents_json, provider, status,
     status_reason, max_parallel, max_auto_retries, review_enabled, auto_accept_unchecked, auto_merge,
-    integration_task_id, planner_session_id, base_commit, branch_name, worktree_path, created_at, updated_at";
+    final_review, round, integration_task_id, planner_session_id, base_commit, branch_name, worktree_path, created_at, updated_at";
 
 fn plan_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
     Ok(Plan {
@@ -31,6 +31,8 @@ fn plan_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
         review_enabled: row.get::<_, i64>("review_enabled")? != 0,
         auto_accept_unchecked: row.get::<_, i64>("auto_accept_unchecked")? != 0,
         auto_merge: row.get::<_, i64>("auto_merge")? != 0,
+        final_review: row.get::<_, i64>("final_review")? != 0,
+        round: row.get("round")?,
         integration_task_id: row.get("integration_task_id")?,
         planner_session_id: row.get("planner_session_id")?,
         base_commit: row.get("base_commit")?,
@@ -90,8 +92,9 @@ pub fn insert(conn: &Connection, record: &PlanRecord<'_>) -> AppResult<Plan> {
     conn.execute(
         "INSERT INTO plans (id, project_id, title, source_path, notes, documents_json, provider,
             status, max_parallel, max_auto_retries, base_commit, branch_name, worktree_path,
-            created_at, updated_at, review_enabled, auto_accept_unchecked, auto_merge)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'draft', ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16)",
+            created_at, updated_at, review_enabled, auto_accept_unchecked, auto_merge, final_review)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'draft', ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16,
+            ?17)",
         params![
             id,
             input.project_id,
@@ -108,7 +111,8 @@ pub fn insert(conn: &Connection, record: &PlanRecord<'_>) -> AppResult<Plan> {
             now,
             input.review_enabled,
             input.auto_accept_unchecked,
-            input.auto_merge
+            input.auto_merge,
+            input.final_review
         ],
     )?;
     get(conn, &id)
@@ -189,6 +193,37 @@ pub fn set_status(
     get(conn, id)
 }
 
+/// Starts a new round on a done plan: the plan becomes a draft of its next milestones.
+pub fn begin_round(conn: &Connection, id: &str) -> AppResult<Plan> {
+    conn.execute(
+        "UPDATE plans SET round = round + 1, updated_at = ?2 WHERE id = ?1",
+        params![id, now_utc()],
+    )?;
+    get(conn, id)
+}
+
+/// Drops the open milestones of a reopened plan, which goes back to done.
+pub fn end_round(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute(
+        "DELETE FROM plan_milestones WHERE plan_id = ?1 AND approved_at IS NULL",
+        [id],
+    )?;
+    conn.execute(
+        "UPDATE plans SET round = round - 1, updated_at = ?2 WHERE id = ?1 AND round > 0",
+        params![id, now_utc()],
+    )?;
+    Ok(())
+}
+
+/// Replaces the status note without changing the status.
+pub fn set_status_reason(conn: &Connection, id: &str, reason: Option<&str>) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plans SET status_reason = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, reason, now_utc()],
+    )?;
+    Ok(())
+}
+
 pub fn set_planner_session(conn: &Connection, id: &str, session_id: &str) -> AppResult<()> {
     conn.execute(
         "UPDATE plans SET planner_session_id = ?2, updated_at = ?3 WHERE id = ?1",
@@ -199,7 +234,7 @@ pub fn set_planner_session(conn: &Connection, id: &str, session_id: &str) -> App
 
 pub fn milestones(conn: &Connection, plan_id: &str) -> AppResult<Vec<PlanMilestone>> {
     let mut stmt = conn.prepare(
-        "SELECT id, plan_id, position, name, approved_at, check_status, check_note
+        "SELECT id, plan_id, position, name, approved_at, check_status, check_note, round
          FROM plan_milestones WHERE plan_id = ?1 ORDER BY position",
     )?;
     let rows = stmt.query_map([plan_id], |row| {
@@ -211,6 +246,7 @@ pub fn milestones(conn: &Connection, plan_id: &str) -> AppResult<Vec<PlanMilesto
             approved_at: row.get(4)?,
             check_status: row.get(5)?,
             check_note: row.get(6)?,
+            round: row.get(7)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -309,22 +345,100 @@ pub fn outline(conn: &Connection, plan_id: &str) -> AppResult<PlanOutline> {
     })
 }
 
-/// Replaces the outline of a plan that has not started. Dependencies on unknown keys are
+/// The outline with the plan's approved milestones (done in an earlier round) in place of
+/// whatever `outline` says about them: they cannot change (ADR-028). Milestones of `outline`
+/// that repeat an approved one, by name or by holding only its step keys, are dropped, so a
+/// planner may answer with the whole plan or only the new part.
+pub fn with_locked(
+    conn: &Connection,
+    plan_id: &str,
+    outline: &PlanOutline,
+) -> AppResult<PlanOutline> {
+    let current = self::outline(conn, plan_id)?;
+    let approved: std::collections::HashSet<String> = milestones(conn, plan_id)?
+        .into_iter()
+        .filter(|m| m.approved_at.is_some())
+        .map(|m| m.name)
+        .collect();
+    let locked: Vec<MilestoneOutline> = current
+        .milestones
+        .into_iter()
+        .filter(|m| approved.contains(&m.name))
+        .collect();
+    let locked_keys: std::collections::HashSet<String> = locked
+        .iter()
+        .flat_map(|m| m.steps.iter().map(|s| s.key.trim().to_owned()))
+        .collect();
+    let fresh = outline.milestones.iter().filter(|m| {
+        let repeats_name = locked.iter().any(|l| l.name.trim() == m.name.trim());
+        let only_locked =
+            !m.steps.is_empty() && m.steps.iter().all(|s| locked_keys.contains(s.key.trim()));
+        !(repeats_name || only_locked)
+    });
+    let mut milestones = locked.clone();
+    for m in fresh {
+        let mut m = m.clone();
+        // A new step cannot take the key of a finished one.
+        m.steps.retain(|s| !locked_keys.contains(s.key.trim()));
+        milestones.push(m);
+    }
+    Ok(PlanOutline { milestones })
+}
+
+/// Replaces the outline of a plan that has not started, or the open part of a reopened one:
+/// approved milestones and their steps stay as they are. Dependencies on unknown keys are
 /// dropped here; `PlanOutline::problems` reports them before approval.
 pub fn replace_outline(
     conn: &mut Connection,
     plan_id: &str,
     outline: &PlanOutline,
 ) -> AppResult<()> {
+    let outline = with_locked(conn, plan_id, outline)?;
+    let round: i64 = conn.query_row("SELECT round FROM plans WHERE id = ?1", [plan_id], |r| {
+        r.get(0)
+    })?;
     let tx = conn.transaction()?;
-    tx.execute("DELETE FROM plan_milestones WHERE plan_id = ?1", [plan_id])?;
+    tx.execute(
+        "DELETE FROM plan_milestones WHERE plan_id = ?1 AND approved_at IS NULL",
+        [plan_id],
+    )?;
     let now = now_utc();
     let mut ids = std::collections::HashMap::new();
+    let mut locked_names = std::collections::HashSet::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT s.key, s.id, m.name FROM plan_steps s JOIN plan_milestones m ON m.id = s.milestone_id
+             WHERE s.plan_id = ?1",
+        )?;
+        let rows = stmt.query_map([plan_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (key, id, name) = row?;
+            ids.insert(key, id);
+            locked_names.insert(name);
+        }
+    }
+    let locked_steps: std::collections::HashSet<String> = ids.keys().cloned().collect();
     for (m, milestone) in outline.milestones.iter().enumerate() {
+        if locked_names.contains(&milestone.name) {
+            continue;
+        }
         let milestone_id = new_id();
         tx.execute(
-            "INSERT INTO plan_milestones (id, plan_id, position, name) VALUES (?1, ?2, ?3, ?4)",
-            params![milestone_id, plan_id, m as i64, milestone.name.trim()],
+            "INSERT INTO plan_milestones (id, plan_id, position, name, round)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                milestone_id,
+                plan_id,
+                m as i64,
+                milestone.name.trim(),
+                round
+            ],
         )?;
         for (s, step) in milestone.steps.iter().enumerate() {
             let key = step.key.trim();
@@ -355,6 +469,9 @@ pub fn replace_outline(
     }
     for milestone in &outline.milestones {
         for step in &milestone.steps {
+            if locked_steps.contains(step.key.trim()) {
+                continue;
+            }
             let Some(id) = ids.get(step.key.trim()) else {
                 continue;
             };
@@ -536,7 +653,8 @@ pub fn update_settings(
     }
     conn.execute(
         "UPDATE plans SET max_parallel = ?2, max_auto_retries = ?3, review_enabled = ?4,
-            auto_accept_unchecked = ?5, auto_merge = ?6, updated_at = ?7 WHERE id = ?1",
+            auto_accept_unchecked = ?5, auto_merge = ?6, final_review = ?8, updated_at = ?7
+         WHERE id = ?1",
         params![
             plan_id,
             settings.max_parallel,
@@ -544,7 +662,8 @@ pub fn update_settings(
             settings.review_enabled,
             settings.auto_accept_unchecked,
             settings.auto_merge,
-            now_utc()
+            now_utc(),
+            settings.final_review
         ],
     )?;
     get(conn, plan_id)

@@ -90,6 +90,7 @@ export function PlanSettingsPage({ plan }: { plan: PlanDetail }) {
   const [reviewEnabled, setReviewEnabled] = useState(plan.reviewEnabled);
   const [autoAcceptUnchecked, setAutoAccept] = useState(plan.autoAcceptUnchecked);
   const [autoMerge, setAutoMerge] = useState(plan.autoMerge);
+  const [finalReview, setFinalReview] = useState(plan.finalReview);
   const save = useMutation({
     mutationFn: () =>
       updatePlanSettings(plan.id, {
@@ -98,6 +99,7 @@ export function PlanSettingsPage({ plan }: { plan: PlanDetail }) {
         reviewEnabled,
         autoAcceptUnchecked,
         autoMerge,
+        finalReview,
       }),
     meta: { success: "Plan settings saved" },
     onSuccess: back,
@@ -166,6 +168,12 @@ export function PlanSettingsPage({ plan }: { plan: PlanDetail }) {
             help="Ready steps merge into the plan branch, and each milestone is approved and the next one opened, without you. AAOP still stops at a merge conflict, when the plan branch fails its checks, and when the plan is paused."
             checked={autoMerge}
             onChange={setAutoMerge}
+          />
+          <Toggle
+            label="Final review by you"
+            help="The last milestone, and the last one after each reopening, always waits for you, even when merging automatically. The plan is done only when you approve it."
+            checked={finalReview}
+            onChange={setFinalReview}
           />
         </Group>
         {save.error ? (

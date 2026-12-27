@@ -26,6 +26,7 @@ import {
   type PlanMilestone,
   type PlanStep,
   type StepReview,
+  discardPlanReopen,
 } from "../../lib/api";
 import { usePlan, useProjects, useTaskDiff } from "../../lib/queries";
 import { DiffView } from "../tasks/DiffView";
@@ -33,6 +34,7 @@ import { ResizablePane } from "../../components/aaop/ResizablePane";
 import { NoChecksWarning } from "./NoChecksWarning";
 import { PlanOutlineView } from "./PlanOutlineView";
 import { PlanSettingsPage } from "./PlanSettingsPage";
+import { ReopenDialog } from "./ReopenDialog";
 
 /** What the plan is built from, for display: document names, or "your description". */
 export function sourcesLabel(plan: Plan): string {
@@ -407,12 +409,19 @@ function DraftView({ plan }: { plan: Plan }) {
   const [local, setLocal] = useState<PlanOutline | null>(null);
   const save = useAction((outline: PlanOutline) => savePlanSteps(plan.id, outline));
   const approve = useAction(() => approvePlan(plan.id), "Plan approved");
+  const discard = useAction(() => discardPlanReopen(plan.id), "New milestones dropped");
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [ref, width] = useWidth<HTMLDivElement>();
   const [tab, setTab] = useState<"steps" | "discussion">("steps");
   const busy = plan.status === "drafting";
-  const outline = local ?? outlineOf(plan);
+  const full = local ?? outlineOf(plan);
+  // A reopened plan: milestones done in earlier rounds are shown, not edited (ADR-028).
+  const doneNames = new Set(plan.milestones.filter((m) => m.approvedAt).map((m) => m.name));
+  const finished = { milestones: full.milestones.filter((m) => doneNames.has(m.name)) };
+  const outline = { milestones: full.milestones.filter((m) => !doneNames.has(m.name)) };
+  const reopened = plan.round > 0;
   const stepCount = outline.milestones.reduce((n, m) => n + m.steps.length, 0);
-  const error = save.error ?? approve.error;
+  const error = save.error ?? approve.error ?? discard.error;
   const narrow = width !== null && width < SIDE_BY_SIDE_WIDTH;
   const steps = (
     <div className="flex min-w-[320px] flex-1 flex-col gap-4 overflow-auto px-6 py-5">
@@ -435,8 +444,17 @@ function DraftView({ plan }: { plan: Plan }) {
           }
           onClick={() => approve.mutate(undefined)}
         >
-          {approve.isPending ? "Starting…" : "Approve plan"}
+          {approve.isPending ? "Starting…" : reopened ? "Approve new milestones" : "Approve plan"}
         </Button>
+        {reopened ? (
+          <Button
+            variant="ghost"
+            disabled={busy || discard.isPending}
+            onClick={() => setConfirmDiscard(true)}
+          >
+            Discard changes
+          </Button>
+        ) : null}
       </div>
       {plan.problems.length > 0 ? (
         <ul className="small m-0 pl-5 text-attention" aria-label="Problems">
@@ -450,12 +468,46 @@ function DraftView({ plan }: { plan: Plan }) {
           {describeError(error)}
         </p>
       ) : null}
+      {reopened ? (
+        <details className="ao-finished">
+          <summary className="small text-ink-muted">
+            Done in earlier rounds · {finished.milestones.length} milestone(s),{" "}
+            {finished.milestones.reduce((n, m) => n + m.steps.length, 0)} step(s), merged and locked
+          </summary>
+          <PlanOutlineView outline={finished} readOnly onChange={() => undefined} />
+        </details>
+      ) : null}
+      {reopened ? (
+        <div className="ao-round-divider" role="separator">
+          <span className="label">Reopened · round {plan.round}</span>
+        </div>
+      ) : null}
+      {reopened && busy && outline.milestones.length === 0 ? (
+        <p className="small m-0 text-ink-muted">
+          The planning agent is reading the plan branch and your feedback…
+        </p>
+      ) : null}
       <PlanOutlineView
         outline={outline}
+        after={reopened ? finished : undefined}
         readOnly={busy}
         onChange={(next) => {
-          setLocal(next);
-          save.mutate(next, { onSettled: () => setLocal(null) });
+          const merged = { milestones: [...finished.milestones, ...next.milestones] };
+          setLocal(merged);
+          save.mutate(merged, { onSettled: () => setLocal(null) });
+        }}
+      />
+      <ConfirmDialog
+        open={confirmDiscard}
+        onOpenChange={setConfirmDiscard}
+        title="Discard the new milestones?"
+        body="The milestones proposed since you reopened the plan are dropped, and the plan is done again. The finished work and the plan branch stay as they are."
+        confirmLabel="Discard changes"
+        danger
+        busy={discard.isPending}
+        onConfirm={() => {
+          setConfirmDiscard(false);
+          discard.mutate(undefined);
         }}
       />
     </div>
@@ -650,6 +702,7 @@ export function PlanDetail({ planId, view }: { planId: string; view?: "settings"
   );
   const cancel = useAction(() => cancelPlan(planId), "Plan cancelled");
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [reopening, setReopening] = useState(false);
   if (!plan.data) return <QueryState query={plan} what="the plan" />;
   const p = plan.data;
   if (view === "settings" && !["done", "cancelled"].includes(p.status)) {
@@ -673,6 +726,9 @@ export function PlanDetail({ planId, view }: { planId: string; view?: "settings"
             <Button disabled={pause.isPending} onClick={() => pause.mutate(p.status === "active")}>
               {p.status === "active" ? "Pause" : "Resume"}
             </Button>
+          ) : null}
+          {p.status === "done" && p.provider === "claude_code" ? (
+            <Button onClick={() => setReopening(true)}>Reopen with changes…</Button>
           ) : null}
           {!["done", "cancelled"].includes(p.status) ? (
             <Button onClick={() => navigate({ name: "plans", planId: p.id, view: "settings" })}>
@@ -700,6 +756,7 @@ export function PlanDetail({ planId, view }: { planId: string; view?: "settings"
             {p.reviewEnabled ? "on" : "off"}
             {p.autoAcceptUnchecked && p.reviewEnabled ? " · auto accept" : ""}
             {p.autoMerge ? " · auto merge" : ""}
+            {p.finalReview ? " · final review by you" : ""}
           </span>
         </div>
         {p.statusReason ? <p className="small m-0 text-ink-muted">{p.statusReason}</p> : null}
@@ -742,6 +799,7 @@ export function PlanDetail({ planId, view }: { planId: string; view?: "settings"
         </div>
       )}
 
+      <ReopenDialog plan={p} open={reopening} onOpenChange={setReopening} />
       <ConfirmDialog
         open={confirmCancel}
         onOpenChange={setConfirmCancel}

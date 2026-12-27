@@ -47,6 +47,7 @@ export function NewPlanDialog({
   const [maxAutoRetries, setMaxAutoRetries] = useState(3);
   const [autoAcceptUnchecked, setAutoAccept] = useState(true);
   const [autoMerge, setAutoMerge] = useState(false);
+  const [finalReview, setFinalReview] = useState(true);
   const [pickError, setPickError] = useState<string | null>(null);
   const project = gitProjects.find((p) => p.id === projectId) ?? gitProjects[0];
   const hasProject =
@@ -69,6 +70,7 @@ export function NewPlanDialog({
         reviewEnabled,
         autoAcceptUnchecked,
         autoMerge,
+        finalReview,
       });
     },
     onSuccess: (plan) => {
@@ -305,6 +307,21 @@ export function NewPlanDialog({
                 Ready steps merge and milestones are approved without you. AAOP still stops at a
                 conflict or when the plan branch fails its checks. You can change this later in the
                 plan&apos;s Settings.
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={finalReview}
+              onChange={(e) => setFinalReview(e.target.checked)}
+            />
+            <span className="flex flex-col">
+              <span className="body">Final review by you</span>
+              <span className="small text-ink-faint">
+                The last milestone always waits for you, even when merging automatically, so the
+                plan is done only when you say so.
               </span>
             </span>
           </label>

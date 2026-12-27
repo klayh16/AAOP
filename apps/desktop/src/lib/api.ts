@@ -1026,6 +1026,10 @@ export interface Plan {
   autoAcceptUnchecked: boolean;
   /** Ready steps merge and milestones are approved without the user (ADR-024). */
   autoMerge: boolean;
+  /** The last milestone of a round always waits for the user (ADR-028). */
+  finalReview: boolean;
+  /** How many times the plan was reopened after it was done (0: never). */
+  round: number;
   /** The hidden task that checks the plan branch at milestone gates. */
   integrationTaskId: string | null;
   plannerSessionId: string | null;
@@ -1041,6 +1045,8 @@ export interface PlanMilestone {
   planId: string;
   position: number;
   name: string;
+  /** The reopening this milestone was added in (0: the original plan). */
+  round: number;
   approvedAt: string | null;
   /** Checks of the plan branch at this milestone's gate. */
   checkStatus: "running" | "passed" | "failed" | "skipped" | null;
@@ -1137,6 +1143,7 @@ export interface NewPlan {
   reviewEnabled?: boolean;
   autoAcceptUnchecked?: boolean;
   autoMerge?: boolean;
+  finalReview?: boolean;
 }
 
 export function listPlans(): Promise<PlanDetail[]> {
@@ -1186,11 +1193,21 @@ export interface PlanSettings {
   reviewEnabled: boolean;
   autoAcceptUnchecked: boolean;
   autoMerge: boolean;
+  finalReview: boolean;
 }
 
 /** Steps at a time, automatic retries and the reviewer, after the plan is created. */
 export function updatePlanSettings(planId: string, settings: PlanSettings): Promise<PlanDetail> {
   return invoke<PlanDetail>("plan_update_settings", { planId, settings });
+}
+
+/** Reopens a done plan: the planning agent proposes the next milestones (ADR-028). */
+export function reopenPlan(planId: string, feedback: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_reopen", { planId, feedback });
+}
+/** Drops the milestones proposed after reopening; the plan is done again. */
+export function discardPlanReopen(planId: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_discard_reopen", { planId });
 }
 
 export function cancelPlan(planId: string): Promise<PlanDetail> {

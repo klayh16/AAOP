@@ -4,8 +4,8 @@ import type { PlanOutline, StepOutline } from "../../lib/api";
 import { StepEditor } from "./OutlineEditor";
 
 /** A new, unused key for a step in milestone `m` (0-based). */
-export function nextKey(outline: PlanOutline, m: number): string {
-  const used = new Set(outline.milestones.flatMap((x) => x.steps.map((s) => s.key)));
+export function nextKey(outline: PlanOutline, m: number, taken: string[] = []): string {
+  const used = new Set([...taken, ...outline.milestones.flatMap((x) => x.steps.map((s) => s.key))]);
   for (let n = 1; ; n++) {
     const key = `m${m + 1}-${n}`;
     if (!used.has(key)) return key;
@@ -159,12 +159,18 @@ export function PlanOutlineView({
   outline,
   readOnly = false,
   onChange,
+  after,
 }: {
   outline: PlanOutline;
   readOnly?: boolean;
+  /** Milestones before these ones (a reopened plan's finished part): numbering continues. */
+  after?: PlanOutline | undefined;
   onChange: (outline: PlanOutline) => void;
 }) {
   const [open, setOpen] = useState<Set<string>>(new Set());
+  const firstMilestone = after?.milestones.length ?? 0;
+  const firstStep = after?.milestones.reduce((n, x) => n + x.steps.length, 0) ?? 0;
+  const takenKeys = after?.milestones.flatMap((x) => x.steps.map((st) => st.key)) ?? [];
   const [editing, setEditing] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<number | null>(null);
   const [name, setName] = useState("");
@@ -203,7 +209,7 @@ export function PlanOutlineView({
       {outline.milestones.map((milestone, m) => (
         <section
           key={m}
-          aria-label={milestone.name || `Milestone ${m + 1}`}
+          aria-label={milestone.name || `Milestone ${firstMilestone + m + 1}`}
           className="flex flex-col gap-3"
         >
           <header className="flex items-center gap-2 border-b border-line pb-2">
@@ -244,7 +250,7 @@ export function PlanOutlineView({
             ) : (
               <>
                 <h3 className="heading m-0 flex-1">
-                  <span className="text-ink-faint">Milestone {m + 1} · </span>
+                  <span className="text-ink-faint">Milestone {firstMilestone + m + 1} · </span>
                   {milestone.name || "Untitled"}
                 </h3>
                 <span className="small text-ink-faint">
@@ -281,7 +287,7 @@ export function PlanOutlineView({
               <StepCard
                 key={step.key || s}
                 step={step}
-                index={(starts[m] ?? 0) + s + 1}
+                index={firstStep + (starts[m] ?? 0) + s + 1}
                 open={open.has(step.key)}
                 editing={editing === `${m}:${s}`}
                 canMoveUp={s > 0}
@@ -317,7 +323,7 @@ export function PlanOutlineView({
               <Button
                 size="sm"
                 onClick={() => {
-                  const key = nextKey(outline, m);
+                  const key = nextKey(outline, firstMilestone + m, takenKeys);
                   setSteps(m, [
                     ...milestone.steps,
                     {

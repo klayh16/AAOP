@@ -216,6 +216,36 @@ in this shape:\n```{PLAN_FENCE}\n{{\"milestones\": [{{\"name\": \"M1 Foundation\
     prompt
 }
 
+/// Asks the planner for the next milestones of a done plan, from the user's feedback (ADR-028).
+/// It runs in the plan's worktree, which holds everything merged so far.
+pub fn reopen_prompt(plan: &Plan, outline: &PlanOutline, feedback: &str) -> AppResult<String> {
+    let json = serde_json::to_string_pretty(outline)
+        .map_err(|e| AppError::Internal(format!("serialize the outline: {e}")))?;
+    Ok(format!(
+        "You are extending the plan \"{title}\" for a software project. Its milestones below were \
+carried out and merged; this repository (the plan branch) holds the result. They are finished \
+and cannot change.\n\n```json\n{json}\n```\n\nThe user tried the result and wrote:\n{feedback}\n\n\
+Read the repository as it is now, and the plan's documents ({docs}) when they help. Then plan \
+the next work as one or more NEW milestones that come after the finished ones: fixes for what \
+the user found, and any features or changes they ask for. Use as many milestones as the work \
+needs, each named for what it delivers. Each step will be given to one coding agent as one \
+task.\n\nRules:\n\
+- Do not change any file. Only read.\n\
+- A step is a coherent piece of work one agent can finish and check in one task, with a clear \
+objective and acceptance criteria that can be verified.\n\
+- Step keys must be new: do not reuse the keys above.\n\
+- `depends_on` lists the keys of the steps whose code a step needs. Finished steps count as \
+done, so a new step may depend on them. Steps that do not depend on each other run at the same \
+time in separate copies of the repository, so let them touch different files where possible.\n\
+- `sections` names the documents, headings or files that the step's agent must read.\n\n\
+End your final message with a fenced code block tagged {PLAN_FENCE} containing only the new \
+milestones, in the same JSON shape: {{\"milestones\": [...]}}.\n",
+        title = plan.title,
+        docs = document_list(plan),
+        feedback = feedback.trim(),
+    ))
+}
+
 /// The plan section of a step's prompt (TDS §10.3: references, not the whole document).
 pub fn prompt_context(conn: &Connection, task_id: &str) -> AppResult<Option<String>> {
     let Some(step) = plans::step_for_task(conn, task_id)? else {
@@ -585,6 +615,117 @@ impl PlanService {
         Ok(plan)
     }
 
+    /// Reopens a done plan with the user's feedback (ADR-028): the planning agent proposes the
+    /// next milestones, which run on the same plan branch once approved.
+    pub fn reopen(&self, plan_id: &str, feedback: &str) -> AppResult<PlanDetail> {
+        let feedback = feedback.trim();
+        if feedback.is_empty() {
+            return Err(AppError::InvalidInput(
+                "write what is missing or what to add".into(),
+            ));
+        }
+        {
+            let _guard = self.guard()?;
+            let (plan, outline) = self
+                .db
+                .with(|conn| Ok((plans::get(conn, plan_id)?, plans::outline(conn, plan_id)?)))?;
+            if plan.status != PlanStatus::Done {
+                return Err(AppError::InvalidInput(
+                    "only a done plan can be reopened".into(),
+                ));
+            }
+            if plan.provider != Provider::ClaudeCode {
+                return Err(AppError::InvalidInput(
+                    "the planning agent runs on Claude Code; start a new plan for other agents"
+                        .into(),
+                ));
+            }
+            let Some(worktree) = plan
+                .worktree_path
+                .as_deref()
+                .filter(|p| Path::new(p).is_dir())
+                .map(PathBuf::from)
+            else {
+                return Err(AppError::InvalidInput(
+                    "the plan's worktree is gone; start a new plan from its branch".into(),
+                ));
+            };
+            let session = self.sup.launch_with(
+                LaunchInput {
+                    project_id: plan.project_id.clone(),
+                    task_id: None,
+                    prompt: reopen_prompt(&plan, &outline, feedback)?,
+                    installation_id: None,
+                    resume: false,
+                },
+                LaunchOptions {
+                    policy: Some(planner_policy()),
+                    working_dir: Some(worktree),
+                    resume_session_id: None,
+                    title: Some(format!("Reopening: {}", plan.title)),
+                },
+            )?;
+            self.db.with(|conn| {
+                plans::begin_round(conn, plan_id)?;
+                plans::add_message(
+                    conn,
+                    plan_id,
+                    "user",
+                    feedback,
+                    Some("Reopened with changes"),
+                    None,
+                )?;
+                plans::set_planner_session(conn, plan_id, &session.id)?;
+                plans::set_status(
+                    conn,
+                    plan_id,
+                    PlanStatus::Drafting,
+                    Some("The planning agent is planning the next milestones."),
+                )?;
+                Ok(())
+            })?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.detail(plan_id)
+    }
+
+    /// Drops the milestones proposed after reopening; the plan is done again.
+    pub fn discard_reopen(&self, plan_id: &str) -> AppResult<PlanDetail> {
+        {
+            let _guard = self.guard()?;
+            self.db.with(|conn| {
+                let plan = plans::get(conn, plan_id)?;
+                if plan.round == 0 || plan.status != PlanStatus::Draft {
+                    return Err(AppError::InvalidInput(
+                        if plan.status == PlanStatus::Drafting {
+                            "the planning agent is still answering".into()
+                        } else {
+                            "only the draft of a reopened plan can be dropped".into()
+                        },
+                    ));
+                }
+                plans::end_round(conn, plan_id)?;
+                plans::add_message(
+                    conn,
+                    plan_id,
+                    "user",
+                    "Dropped the new milestones.",
+                    None,
+                    None,
+                )?;
+                plans::set_status(
+                    conn,
+                    plan_id,
+                    PlanStatus::Done,
+                    Some("Every milestone is merged into the plan branch."),
+                )?;
+                Ok(())
+            })?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.detail(plan_id)
+    }
+
     /// Sends the user's message to the planning agent (ADR-022). The agent continues its
     /// conversation when the provider can resume, otherwise starts over from the documents with
     /// the current outline. A reply with a plan block replaces the draft; an answer alone keeps
@@ -718,7 +859,8 @@ impl PlanService {
                 ));
             }
             self.db.with(|conn| {
-                for step in &steps {
+                // A reopened plan keeps the tasks of its finished steps (ADR-028).
+                for step in steps.iter().filter(|s| s.task_id.is_none()) {
                     let task = crate::application::tasks::create(
                         conn,
                         NewTask {
@@ -750,6 +892,9 @@ impl PlanService {
                     )?;
                     // The task stays ready; only the orchestrator launches it (ADR-022).
                     plans::set_step_task(conn, &step.id, &task.id)?;
+                }
+                if plan.integration_task_id.is_some() {
+                    return plans::set_status(conn, plan_id, PlanStatus::Active, None);
                 }
                 // The hidden task that checks the plan branch at milestone gates (M9.2).
                 let checks = crate::application::tasks::create(
@@ -1436,7 +1581,20 @@ the plan branch and resolve them, or skip the step.",
         //    is approved without the user.
         if plan.status == PlanStatus::MilestoneReview && plan.auto_merge {
             let milestones = self.db.with(|conn| plans::milestones(conn, plan_id))?;
-            if let Some(current) = milestones.iter().find(|m| m.approved_at.is_none())
+            let open = milestones
+                .iter()
+                .filter(|m| m.approved_at.is_none())
+                .count();
+            let current = milestones.iter().find(|m| m.approved_at.is_none());
+            if plan.final_review && open == 1 {
+                // The last milestone of the round waits for the user (ADR-028).
+                const NOTE: &str = "The last milestone waits for you (Final review by you is on).";
+                if plan.status_reason.as_deref() != Some(NOTE) {
+                    self.db
+                        .with(|conn| plans::set_status_reason(conn, plan_id, Some(NOTE)))?;
+                    changed = true;
+                }
+            } else if let Some(current) = current
                 && !matches!(current.check_status.as_deref(), Some("failed" | "running"))
             {
                 let note = format!(
@@ -1645,11 +1803,21 @@ the plan branch and resolve them, or skip the step.",
             let first = before.milestones.iter().all(|m| m.steps.is_empty());
             match reported_outline(conn, session_id)? {
                 Some(outline) => {
+                    // Finished milestones of a reopened plan stay as they are (ADR-028).
+                    let outline = plans::with_locked(conn, &plan.id, &outline)?;
+                    let done = plans::milestones(conn, &plan.id)?
+                        .iter()
+                        .filter(|m| m.approved_at.is_some())
+                        .count();
+                    // The first proposal of the plan, or of this round.
+                    let first = first || (plan.round > 0 && before.milestones.len() == done);
                     let note = if first {
-                        let steps: usize = outline.milestones.iter().map(|m| m.steps.len()).sum();
+                        let new = &outline.milestones[done.min(outline.milestones.len())..];
+                        let steps: usize = new.iter().map(|m| m.steps.len()).sum();
                         format!(
-                            "Proposed {} milestone(s), {steps} step(s)",
-                            outline.milestones.len()
+                            "Proposed {} {}milestone(s), {steps} step(s)",
+                            new.len(),
+                            if plan.round > 0 { "new " } else { "" }
                         )
                     } else {
                         OutlineChanges::between(&before, &outline)
@@ -2027,6 +2195,8 @@ mod tests {
             review_enabled: true,
             auto_accept_unchecked: true,
             auto_merge: false,
+            final_review: true,
+            round: 0,
             integration_task_id: None,
             planner_session_id: None,
             base_commit: None,

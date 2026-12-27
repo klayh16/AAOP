@@ -155,6 +155,23 @@ pub async fn plan_update_settings(
 }
 
 #[tauri::command]
+pub async fn plan_reopen(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+    feedback: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.reopen(&plan_id, &feedback)).await
+}
+
+#[tauri::command]
+pub async fn plan_discard_reopen(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.discard_reopen(&plan_id)).await
+}
+
+#[tauri::command]
 pub async fn plan_cancel(
     plans: State<'_, Arc<PlanService>>,
     plan_id: String,

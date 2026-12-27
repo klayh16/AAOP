@@ -101,12 +101,25 @@ References: Milestone 9.1, ADR-022, commits `21f0231` and `fe8f7db`.
   - **Automation** (ADR-024):
     - **Accept steps without checks automatically** (default on): with no checks, a step the reviewer approved is accepted by AAOP, and the task's note says so. Without a reviewer the step still waits for you.
     - **Merge automatically** (default off): ready steps merge, and milestones are approved and the next one opened, without you. AAOP still stops at a conflict, when the plan branch fails its checks, and while the plan is paused.
+    - **Final review by you** (default on, ADR-028): even with Merge automatically, the last milestone (and the last one after each reopening) waits for you, so a plan is done only when you approve it. The plan's note says "The last milestone waits for you".
 - **When the changes take effect:**
   - More steps at a time starts waiting steps at once.
   - Fewer steps at a time stops nothing; no new step starts until the count is below the new limit.
   - Retries apply to later failures. A step that already used up its retries waits for **Ask the agent to fix**.
   - Turning the reviewer off lets a review already under way finish.
-- The header line shows the current settings: "up to N at a time · M retries per step · reviewer on/off", plus "auto accept" and "auto merge" when on.
+- The header line shows the current settings: "up to N at a time · M retries per step · reviewer on/off", plus "auto accept", "auto merge" and "final review by you" when on.
+
+### Reopen with changes (ADR-028)
+
+- **When:** a plan is done, you try the result, and something is not right, or you want more. **Reopen with changes…** on the plan's header (Claude Code plans).
+- **What to write:** what is missing or wrong, and anything to add or change. Concrete is better: "the OCR misses the date on Điện Máy Xanh invoices" rather than "OCR is bad".
+- **What happens:**
+  1. The planning agent reads the plan branch as it is now and your note, and proposes **one or more new milestones** after the finished ones: fixes, new features or changes, as many as the work needs.
+  2. The draft shows the finished milestones folded and locked ("Done in earlier rounds"), a "Reopened · round N" line, then the new milestones, numbered on from the old ones. Discuss and edit them as with any draft; the finished part cannot change.
+  3. **Approve new milestones** runs them on the same plan branch, with the same checks, reviewer and gates. Nothing runs before you approve.
+  4. **Discard changes** drops the new milestones; the plan is done again.
+- **You can reopen as many times as you need.** Each reopening is a round; the discussion keeps your notes.
+- **Not possible when** the plan's worktree was removed: start a new plan from the plan branch instead.
 
 ### Toasts
 

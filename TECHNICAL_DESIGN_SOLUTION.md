@@ -420,6 +420,7 @@ Start with one task contract, one provider, one managed session, durable state, 
 | ADR-022 | Plans: semi-automatic orchestration with human merge gates | A design document needs milestones, dependent and parallel steps, and later steps need earlier code | A planning agent proposes, the user approves; steps run in dependency order up to `max_parallel` from the plan branch; the user merges each checked step and approves each milestone. See `docs/adr/0022-plans-semi-automatic-orchestration.md` |
 | ADR-025 | Approval rules and automatic approval | Every request needed a click; users want to mark commands high risk and let low-risk ones through | Always ask / Allow rules matched per simple command; per-project Off / My allow rules only / Low risk; high risk and commands AAOP cannot fully read are never automatic; decisions recorded as `auto`. See `docs/adr/0025-approval-rules-and-automatic-approval.md` |
 | ADR-026 | Exact allow for commands AAOP cannot read | Users want to let a repeated `find -exec sh -c …` through after reading it | Only an allow rule that is exactly that command (as written, pipeline and here-document included) covers such a part; broad rules never do; the UI warns before adding. See `docs/adr/0026-exact-allow-for-opaque-commands.md` |
+| ADR-028 | Reopening a done plan; final review by the user | Done was final, so feedback after trying the result meant a new task or plan off the plan branch; with auto merge a plan could end without the user | Reopen with changes adds one or more milestones in a new round on the same branch (finished ones locked); the last open milestone waits for the user unless Final review is off. See `docs/adr/0028-reopen-plans-and-final-review.md` |
 | ADR-027 | Sandboxed shell for Claude Code sessions (accepted) | Approval rules guess from command text; most waiting requests are commands AAOP cannot read | Opt-in per project: launch with Claude Code's OS sandbox (`--settings`, auto-allow off); AAOP allows sandboxed Bash automatically except Always ask and high risk, and judges `dangerouslyDisableSandbox` requests as today. Implemented: migration 0014, `projects.sandbox_*`, `agent_sessions.sandboxed`, `evaluate_in`. See `docs/adr/0027-sandboxed-shell.md` |
 | ADR-024 | Plan automation | Without checks, every step needed a manual accept; every merge and milestone needed the user | Per-plan settings: accept unchecked steps the reviewer approved (default on); merge ready steps and approve milestones whose plan-branch checks did not fail (default off). See `docs/adr/0024-plan-automation.md` |
 | ADR-023 | Generated files are not part of the artifact | Checks that write caches were "mutated artifacts", and caches reached plan branches | Fingerprints and plan snapshots leave out a fixed list of caches and OS/editor litter (not build outputs); projects AAOP creates start with a `.gitignore`. See `docs/adr/0023-generated-files-are-not-the-artifact.md` |
@@ -1095,8 +1096,10 @@ stateDiagram-v2
   active --> paused: user pauses
   paused --> active: user resumes
   active --> milestone_review: every step of the milestone merged or skipped
-  milestone_review --> active: user approves; next milestone opens
+  milestone_review --> active: user approves, next milestone opens
   milestone_review --> done: user approves the last milestone
+  done --> drafting: reopened with changes (ADR-028)
+  draft --> done: reopening discarded
   draft --> cancelled
   active --> cancelled
   paused --> cancelled
@@ -2119,10 +2122,11 @@ Keep command names typed and narrow. Exact names may follow the codebase convent
 - `project_create(parent_dir, name)`: a new folder with an empty Git repository, added as a project
 - `plan_start_drafting(plan_id)`: read-only planning agent (Claude Code), which also starts the plan over; `plan_save_steps(plan_id, outline)`: while a draft
 - `plan_discuss(plan_id, message)`: the next turn of the planning conversation. It carries the current outline; a reply with a plan block replaces the draft. `plan_get` returns the discussion as `messages`
-- `plan_approve(plan_id)`: creates the plan branch and worktree and one task per step
+- `plan_approve(plan_id)`: creates one task per step that has none (the branch and worktree exist from `plan_create`)
+- `plan_reopen(plan_id, feedback)`: a done plan starts a new round; the planning agent proposes new milestones after the finished ones, which stay locked. `plan_discard_reopen(plan_id)`: drops them; the plan is done again (ADR-028)
 - `plan_merge_step(step_id)`, `plan_resolve_conflict(step_id)`, `plan_skip_step(step_id)`
 - `plan_approve_milestone(plan_id)`, `plan_set_paused(plan_id, paused)`, `plan_cancel(plan_id)`
-- `plan_update_settings(plan_id, settings)`: steps at a time (1–8), automatic retries per step (0–10, default 3), reviewer on/off, accept unchecked steps the reviewer approved (default on) and merge automatically (default off, ADR-024). Allowed until the plan ends; applies from the next reconcile, and running steps are not stopped
+- `plan_update_settings(plan_id, settings)`: steps at a time (1–8), automatic retries per step (0–10, default 3), reviewer on/off, accept unchecked steps the reviewer approved (default on), merge automatically (default off, ADR-024) and final review by the user (default on: the last open milestone always waits for the user, ADR-028). Allowed until the plan ends; applies from the next reconcile, and running steps are not stopped
 - Event `aaop://plan-updated` `{ schemaVersion, planId }`
 
 ### 14.6 Settings/diagnostics commands
