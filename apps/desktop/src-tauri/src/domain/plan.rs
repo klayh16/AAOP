@@ -119,6 +119,8 @@ pub struct Plan {
     pub final_review: bool,
     /// How many times the plan was reopened after it was done (0: never).
     pub round: i64,
+    /// The interview before planning (ADR-029); `None` until it starts or is skipped.
+    pub clarify: Option<Clarify>,
     /// The hidden task that checks the plan branch at milestone gates.
     pub integration_task_id: Option<String>,
     pub planner_session_id: Option<String>,
@@ -171,6 +173,135 @@ pub struct PlanStep {
     pub review: Option<serde_json::Value>,
     pub review_session_id: Option<String>,
     pub updated_at: String,
+}
+
+/// The interview that clarifies the requirements before planning (ADR-029).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Clarify {
+    /// asking (questions wait for the user), working (the interviewer runs), done, skipped.
+    pub state: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub rounds: Vec<ClarifyRound>,
+    #[serde(default)]
+    pub coverage: Vec<Coverage>,
+    /// The requirements the interviewer wrote (also `docs/plan/REQUIREMENTS.md`).
+    #[serde(default)]
+    pub requirements: Option<String>,
+    /// Why the last interview turn gave nothing usable, if it did not.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClarifyRound {
+    pub questions: Vec<Question>,
+    /// By question id; missing means "let the agent decide".
+    #[serde(default)]
+    pub answers: HashMap<String, Answer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Coverage {
+    pub area: String,
+    /// clear, assumed or missing.
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub topic: String,
+    pub question: String,
+    #[serde(default)]
+    pub why: String,
+    #[serde(default)]
+    pub options: Vec<QuestionOption>,
+    /// Index of the option the interviewer recommends.
+    #[serde(default)]
+    pub recommended: Option<usize>,
+    #[serde(default)]
+    pub multi: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Answer {
+    #[serde(default)]
+    pub choice: Vec<usize>,
+    #[serde(default)]
+    pub other: String,
+    /// The user leaves it to the agent.
+    #[serde(default)]
+    pub delegate: bool,
+}
+
+impl Answer {
+    pub fn is_empty(&self) -> bool {
+        self.choice.is_empty() && self.other.trim().is_empty()
+    }
+}
+
+/// What the interviewer reports in its `aaop_questions` block, read leniently.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct InterviewReport {
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub coverage: Vec<Coverage>,
+    #[serde(default)]
+    pub questions: Vec<Question>,
+    #[serde(default)]
+    pub requirements: Option<String>,
+}
+
+impl InterviewReport {
+    /// Drops questions without text, gives missing ids, keeps at most eight, and bounds a
+    /// recommendation to the options.
+    pub fn cleaned(mut self) -> Self {
+        self.questions.retain(|q| !q.question.trim().is_empty());
+        self.questions.truncate(8);
+        let mut seen = HashSet::new();
+        for (i, q) in self.questions.iter_mut().enumerate() {
+            if q.id.trim().is_empty() || !seen.insert(q.id.clone()) {
+                q.id = format!("q{}", i + 1);
+                seen.insert(q.id.clone());
+            }
+            q.options.retain(|o| !o.label.trim().is_empty());
+            q.options.truncate(6);
+            if q.recommended.is_some_and(|r| r >= q.options.len()) {
+                q.recommended = None;
+            }
+        }
+        for c in &mut self.coverage {
+            c.state = match c.state.trim().to_lowercase().as_str() {
+                "clear" => "clear",
+                "missing" => "missing",
+                _ => "assumed",
+            }
+            .into();
+        }
+        self.requirements = self.requirements.filter(|r| !r.trim().is_empty());
+        if self.requirements.is_some() && self.questions.is_empty() {
+            self.done = true;
+        }
+        self
+    }
 }
 
 /// One message of the discussion with the planning agent while the plan is a draft.

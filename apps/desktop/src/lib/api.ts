@@ -1035,6 +1035,8 @@ export interface Plan {
   finalReview: boolean;
   /** How many times the plan was reopened after it was done (0: never). */
   round: number;
+  /** The interview before planning (ADR-029); null until it starts or is skipped. */
+  clarify: Clarify | null;
   /** The hidden task that checks the plan branch at milestone gates. */
   integrationTaskId: string | null;
   plannerSessionId: string | null;
@@ -1216,6 +1218,53 @@ export interface PlanSettings {
 /** Steps at a time, automatic retries and the reviewer, after the plan is created. */
 export function updatePlanSettings(planId: string, settings: PlanSettings): Promise<PlanDetail> {
   return invoke<PlanDetail>("plan_update_settings", { planId, settings });
+}
+
+export interface QuestionOption {
+  label: string;
+  description: string;
+}
+export interface Question {
+  id: string;
+  topic: string;
+  question: string;
+  why: string;
+  options: QuestionOption[];
+  recommended: number | null;
+  multi: boolean;
+}
+export interface Answer {
+  choice: number[];
+  other: string;
+  /** Left to the agent. */
+  delegate: boolean;
+}
+export interface Clarify {
+  state: "working" | "asking" | "done" | "skipped" | "failed";
+  sessionId: string | null;
+  rounds: { questions: Question[]; answers: Record<string, Answer> }[];
+  coverage: { area: string; state: "clear" | "assumed" | "missing" }[];
+  requirements: string | null;
+  note: string | null;
+}
+
+/** The interviewer reads the plan's sources and asks what is unclear (ADR-029). */
+export function startPlanClarify(planId: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_start_clarify", { planId });
+}
+/** Sends the answers; `finish` asks for the requirements instead of more questions. */
+export function answerPlanQuestions(
+  planId: string,
+  answers: Record<string, Answer>,
+  finish = false,
+): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_answer_questions", { planId, answers, finish });
+}
+export function skipPlanClarify(planId: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_skip_clarify", { planId });
+}
+export function savePlanRequirements(planId: string, text: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_save_requirements", { planId, text });
 }
 
 /** Reopens a done plan: the planning agent proposes the next milestones (ADR-028). */

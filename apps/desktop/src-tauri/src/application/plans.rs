@@ -17,8 +17,8 @@ use crate::application::sessions::{
 };
 use crate::application::worktrees::{short_id, slug};
 use crate::domain::plan::{
-    CriterionCheck, NewPlan, OutlineChanges, Plan, PlanMilestone, PlanOutline, PlanStatus,
-    PlanStep, StepStatus,
+    Answer, Clarify, ClarifyRound, CriterionCheck, InterviewReport, NewPlan, OutlineChanges, Plan,
+    PlanMilestone, PlanOutline, PlanStatus, PlanStep, Question, StepStatus,
 };
 use crate::domain::session::Provider;
 use crate::domain::task::{
@@ -28,7 +28,7 @@ use crate::domain::task::{
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::database::{Db, plans, projects, sessions, tasks};
 use crate::infrastructure::git::{self, MergeOutcome};
-use crate::providers::checkpoint_block::{PLAN_FENCE, REVIEW_FENCE};
+use crate::providers::checkpoint_block::{PLAN_FENCE, QUESTIONS_FENCE, REVIEW_FENCE};
 
 /// A plan with everything the plan screen shows.
 #[derive(Debug, Clone, Serialize)]
@@ -235,6 +235,17 @@ different files where possible. A step may only depend on steps of its own or ea
 milestones.\n\
 - `sections` names the documents, headings or section numbers that the step's agent must read.\n"
     );
+    if plan
+        .documents
+        .iter()
+        .any(|d| d.ends_with(REQUIREMENTS_FILE))
+    {
+        prompt.push_str(&format!(
+            "- `{DOCS_DIR}/{REQUIREMENTS_FILE}` holds the requirements the user confirmed in an \
+interview. It wins over the other documents where they differ. Build the acceptance criteria \
+and milestone checklists from its Acceptance section, and respect its Out of scope.\n"
+        ));
+    }
     prompt.push_str(CRITERIA_RULES);
     if !only_brief && !plan.brief.trim().is_empty() {
         prompt.push_str(&format!(
@@ -247,6 +258,94 @@ milestones.\n\
 in this shape:\n```{PLAN_FENCE}\n{PLAN_SHAPE}\n```\n"
     ));
     prompt
+}
+
+/// The file the interview's requirements are written to, on the plan branch (ADR-029).
+pub const REQUIREMENTS_FILE: &str = "REQUIREMENTS.md";
+/// At most this many rounds of questions; the last one must end with the requirements.
+pub const MAX_CLARIFY_ROUNDS: usize = 3;
+
+/// How the user answered a question, as the interviewer reads it.
+fn answer_text(q: &Question, a: Option<&Answer>) -> String {
+    let Some(a) = a.filter(|a| !a.is_empty() && !a.delegate) else {
+        return "Left to you: decide, and record it under Assumptions.".into();
+    };
+    let mut parts: Vec<String> = a
+        .choice
+        .iter()
+        .filter_map(|i| q.options.get(*i))
+        .map(|o| o.label.clone())
+        .collect();
+    if !a.other.trim().is_empty() {
+        parts.push(format!("In their words: {}", a.other.trim()));
+    }
+    parts.join("; ")
+}
+
+/// The interviewer's prompt (ADR-029): read the plan's sources, then ask what is unclear, or
+/// write the requirements. Each round starts afresh with the earlier rounds and answers.
+pub fn interview_prompt(plan: &Plan, clarify: &Clarify, finish: bool) -> String {
+    let source = if plan.brief.trim().is_empty() {
+        format!(
+            "The plan's documents are in this repository: {}.",
+            document_list(plan)
+        )
+    } else {
+        format!(
+            "The user described what to build:\n\n{}\n\nTheir documents are in this repository: {}.",
+            plan.brief.trim(),
+            document_list(plan)
+        )
+    };
+    let round = clarify.rounds.len() + 1;
+    let mut out = format!(
+        "You are interviewing the user before the software project \"{title}\" is planned and \
+built by coding agents. Your goal is requirements clear enough that the result will not need \
+rework.\n\n{source}\n\nRead those documents and whatever in the repository helps. Do not \
+change any file.\n\nRules:\n\
+- Ask only questions whose answers change what gets built or how: who the users are, what is \
+in and out of scope, platforms, data, important edge cases, and how the user will judge that \
+it is done. Do not ask what the documents already answer.\n\
+- When a sensible default exists, do not ask: decide, and list it under Assumptions.\n\
+- Ask 3 to 8 questions per round, grouped by `topic`. Prefer 2 to 4 options per question, \
+mark the one you recommend with `recommended` (its index), and say in `why` what the answer \
+changes. Use `multi: true` when several options can apply.\n\
+- Rate how clear each area is in `coverage`: clear, assumed or missing.\n",
+        title = plan.title,
+    );
+    for (i, r) in clarify.rounds.iter().enumerate() {
+        out.push_str(&format!("\nAnswers to round {}:\n", i + 1));
+        for q in &r.questions {
+            out.push_str(&format!(
+                "- {} → {}\n",
+                q.question.trim(),
+                answer_text(q, r.answers.get(&q.id))
+            ));
+        }
+    }
+    let must_finish = finish || round > MAX_CLARIFY_ROUNDS;
+    if must_finish {
+        out.push_str(
+            "\nDo not ask more questions. Write the requirements now; anything still unclear \
+becomes an assumption.\n",
+        );
+    } else {
+        out.push_str(&format!(
+            "\nThis is round {round} of at most {MAX_CLARIFY_ROUNDS}. If nothing important is \
+unclear, finish now instead of asking.\n"
+        ));
+    }
+    out.push_str(&format!(
+        "\nWhen you finish, set `done` to true and put the requirements in `requirements` as \
+Markdown with these sections: Goal, Users, In scope, Out of scope, Decisions (each with the \
+user's answer), Acceptance (observable, with concrete data), Assumptions (what you decided \
+without asking; the user will check these).\n\nEnd your final message with a fenced code block \
+tagged {QUESTIONS_FENCE} containing JSON:\n```{QUESTIONS_FENCE}\n{{\"done\": false, \
+\"coverage\": [{{\"area\": \"Users\", \"state\": \"clear\"}}], \"questions\": [{{\"id\": \"q1\", \
+\"topic\": \"Scope\", \"question\": \"...\", \"why\": \"...\", \"options\": [{{\"label\": \"...\", \
+\"description\": \"...\"}}], \"recommended\": 0, \"multi\": false}}], \"requirements\": null}}\n```\n"
+    ));
+    out
 }
 
 /// Asks the planner for the next milestones of a done plan, from the user's feedback (ADR-028).
@@ -491,6 +590,27 @@ fn reported_outline(conn: &Connection, session_id: &str) -> AppResult<Option<Pla
         .filter_map(|p| serde_json::from_str::<Value>(p).ok())
         .find_map(|v| v.pointer(&format!("/aaop_blocks/{PLAN_FENCE}")).cloned())
         .and_then(|v| serde_json::from_value::<PlanOutline>(v).ok()))
+}
+
+/// The interviewer's `aaop_questions` block from the end of its session.
+fn reported_questions(conn: &Connection, session_id: &str) -> AppResult<Option<InterviewReport>> {
+    let mut stmt = conn.prepare(
+        "SELECT payload_json FROM agent_events WHERE session_id = ?1
+           AND event_type IN ('session.completed', 'session.failed', 'assistant.message')
+         ORDER BY sequence_no DESC LIMIT 20",
+    )?;
+    let payloads: Vec<String> = stmt
+        .query_map([session_id], |r| r.get(0))?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(payloads
+        .iter()
+        .filter_map(|p| serde_json::from_str::<Value>(p).ok())
+        .find_map(|v| {
+            v.pointer(&format!("/aaop_blocks/{QUESTIONS_FENCE}"))
+                .cloned()
+        })
+        .and_then(|v| serde_json::from_value::<InterviewReport>(v).ok()))
 }
 
 impl PlanService {
@@ -771,6 +891,197 @@ impl PlanService {
                 )?;
                 Ok(())
             })?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.detail(plan_id)
+    }
+
+    /// A draft that has no steps yet may be clarified (ADR-029).
+    fn clarifiable(plan: &Plan, steps: usize) -> AppResult<()> {
+        if plan.status != PlanStatus::Draft {
+            return Err(AppError::InvalidInput(
+                if plan.status == PlanStatus::Drafting {
+                    "an agent is still working on the plan".into()
+                } else {
+                    "requirements are clarified before the plan is approved".into()
+                },
+            ));
+        }
+        if steps > 0 {
+            return Err(AppError::InvalidInput(
+                "the plan already has steps; discuss changes with the planning agent instead"
+                    .into(),
+            ));
+        }
+        if plan.provider != Provider::ClaudeCode {
+            return Err(AppError::InvalidInput(
+                "the interviewer runs on Claude Code; with other agents, add the steps yourself"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Starts an interview turn: read-only, in the plan's worktree (the caller holds the guard).
+    fn launch_interview(&self, plan: &Plan, mut clarify: Clarify, finish: bool) -> AppResult<()> {
+        let session = self.sup.launch_with(
+            LaunchInput {
+                project_id: plan.project_id.clone(),
+                task_id: None,
+                prompt: interview_prompt(plan, &clarify, finish),
+                installation_id: None,
+                resume: false,
+            },
+            LaunchOptions {
+                policy: Some(planner_policy()),
+                working_dir: plan.worktree_path.as_ref().map(PathBuf::from),
+                resume_session_id: None,
+                title: Some(format!("Clarifying: {}", plan.title)),
+            },
+        )?;
+        clarify.state = "working".into();
+        clarify.session_id = Some(session.id.clone());
+        clarify.note = None;
+        self.db.with(|conn| {
+            plans::set_clarify(conn, &plan.id, &clarify)?;
+            plans::set_status(
+                conn,
+                &plan.id,
+                PlanStatus::Drafting,
+                Some(if finish {
+                    "The interviewer is writing the requirements."
+                } else {
+                    "The interviewer is reading the documents."
+                }),
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Asks the interviewer for questions about what is unclear before planning (ADR-029).
+    pub fn start_clarify(&self, plan_id: &str) -> AppResult<PlanDetail> {
+        {
+            let _guard = self.guard()?;
+            let (plan, steps) = self.db.with(|conn| {
+                Ok((
+                    plans::get(conn, plan_id)?,
+                    plans::steps(conn, plan_id)?.len(),
+                ))
+            })?;
+            Self::clarifiable(&plan, steps)?;
+            self.launch_interview(&plan, Clarify::default(), false)?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.detail(plan_id)
+    }
+
+    /// Records the answers to the open round, then asks for the next round, or the requirements
+    /// when `finish` (or after the last round).
+    pub fn answer_questions(
+        &self,
+        plan_id: &str,
+        answers: &std::collections::HashMap<String, Answer>,
+        finish: bool,
+    ) -> AppResult<PlanDetail> {
+        {
+            let _guard = self.guard()?;
+            let (plan, steps) = self.db.with(|conn| {
+                Ok((
+                    plans::get(conn, plan_id)?,
+                    plans::steps(conn, plan_id)?.len(),
+                ))
+            })?;
+            Self::clarifiable(&plan, steps)?;
+            let mut clarify = plan
+                .clarify
+                .clone()
+                .filter(|c| c.state == "asking")
+                .ok_or_else(|| AppError::InvalidInput("no questions are waiting".into()))?;
+            if let Some(round) = clarify.rounds.last_mut() {
+                round.answers = answers
+                    .iter()
+                    .filter(|(id, _)| round.questions.iter().any(|q| &q.id == *id))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+            }
+            let finish = finish || clarify.rounds.len() >= MAX_CLARIFY_ROUNDS;
+            self.launch_interview(&plan, clarify, finish)?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.detail(plan_id)
+    }
+
+    /// Goes straight to planning without an interview.
+    pub fn skip_clarify(&self, plan_id: &str) -> AppResult<PlanDetail> {
+        {
+            let _guard = self.guard()?;
+            self.db.with(|conn| {
+                let plan = plans::get(conn, plan_id)?;
+                Self::clarifiable(&plan, plans::steps(conn, plan_id)?.len())?;
+                let mut clarify = plan.clarify.unwrap_or_default();
+                clarify.state = "skipped".into();
+                plans::set_clarify(conn, plan_id, &clarify)
+            })?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.detail(plan_id)
+    }
+
+    /// Writes the requirements to `docs/plan/REQUIREMENTS.md` on the plan branch, commits them
+    /// and lists the file among the plan's documents. The caller holds the guard.
+    fn write_requirements(&self, plan: &Plan, text: &str) -> AppResult<()> {
+        let worktree = plan
+            .worktree_path
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .ok_or_else(|| AppError::InvalidInput("the plan's worktree is missing".into()))?;
+        let dir = worktree.join(DOCS_DIR);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| AppError::Internal(format!("cannot create {DOCS_DIR}: {e}")))?;
+        let body = format!("{}\n", text.trim_end());
+        let file = dir.join(REQUIREMENTS_FILE);
+        if std::fs::read_to_string(&file).ok().as_deref() != Some(body.as_str()) {
+            std::fs::write(&file, &body).map_err(|e| {
+                AppError::Internal(format!("could not write the requirements: {e}"))
+            })?;
+            git::commit_paths(
+                &worktree,
+                &[&format!("{DOCS_DIR}/{REQUIREMENTS_FILE}")],
+                &format!("Plan requirements: {}", plan.title.trim()),
+            )?;
+        }
+        let path = format!("{DOCS_DIR}/{REQUIREMENTS_FILE}");
+        if !plan.documents.contains(&path) {
+            let mut documents = plan.documents.clone();
+            documents.push(path);
+            self.db
+                .with(|conn| plans::set_documents(conn, &plan.id, &documents))?;
+        }
+        Ok(())
+    }
+
+    /// The user's edit of the requirements, committed on the plan branch.
+    pub fn save_requirements(&self, plan_id: &str, text: &str) -> AppResult<PlanDetail> {
+        if text.trim().is_empty() {
+            return Err(AppError::InvalidInput(
+                "the requirements cannot be empty".into(),
+            ));
+        }
+        {
+            let _guard = self.guard()?;
+            let plan = self.db.with(|conn| plans::get(conn, plan_id))?;
+            if !matches!(plan.status, PlanStatus::Draft) {
+                return Err(AppError::InvalidInput(
+                    "the requirements can be edited while the plan is a draft".into(),
+                ));
+            }
+            self.write_requirements(&plan, text)?;
+            let mut clarify = plan.clarify.clone().unwrap_or_default();
+            clarify.state = "done".into();
+            clarify.requirements = Some(text.trim().to_owned());
+            self.db
+                .with(|conn| plans::set_clarify(conn, plan_id, &clarify))?;
         }
         self.sink.plan_updated(plan_id);
         self.detail(plan_id)
@@ -1627,6 +1938,9 @@ the plan branch and resolve them, or skip the step.",
     fn reconcile_locked(&self, plan_id: &str) -> AppResult<bool> {
         let plan = self.db.with(|conn| plans::get(conn, plan_id))?;
         match plan.status {
+            PlanStatus::Drafting if plan.clarify.as_ref().is_some_and(|c| c.state == "working") => {
+                return self.ingest_clarify(&plan);
+            }
             PlanStatus::Drafting => return self.ingest_draft(&plan),
             PlanStatus::Active | PlanStatus::Paused | PlanStatus::MilestoneReview => {}
             _ => return Ok(false),
@@ -1841,6 +2155,67 @@ the plan branch and resolve them, or skip the step.",
         };
         self.db.with(|conn| {
             plans::set_status(conn, &plan.id, PlanStatus::MilestoneReview, Some(&reason))
+        })?;
+        Ok(true)
+    }
+
+    /// Takes the interviewer's answer once its session ended (ADR-029).
+    fn ingest_clarify(&self, plan: &Plan) -> AppResult<bool> {
+        let Some(mut clarify) = plan.clarify.clone() else {
+            return Ok(false);
+        };
+        let Some(session_id) = clarify.session_id.clone() else {
+            return Ok(false);
+        };
+        let (status, report) = self.db.with(|conn| {
+            let session = sessions::get(conn, &session_id)?;
+            if !session.status.is_terminal() {
+                return Ok((None, None));
+            }
+            Ok((Some(session.status), reported_questions(conn, &session_id)?))
+        })?;
+        let Some(status) = status else {
+            return Ok(false);
+        };
+        let reason = match report.map(InterviewReport::cleaned) {
+            Some(report) if report.done && report.requirements.is_some() => {
+                let text = report.requirements.clone().unwrap_or_default();
+                self.write_requirements(plan, &text)?;
+                clarify.state = "done".into();
+                clarify.requirements = Some(text.trim().to_owned());
+                if !report.coverage.is_empty() {
+                    clarify.coverage = report.coverage;
+                }
+                "Check the requirements, then plan from them."
+            }
+            Some(report) if !report.questions.is_empty() => {
+                clarify.state = "asking".into();
+                clarify.rounds.push(ClarifyRound {
+                    questions: report.questions,
+                    answers: Default::default(),
+                });
+                if !report.coverage.is_empty() {
+                    clarify.coverage = report.coverage;
+                }
+                "Answer the questions, or let the agent decide."
+            }
+            _ => {
+                clarify.state = if clarify.rounds.is_empty() {
+                    "failed"
+                } else {
+                    "asking"
+                }
+                .into();
+                clarify.note = Some(format!(
+                    "The interviewer gave no questions or requirements ({status}). Try again, or skip to planning."
+                ));
+                "The interview did not finish."
+            }
+        };
+        self.db.with(|conn| {
+            plans::set_clarify(conn, &plan.id, &clarify)?;
+            plans::set_status(conn, &plan.id, PlanStatus::Draft, Some(reason))?;
+            Ok(())
         })?;
         Ok(true)
     }
@@ -2253,6 +2628,7 @@ mod tests {
             auto_merge: false,
             final_review: true,
             round: 0,
+            clarify: None,
             integration_task_id: None,
             planner_session_id: None,
             base_commit: None,

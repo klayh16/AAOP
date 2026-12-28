@@ -69,6 +69,7 @@ function plan(overrides: Partial<Plan> = {}): Plan {
     autoMerge: false,
     finalReview: true,
     round: 0,
+    clarify: null,
     integrationTaskId: "checks1",
     plannerSessionId: null,
     baseCommit: "abc",
@@ -647,5 +648,129 @@ describe("acceptance criteria and checklists", () => {
     expect(within(list).getByLabelText("met")).toHaveTextContent("✓");
     expect(within(list).getByLabelText("not met")).toHaveTextContent("✗");
     expect(within(list).getByText("Errors do not name the line.")).toBeInTheDocument();
+  });
+});
+
+describe("clarify before planning", () => {
+  const fresh = () => plan({ status: "draft", branchName: null, steps: [] });
+  const round = {
+    questions: [
+      {
+        id: "q1",
+        topic: "Users",
+        question: "Who uses it?",
+        why: "Sharing needs accounts",
+        options: [
+          { label: "Just me", description: "" },
+          { label: "A family", description: "Shared budget" },
+        ],
+        recommended: 0,
+        multi: false,
+      },
+      {
+        id: "q2",
+        topic: "Data",
+        question: "Which currencies?",
+        why: "",
+        options: [],
+        recommended: null,
+        multi: false,
+      },
+      {
+        id: "q3",
+        topic: "Data",
+        question: "Where is data kept?",
+        why: "",
+        options: [{ label: "On the phone", description: "" }],
+        recommended: 0,
+        multi: false,
+      },
+    ],
+    answers: {},
+  };
+
+  it("offers to ask first or skip, and shows the stage", async () => {
+    ipc.respond = (command) =>
+      Promise.resolve(command === "plan_get" ? fresh() : command === "project_list" ? [] : {});
+    render(wrap(<PlanDetail planId="plan1" />));
+    expect(
+      await screen.findByRole("button", { name: "Ask me questions first" }),
+    ).toBeInTheDocument();
+    const stages = screen.getByRole("list", { name: "Plan stages" });
+    expect(within(stages).getByText("Clarify")).toHaveAttribute("aria-current", "step");
+    fireEvent.click(screen.getByRole("button", { name: "Skip, plan now" }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.some((c) => c.command === "plan_skip_clarify")).toBe(true),
+    );
+  });
+
+  it("answers with a choice, in the user's words, or leaves it to the agent", async () => {
+    const asking = {
+      ...fresh(),
+      clarify: {
+        state: "asking" as const,
+        sessionId: null,
+        rounds: [round],
+        coverage: [{ area: "Users", state: "missing" as const }],
+        requirements: null,
+        note: null,
+      },
+    };
+    ipc.respond = (command) =>
+      Promise.resolve(command === "plan_get" ? asking : command === "project_list" ? [] : asking);
+    render(wrap(<PlanDetail planId="plan1" />));
+    expect(await screen.findByText("Users · Missing")).toBeInTheDocument();
+    expect(screen.getAllByText("Recommended")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("radio", { name: /A family/ }));
+    fireEvent.change(screen.getByLabelText("Other answer: Which currencies?"), {
+      target: { value: "VND and USD" },
+    });
+    const delegate = screen.getAllByRole("checkbox", {
+      name: /Let the agent decide/,
+    })[2] as HTMLElement;
+    fireEvent.click(delegate);
+    expect(screen.getByText(/3\/3 answered/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_answer_questions")?.args).toEqual({
+        planId: "plan1",
+        answers: {
+          q1: { choice: [1], other: "", delegate: false },
+          q2: { choice: [], other: "VND and USD", delegate: false },
+          q3: { choice: [], other: "", delegate: true },
+        },
+        finish: false,
+      }),
+    );
+  });
+
+  it("edits the requirements and plans from them", async () => {
+    const done = {
+      ...fresh(),
+      clarify: {
+        state: "done" as const,
+        sessionId: null,
+        rounds: [round],
+        coverage: [],
+        requirements: "# Requirements\n\n## Goal\nTrack spending.\n\n## Assumptions\n- VND only",
+        note: null,
+      },
+    };
+    ipc.respond = (command) =>
+      Promise.resolve(command === "plan_get" ? done : command === "project_list" ? [] : done);
+    render(wrap(<PlanDetail planId="plan1" />));
+    const box = await screen.findByLabelText("Requirements");
+    const plan_ = screen.getByRole("button", { name: "Plan from these requirements" });
+    expect(plan_).toBeEnabled();
+    fireEvent.change(box, { target: { value: "# Requirements\n\n## Goal\nFamily spending." } });
+    expect(plan_).toBeDisabled();
+    expect(screen.getByText(/No Assumptions section/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_save_requirements")?.args).toEqual({
+        planId: "plan1",
+        text: "# Requirements\n\n## Goal\nFamily spending.",
+      }),
+    );
   });
 });

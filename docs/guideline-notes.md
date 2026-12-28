@@ -166,6 +166,17 @@ Reference: commit `9eb8afb`.
 5. Choose the number of steps that may run at the same time.
 6. Press Create plan.
 
+## 4a. Clarify before planning (ADR-029)
+
+- **Where:** a new plan's page, before any steps exist. The header shows Describe › **Clarify** › Plan › Run.
+- **Ask me questions first** (recommended) or **Skip, plan now**. Skip when your documents already settle users, scope, platforms, data and what "done" means.
+- **The interviewer** reads your description, documents and the repository without changing anything, and asks only what changes what gets built. "How clear it is" shows each area as Clear, Assumed or Missing.
+- **Answering:** pick an option (the **Recommended** one is labelled), write your own in **Other**, or tick **Let the agent decide**. Unanswered questions are left to the agent too, and appear under Assumptions.
+- **Rounds:** **Send answers** may bring a few follow-up questions, at most 3 rounds. **Enough, write the requirements** stops at any time.
+- **Requirements:** the result is `docs/plan/REQUIREMENTS.md` on the plan branch (Goal, Users, In scope, Out of scope, Decisions, Acceptance, Assumptions). Read **Assumptions** carefully, edit anything, **Save changes**, then **Plan from these requirements**. The planning agent follows this file over your other documents, and builds acceptance criteria and milestone checklists from its Acceptance section.
+- **Later:** the plan page has a **Requirements** link to read them again.
+- If the interviewer returns nothing usable, the page says so: **Try again**, or skip to planning.
+
 ## 5. Reviewing and discussing the draft
 
 Reference: commit `f498763`.

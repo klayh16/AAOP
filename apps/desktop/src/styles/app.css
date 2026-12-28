@@ -1426,3 +1426,91 @@ tr:hover .ao-pin:disabled {
   border-radius: var(--radius-sm);
   padding: var(--space-2) var(--space-3);
 }
+
+/* Clarify before planning (ADR-029). */
+.ao-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+.ao-stages li + li::before {
+  content: "›";
+  margin-right: var(--space-1);
+  color: var(--ink-faint);
+}
+.ao-stages li[data-done] {
+  color: var(--ink-muted);
+}
+.ao-stages li[aria-current="step"] {
+  color: var(--ink);
+  font-weight: 600;
+}
+.ao-question {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-000);
+}
+.ao-question[data-answered] {
+  border-color: var(--line-strong);
+}
+.ao-option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+.ao-option input {
+  margin-top: 4px;
+}
+.ao-recommended {
+  margin-left: var(--space-2);
+  border-radius: var(--radius-sm);
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--status-success);
+  background: var(--status-success-soft);
+}
+.ao-coverage {
+  border-radius: var(--radius-sm);
+  padding: 1px 8px;
+  font-size: 12px;
+}
+.ao-coverage.ao-coverage-clear {
+  color: var(--status-success);
+  background: var(--status-success-soft);
+}
+.ao-coverage.ao-coverage-assumed {
+  color: var(--status-approval);
+  background: var(--status-approval-soft);
+}
+.ao-coverage.ao-coverage-missing {
+  color: var(--status-failed);
+  background: var(--status-failed-soft);
+}
+.ao-clarify-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-2);
+  border-top: 1px solid var(--line);
+  padding: var(--space-3) 0;
+  background: var(--bg-000);
+}
+.ao-requirements {
+  max-height: 60vh;
+  overflow: auto;
+}

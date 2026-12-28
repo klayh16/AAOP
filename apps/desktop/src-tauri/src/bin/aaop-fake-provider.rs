@@ -29,6 +29,10 @@
 //! - `write_on_retry=<file>`: the first run in a working directory writes nothing, later runs
 //!   write `<file>` (a step that passes its checks only after a retry)
 //!
+//! ADR-029:
+//! - `questions`: an interviewer: reports `aaop-questions-<round>.json` (or `aaop-questions.json`)
+//!   from the working directory as an `aaop_questions` block
+//!
 //! Milestone 9:
 //! - `plan`: a planning agent: reports the outline in `aaop-plan.json` (working directory) as an
 //!   `aaop_plan` block
@@ -225,6 +229,17 @@ fn main() {
                 false,
                 r#"Done.\n```aaop_checkpoint\n{\"confirmed\": [\"parser handles empty input\"], \"rejected_hypotheses\": [\"the cache is stale\"], \"next_steps\": [\"add a test for unicode\"], \"open_questions\": [\"is the limit 10 or 20?\"]}\n```"#,
             );
+        }
+        "questions" => {
+            // The interview round is 1 plus the rounds already answered in the prompt.
+            out.init();
+            let round = 1 + prompt.matches("Answers to round").count();
+            let body = std::fs::read_to_string(format!("aaop-questions-{round}.json"))
+                .or_else(|_| std::fs::read_to_string("aaop-questions.json"))
+                .unwrap_or_else(|_| "{}".into());
+            let text = format!("Some questions.\n```aaop_questions\n{}\n```", body.trim());
+            let quoted = serde_json::to_string(&text).unwrap_or_default();
+            out.result_text(false, &quoted[1..quoted.len() - 1]);
         }
         "plan" => {
             out.init();

@@ -172,6 +172,44 @@ pub async fn plan_discard_reopen(
 }
 
 #[tauri::command]
+pub async fn plan_start_clarify(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.start_clarify(&plan_id)).await
+}
+
+#[tauri::command]
+pub async fn plan_answer_questions(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+    answers: std::collections::HashMap<String, crate::domain::plan::Answer>,
+    finish: Option<bool>,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| {
+        p.answer_questions(&plan_id, &answers, finish.unwrap_or(false))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plan_skip_clarify(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.skip_clarify(&plan_id)).await
+}
+
+#[tauri::command]
+pub async fn plan_save_requirements(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+    text: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.save_requirements(&plan_id, &text)).await
+}
+
+#[tauri::command]
 pub async fn plan_cancel(
     plans: State<'_, Arc<PlanService>>,
     plan_id: String,

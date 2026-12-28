@@ -13,7 +13,7 @@ use crate::error::{AppError, AppResult};
 const PLAN_COLUMNS: &str =
     "id, project_id, title, source_path, notes, documents_json, provider, status,
     status_reason, max_parallel, max_auto_retries, review_enabled, auto_accept_unchecked, auto_merge,
-    final_review, round, integration_task_id, planner_session_id, base_commit, branch_name, worktree_path, created_at, updated_at";
+    final_review, round, clarify_json, integration_task_id, planner_session_id, base_commit, branch_name, worktree_path, created_at, updated_at";
 
 fn plan_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
     Ok(Plan {
@@ -33,6 +33,9 @@ fn plan_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
         auto_merge: row.get::<_, i64>("auto_merge")? != 0,
         final_review: row.get::<_, i64>("final_review")? != 0,
         round: row.get("round")?,
+        clarify: row
+            .get::<_, Option<String>>("clarify_json")?
+            .and_then(|t| serde_json::from_str(&t).ok()),
         integration_task_id: row.get("integration_task_id")?,
         planner_session_id: row.get("planner_session_id")?,
         base_commit: row.get("base_commit")?,
@@ -211,6 +214,28 @@ pub fn end_round(conn: &Connection, id: &str) -> AppResult<()> {
     conn.execute(
         "UPDATE plans SET round = round - 1, updated_at = ?2 WHERE id = ?1 AND round > 0",
         params![id, now_utc()],
+    )?;
+    Ok(())
+}
+
+/// Stores the interview (ADR-029).
+pub fn set_clarify(
+    conn: &Connection,
+    id: &str,
+    clarify: &crate::domain::plan::Clarify,
+) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plans SET clarify_json = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, to_json(clarify)?, now_utc()],
+    )?;
+    Ok(())
+}
+
+/// Replaces the plan's document list (paths on the plan branch).
+pub fn set_documents(conn: &Connection, id: &str, documents: &[String]) -> AppResult<()> {
+    conn.execute(
+        "UPDATE plans SET documents_json = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, to_json(&documents)?, now_utc()],
     )?;
     Ok(())
 }

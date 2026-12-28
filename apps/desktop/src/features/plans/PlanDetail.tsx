@@ -35,6 +35,7 @@ import { E2eSuggestion, NoChecksWarning } from "./NoChecksWarning";
 import { PlanOutlineView } from "./PlanOutlineView";
 import { PlanSettingsPage } from "./PlanSettingsPage";
 import { ReopenDialog } from "./ReopenDialog";
+import { ClarifyView, inClarify, PlanStages, RequirementsDialog } from "./ClarifyView";
 
 /** What the plan is built from, for display: document names, or "your description". */
 export function sourcesLabel(plan: Plan): string {
@@ -757,6 +758,7 @@ export function PlanDetail({ planId, view }: { planId: string; view?: "settings"
   const cancel = useAction(() => cancelPlan(planId), "Plan cancelled");
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [reopening, setReopening] = useState(false);
+  const [showReq, setShowReq] = useState(false);
   if (!plan.data) return <QueryState query={plan} what="the plan" />;
   const p = plan.data;
   if (view === "settings" && !["done", "cancelled"].includes(p.status)) {
@@ -798,6 +800,11 @@ export function PlanDetail({ planId, view }: { planId: string; view?: "settings"
         <div className="small flex flex-wrap gap-x-4 text-ink-muted">
           <span>{project?.name ?? "Project"}</span>
           <span title={p.documents.join(", ")}>From {sourcesLabel(p)}</span>
+          {p.clarify?.requirements && !(drafting && inClarify(p)) ? (
+            <button type="button" className="ao-link small" onClick={() => setShowReq(true)}>
+              Requirements
+            </button>
+          ) : null}
           {p.branchName ? <span className="mono">{p.branchName}</span> : null}
           {running || p.status === "done" ? (
             <span>
@@ -813,6 +820,7 @@ export function PlanDetail({ planId, view }: { planId: string; view?: "settings"
             {p.finalReview ? " · final review by you" : ""}
           </span>
         </div>
+        {drafting ? <PlanStages plan={p} /> : null}
         {p.statusReason ? <p className="small m-0 text-ink-muted">{p.statusReason}</p> : null}
         {!["done", "cancelled"].includes(p.status) ? (
           <NoChecksWarning projectId={p.projectId} />
@@ -827,7 +835,8 @@ export function PlanDetail({ planId, view }: { planId: string; view?: "settings"
         ) : null}
       </header>
 
-      {drafting ? <DraftView plan={p} /> : null}
+      {drafting && inClarify(p) ? <ClarifyView plan={p} /> : null}
+      {drafting && !inClarify(p) ? <DraftView plan={p} /> : null}
       {drafting ? null : (
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-auto p-6">
           {running && (waiting.length > 0 || p.status === "milestone_review") ? (
@@ -857,6 +866,11 @@ export function PlanDetail({ planId, view }: { planId: string; view?: "settings"
       )}
 
       <ReopenDialog plan={p} open={reopening} onOpenChange={setReopening} />
+      <RequirementsDialog
+        text={p.clarify?.requirements ?? ""}
+        open={showReq}
+        onOpenChange={setShowReq}
+      />
       <ConfirmDialog
         open={confirmCancel}
         onOpenChange={setConfirmCancel}

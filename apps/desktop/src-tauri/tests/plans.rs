@@ -2020,3 +2020,158 @@ fn milestone_checklists_are_kept_with_the_outline() {
     let d = env.plans.save_outline(&id, &o).expect("save");
     assert_eq!(d.milestones[0].checklist, ["Open the app on a phone"]);
 }
+
+fn write_rounds(env: &Env, id: &str, rounds: &[serde_json::Value]) -> PathBuf {
+    let worktree = PathBuf::from(env.detail(id).plan.worktree_path.clone().expect("worktree"));
+    for (i, r) in rounds.iter().enumerate() {
+        std::fs::write(
+            worktree.join(format!("aaop-questions-{}.json", i + 1)),
+            r.to_string(),
+        )
+        .expect("fixture");
+    }
+    worktree
+}
+
+#[test]
+fn the_interviewer_asks_then_writes_requirements_on_the_plan_branch() {
+    let env = setup(&[]);
+    let id = env.plan("scenario=questions An app to track spending.", 1);
+    let worktree = write_rounds(
+        &env,
+        &id,
+        &[
+            serde_json::json!({"done": false,
+            "coverage": [{"area": "Users", "state": "missing"}, {"area": "Data", "state": "CLEAR"}],
+            "questions": [
+                {"id": "q1", "topic": "Users", "question": "Who uses it?", "why": "Sharing",
+                 "options": [{"label": "Just me"}, {"label": "A family"}], "recommended": 0},
+                {"id": "q1", "question": "Which currency?", "options": [{"label": "VND"}], "recommended": 7},
+                {"question": "  "}
+            ]}),
+            serde_json::json!({"done": true, "coverage": [{"area": "Users", "state": "clear"}],
+                "requirements": "# Requirements\n\n## Goal\nTrack spending.\n\n## Assumptions\n- VND only"}),
+        ],
+    );
+
+    let d = env.plans.start_clarify(&id).expect("start");
+    assert_eq!(d.plan.status, PlanStatus::Drafting);
+    let d = env.until(&id, "questions", |d| d.plan.status == PlanStatus::Draft);
+    let c = d.plan.clarify.clone().expect("clarify");
+    assert_eq!(c.state, "asking");
+    let q = &c.rounds[0].questions;
+    assert_eq!(q.len(), 2, "a blank question is dropped");
+    assert_eq!(q[1].id, "q2", "a duplicate id is renumbered");
+    assert_eq!(
+        q[1].recommended, None,
+        "a recommendation outside the options is dropped"
+    );
+    assert_eq!(c.coverage[1].state, "clear");
+
+    let answers = std::collections::HashMap::from([(
+        "q1".to_owned(),
+        aaop_desktop_lib::domain::plan::Answer {
+            choice: vec![1],
+            other: "two adults".into(),
+            delegate: false,
+        },
+    )]);
+    env.plans
+        .answer_questions(&id, &answers, false)
+        .expect("answer");
+    let d = env.until(&id, "requirements", |d| d.plan.status == PlanStatus::Draft);
+    let c = d.plan.clarify.clone().expect("clarify");
+    assert_eq!(c.state, "done");
+    assert_eq!(c.rounds[0].answers["q1"].choice, [1]);
+    let file = worktree.join("docs/plan/REQUIREMENTS.md");
+    assert!(
+        std::fs::read_to_string(&file)
+            .expect("file")
+            .contains("VND only")
+    );
+    assert!(
+        d.plan
+            .documents
+            .contains(&"docs/plan/REQUIREMENTS.md".to_owned())
+    );
+    assert!(git(&worktree, &["log", "-1", "--format=%s"]).contains("Plan requirements"));
+    assert!(
+        git(&worktree, &["status", "--porcelain", "docs"])
+            .trim()
+            .is_empty(),
+        "committed"
+    );
+
+    // The interviewer's second prompt carried the answers.
+    let prompt =
+        aaop_desktop_lib::application::plans::interview_prompt(&d.plan, &Default::default(), false);
+    assert!(prompt.contains("round 1 of at most 3"));
+
+    // The user's edit is committed too, and the planner is told to follow it.
+    let d = env
+        .plans
+        .save_requirements(&id, "# Requirements\n\n## Goal\nTrack family spending.")
+        .expect("save");
+    assert!(
+        std::fs::read_to_string(&file)
+            .expect("file")
+            .contains("family")
+    );
+    assert!(
+        aaop_desktop_lib::application::plans::planner_prompt(&d.plan)
+            .contains("REQUIREMENTS.md` holds the requirements")
+    );
+}
+
+#[test]
+fn the_interview_can_be_skipped_finished_early_and_survives_a_bad_answer() {
+    let env = setup(&[]);
+    // Skip.
+    let a = env.plan("A todo app.", 1);
+    let d = env.plans.skip_clarify(&a).expect("skip");
+    assert_eq!(d.plan.clarify.expect("clarify").state, "skipped");
+
+    // A broken block: no crash, the plan is a draft again with a note.
+    let b = env.plan("scenario=questions Broken.", 1);
+    write_rounds(&env, &b, &[serde_json::json!({"questions": "nope"})]);
+    env.plans.start_clarify(&b).expect("start");
+    let d = env.until(&b, "a failed interview", |d| {
+        d.plan.status == PlanStatus::Draft
+    });
+    let c = d.plan.clarify.expect("clarify");
+    assert_eq!(c.state, "failed");
+    assert!(c.note.unwrap_or_default().contains("no questions"));
+
+    // Finish early: the next prompt demands the requirements.
+    let c_id = env.plan("scenario=questions Early.", 1);
+    write_rounds(
+        &env,
+        &c_id,
+        &[
+            serde_json::json!({"questions": [{"id": "q1", "question": "Platform?", "options": [{"label": "Web"}]}]}),
+            serde_json::json!({"done": true, "requirements": "# Requirements\n\n## Goal\nA web app."}),
+        ],
+    );
+    env.plans.start_clarify(&c_id).expect("start");
+    let d = env.until(&c_id, "questions", |d| d.plan.status == PlanStatus::Draft);
+    let prompt = aaop_desktop_lib::application::plans::interview_prompt(
+        &d.plan,
+        d.plan.clarify.as_ref().expect("clarify"),
+        true,
+    );
+    assert!(prompt.contains("Do not ask more questions"));
+    assert!(prompt.contains("Platform? → Left to you"), "{prompt}");
+    env.plans
+        .answer_questions(&c_id, &Default::default(), true)
+        .expect("finish");
+    let d = env.until(&c_id, "requirements", |d| {
+        d.plan.status == PlanStatus::Draft
+    });
+    assert_eq!(d.plan.clarify.expect("clarify").state, "done");
+
+    // Not once the plan has steps.
+    let o = outline(vec![("M1", vec![step("a", "first", &[])])]);
+    env.plans.save_outline(&a, &o).expect("save");
+    let err = env.plans.start_clarify(&a).expect_err("has steps");
+    assert!(err.to_string().contains("already has steps"), "{err}");
+}

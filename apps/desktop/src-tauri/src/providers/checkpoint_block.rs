@@ -66,6 +66,7 @@ pub fn extract(text: &str) -> Option<Value> {
 /// (reviewer agent), ADR-022.
 pub const PLAN_FENCE: &str = "aaop_plan";
 pub const REVIEW_FENCE: &str = "aaop_review";
+pub const QUESTIONS_FENCE: &str = "aaop_questions";
 /// A larger block is ignored rather than stored.
 const MAX_BLOCK_BYTES: usize = 256 * 1024;
 
@@ -87,7 +88,7 @@ pub fn fenced_json(text: &str, fence: &str) -> Option<Value> {
 /// The plan and review blocks found in `text`, parsed before the text is shortened for storage.
 pub fn other_blocks(text: &str) -> Value {
     let mut out = Map::new();
-    for fence in [PLAN_FENCE, REVIEW_FENCE] {
+    for fence in [PLAN_FENCE, REVIEW_FENCE, QUESTIONS_FENCE] {
         if let Some(v) = fenced_json(text, fence) {
             out.insert(fence.into(), v);
         }
