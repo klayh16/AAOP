@@ -121,6 +121,18 @@ References: Milestone 9.1, ADR-022, commits `21f0231` and `fe8f7db`.
 - **You can reopen as many times as you need.** Each reopening is a round; the discussion keeps your notes.
 - **Not possible when** the plan's worktree was removed: start a new plan from the plan branch instead.
 
+### Acceptance criteria and what you try yourself (ADR-028)
+
+- **Each criterion says who checks it**, shown as a label in the draft and chosen in the step editor:
+  - **Test**: a test or check command proves it; the step adds or updates that test;
+  - **Reviewer**: the reviewer can tell from reading the change;
+  - **You**: only a person trying the product can tell (device features, look and feel, real data).
+- **Write them observable, with data:** "`add milk` then listing prints `1. [ ] milk`", not "adding works well". The planning agent is asked to write them this way; edit any that are vague before approving.
+- **"You try at the review"** under each milestone in the draft: what to try in the running product when the milestone is done. Edit it with **Edit checklist**, one item per line.
+- **At the milestone review** the plan page lists that checklist and the steps' "You" criteria under "Try it yourself before approving", with tick boxes for your own use. Approving does not require ticking them.
+- **The reviewer answers each Test and Reviewer criterion** (✓ met / ✗ not met, with a note). One that is not met means the step goes back to its agent, and the agent is told which.
+- Older plans' criteria count as Reviewer.
+
 ### Toasts
 
 - A successful action shows a short confirmation with an icon in the bottom-right corner, for about 2 seconds. For example: plan created, settings saved, step merged, task accepted, follow-up sent.
@@ -435,7 +447,8 @@ Reference: commit `888b79a`.
 ## 9d. Project settings
 
 - **Where:** Projects → a project → **Settings** (on the project header). Five cards, each saving itself: Worktree setup, Verification presets, Observe Claude Code sessions, Sandboxed shell, Approval rules. The project page keeps tasks, worktrees and sessions.
-- **Verification presets:** see section 10. **Approval rules:** see section 9c.
+- **Verification presets:** see section 10. Each preset **Runs** at **every step and task** (default) or at **plan milestone gates only**. Use milestone gates for slow end-to-end tests (Playwright, Maestro, Detox): plan steps skip them, and the plan branch runs them at each milestone. Tasks outside plans run every check. Keep at least one quick every-step check, or steps finish unverified.
+  - If the project has no milestone-gate check, the planning agent may suggest a step "Set up end-to-end tests (suggested)"; keep or remove it in the draft. Once that step is merged, the plan page reminds you to add its command here; AAOP does not add it for you. **Approval rules:** see section 9c.
 
 ### Worktree setup (ADR-013)
 

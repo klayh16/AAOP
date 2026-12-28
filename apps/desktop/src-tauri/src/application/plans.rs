@@ -17,7 +17,8 @@ use crate::application::sessions::{
 };
 use crate::application::worktrees::{short_id, slug};
 use crate::domain::plan::{
-    NewPlan, OutlineChanges, Plan, PlanMilestone, PlanOutline, PlanStatus, PlanStep, StepStatus,
+    CriterionCheck, NewPlan, OutlineChanges, Plan, PlanMilestone, PlanOutline, PlanStatus,
+    PlanStep, StepStatus,
 };
 use crate::domain::session::Provider;
 use crate::domain::task::{
@@ -170,6 +171,39 @@ answer it briefly and do not include a plan block.\n"
     ))
 }
 
+/// How acceptance criteria and milestone checklists are written; shared by planning prompts.
+const CRITERIA_RULES: &str = "- Each acceptance criterion is something observable, with concrete \
+data where it helps (\"`todo.py add milk` then `todo.py` prints `1. [ ] milk`\"), never a general \
+quality such as \"works well\". Give each one a `check`: `test` when a test or check command can \
+prove it (the step then adds or updates that test), `review` when a reviewer can tell from \
+reading the change, `you` when only a person trying the product can tell (device features, look \
+and feel, real data).\n- Give each milestone a short `checklist` (one to four items) of what the \
+user should try in the running product when reviewing it.\n";
+
+/// Added to planning prompts when the project has no check that runs at milestone gates.
+const E2E_HINT: &str = "- The project has no end-to-end tests that run at milestone gates. If \
+the product has a user interface or user flows worth testing end to end, you may add an early \
+step titled \"Set up end-to-end tests (suggested)\" that sets up a tool suited to the stack \
+(for example Playwright for the web, Maestro for mobile apps) with a first test and a script \
+to run it. The user decides whether to keep it.\n";
+
+/// Whether the project lacks a milestone-gate check, so the planner may suggest one.
+fn needs_e2e_hint(conn: &Connection, project_id: &str) -> bool {
+    crate::infrastructure::database::verification::list_commands(conn, project_id)
+        .map(|presets| {
+            !presets
+                .iter()
+                .any(|p| p.run_at == crate::domain::entities::RunAt::MilestoneGate)
+        })
+        .unwrap_or(false)
+}
+
+/// The JSON shape of a plan block, as planning prompts show it.
+const PLAN_SHAPE: &str = "{\"milestones\": [{\"name\": \"M1 Foundation\", \"checklist\": \
+[\"...\"], \"steps\": [{\"key\": \"m1-db\", \"title\": \"Database schema\", \"objective\": \
+\"...\", \"sections\": [\"§9\"], \"constraints\": [], \"acceptance_criteria\": [{\"text\": \
+\"...\", \"check\": \"test\"}], \"depends_on\": []}]}]}";
+
 pub fn planner_prompt(plan: &Plan) -> String {
     let only_brief = plan.documents.len() == 1
         && plan.documents[0].ends_with(BRIEF_FILE)
@@ -201,6 +235,7 @@ different files where possible. A step may only depend on steps of its own or ea
 milestones.\n\
 - `sections` names the documents, headings or section numbers that the step's agent must read.\n"
     );
+    prompt.push_str(CRITERIA_RULES);
     if !only_brief && !plan.brief.trim().is_empty() {
         prompt.push_str(&format!(
             "\nThe user also wrote (`{DOCS_DIR}/{BRIEF_FILE}`):\n{}\n",
@@ -209,9 +244,7 @@ milestones.\n\
     }
     prompt.push_str(&format!(
         "\nEnd your final message with a fenced code block tagged {PLAN_FENCE} containing JSON \
-in this shape:\n```{PLAN_FENCE}\n{{\"milestones\": [{{\"name\": \"M1 Foundation\", \"steps\": \
-[{{\"key\": \"m1-db\", \"title\": \"Database schema\", \"objective\": \"...\", \"sections\": \
-[\"§9\"], \"constraints\": [], \"acceptance_criteria\": [\"...\"], \"depends_on\": []}}]}}]}}\n```\n"
+in this shape:\n```{PLAN_FENCE}\n{PLAN_SHAPE}\n```\n"
     ));
     prompt
 }
@@ -237,9 +270,10 @@ objective and acceptance criteria that can be verified.\n\
 - `depends_on` lists the keys of the steps whose code a step needs. Finished steps count as \
 done, so a new step may depend on them. Steps that do not depend on each other run at the same \
 time in separate copies of the repository, so let them touch different files where possible.\n\
-- `sections` names the documents, headings or files that the step's agent must read.\n\n\
+- `sections` names the documents, headings or files that the step's agent must read.\n\
+{CRITERIA_RULES}\n\
 End your final message with a fenced code block tagged {PLAN_FENCE} containing only the new \
-milestones, in the same JSON shape: {{\"milestones\": [...]}}.\n",
+milestones, in this JSON shape:\n```{PLAN_FENCE}\n{PLAN_SHAPE}\n```\n",
         title = plan.title,
         docs = document_list(plan),
         feedback = feedback.trim(),
@@ -587,11 +621,18 @@ impl PlanService {
                     .into(),
             ));
         }
+        let hint = self
+            .db
+            .with(|conn| Ok(needs_e2e_hint(conn, &plan.project_id)))?;
+        let mut prompt = planner_prompt(&plan);
+        if hint {
+            prompt.push_str(E2E_HINT);
+        }
         let session = self.sup.launch_with(
             LaunchInput {
                 project_id: plan.project_id.clone(),
                 task_id: None,
-                prompt: planner_prompt(&plan),
+                prompt,
                 installation_id: None,
                 resume: false,
             },
@@ -654,7 +695,16 @@ impl PlanService {
                 LaunchInput {
                     project_id: plan.project_id.clone(),
                     task_id: None,
-                    prompt: reopen_prompt(&plan, &outline, feedback)?,
+                    prompt: {
+                        let mut p = reopen_prompt(&plan, &outline, feedback)?;
+                        if self
+                            .db
+                            .with(|conn| Ok(needs_e2e_hint(conn, &plan.project_id)))?
+                        {
+                            p.push_str(E2E_HINT);
+                        }
+                        p
+                    },
                     installation_id: None,
                     resume: false,
                 },
@@ -874,10 +924,16 @@ impl PlanService {
                                     .acceptance_criteria
                                     .iter()
                                     .enumerate()
-                                    .map(|(i, text)| AcceptanceCriterion {
+                                    .map(|(i, c)| AcceptanceCriterion {
                                         id: format!("AC{}", i + 1),
-                                        description: text.clone(),
-                                        verification: CriterionVerification::ManualOrCommand,
+                                        description: c.text.clone(),
+                                        verification: match c.check {
+                                            CriterionCheck::Test => CriterionVerification::Command,
+                                            CriterionCheck::Review => {
+                                                CriterionVerification::ManualOrCommand
+                                            }
+                                            CriterionCheck::You => CriterionVerification::Manual,
+                                        },
                                     })
                                     .collect(),
                                 delivery_requirements: Vec::new(),
@@ -2209,6 +2265,14 @@ mod tests {
         assert!(prompt.contains("`docs/plan/TDS.md`, `docs/plan/BRIEF.md`"));
         assert!(prompt.contains("Do not change any file"));
         assert!(prompt.contains("Keep milestones small."));
+        assert!(
+            prompt.contains("\"check\": \"test\""),
+            "criteria say how they are checked"
+        );
+        assert!(
+            prompt.contains("`checklist`"),
+            "milestones list what the user tries"
+        );
         assert!(prompt.contains("```aaop_plan"));
     }
 }

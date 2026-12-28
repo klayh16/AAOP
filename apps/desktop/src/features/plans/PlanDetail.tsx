@@ -31,7 +31,7 @@ import {
 import { usePlan, useProjects, useTaskDiff } from "../../lib/queries";
 import { DiffView } from "../tasks/DiffView";
 import { ResizablePane } from "../../components/aaop/ResizablePane";
-import { NoChecksWarning } from "./NoChecksWarning";
+import { E2eSuggestion, NoChecksWarning } from "./NoChecksWarning";
 import { PlanOutlineView } from "./PlanOutlineView";
 import { PlanSettingsPage } from "./PlanSettingsPage";
 import { ReopenDialog } from "./ReopenDialog";
@@ -131,6 +131,24 @@ export function ReviewPanel({ review }: { review: StepReview }) {
         <p className="small m-0">
           <Inline text={review.summary} />
         </p>
+      ) : null}
+      {review.criteria?.length ? (
+        <ul className="small m-0 flex flex-col gap-0.5 pl-0" aria-label="Acceptance criteria">
+          {review.criteria.map((c) => (
+            <li key={c.id} className="flex gap-1.5">
+              <span
+                className={c.met ? "text-success" : "text-failed"}
+                aria-label={c.met ? "met" : "not met"}
+              >
+                {c.met ? "✓" : "✗"}
+              </span>
+              <span className="mono-small text-ink-faint">{c.id}</span>
+              <span>
+                <Inline text={c.note || (c.met ? "Met." : "Not met.")} />
+              </span>
+            </li>
+          ))}
+        </ul>
       ) : null}
       {review.findings.length ? (
         <ul className="small m-0 flex flex-col gap-0.5 pl-4">
@@ -603,6 +621,41 @@ const CHECK_LABEL: Record<string, string> = {
   running: "Checking the plan branch…",
 };
 
+/** What to try before approving: the milestone's checklist and its steps' "you" criteria. */
+function TryChecklist({ plan, milestone }: { plan: Plan; milestone: PlanMilestone }) {
+  const items = [
+    ...milestone.checklist,
+    ...plan.steps
+      .filter((s) => s.milestoneId === milestone.id)
+      .flatMap((s) => s.acceptanceCriteria.filter((c) => c.check === "you").map((c) => c.text)),
+  ].filter((item, i, all) => item.trim() && all.indexOf(item) === i);
+  const [done, setDone] = useState<Set<number>>(new Set());
+  if (items.length === 0) return null;
+  return (
+    <fieldset className="ao-try-list">
+      <legend className="label text-ink-muted">
+        Try it yourself before approving · {done.size}/{items.length}
+      </legend>
+      {items.map((item, i) => (
+        <label key={i} className="small flex items-start gap-2">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={done.has(i)}
+            onChange={(e) => {
+              const next = new Set(done);
+              if (e.target.checked) next.add(i);
+              else next.delete(i);
+              setDone(next);
+            }}
+          />
+          <span>{item}</span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
 function MilestoneGate({ plan, milestone }: { plan: Plan; milestone: PlanMilestone }) {
   const navigate = useApp((s) => s.navigate);
   const approve = useAction(() => approvePlanMilestone(plan.id), "Milestone approved");
@@ -632,6 +685,7 @@ function MilestoneGate({ plan, milestone }: { plan: Plan; milestone: PlanMilesto
           {milestone.checkNote ?? CHECK_LABEL[milestone.checkStatus]}
         </p>
       ) : null}
+      <TryChecklist plan={plan} milestone={milestone} />
       {error ? (
         <p role="alert" className="small m-0 text-failed">
           {describeError(error)}
@@ -762,6 +816,9 @@ export function PlanDetail({ planId, view }: { planId: string; view?: "settings"
         {p.statusReason ? <p className="small m-0 text-ink-muted">{p.statusReason}</p> : null}
         {!["done", "cancelled"].includes(p.status) ? (
           <NoChecksWarning projectId={p.projectId} />
+        ) : null}
+        {p.status !== "cancelled" ? (
+          <E2eSuggestion projectId={p.projectId} steps={p.steps} />
         ) : null}
         {error ? (
           <p role="alert" className="small m-0 text-failed">

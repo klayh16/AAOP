@@ -41,6 +41,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/0014_sandboxed_shell.sql"),
     include_str!("../../../migrations/0015_project_pins.sql"),
     include_str!("../../../migrations/0016_plan_reopen.sql"),
+    include_str!("../../../migrations/0017_plan_checklists.sql"),
+    include_str!("../../../migrations/0018_preset_run_at.sql"),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

@@ -1379,3 +1379,50 @@ tr:hover .ao-pin:disabled {
 .ao-reopen-dialog {
   width: min(560px, calc(100vw - 48px));
 }
+
+/* Acceptance criteria by check, milestone checklists. */
+.ao-criterion-row {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: center;
+}
+.ao-check {
+  display: inline-block;
+  min-width: 64px;
+  border-radius: var(--radius-sm);
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  vertical-align: 1px;
+}
+.ao-check.ao-check-test {
+  color: var(--status-running);
+  background: var(--status-running-soft);
+}
+.ao-check.ao-check-review {
+  color: var(--status-neutral);
+  background: var(--status-neutral-soft);
+}
+.ao-check.ao-check-you {
+  color: var(--status-approval);
+  background: var(--status-approval-soft);
+}
+.ao-checklist-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  border-left: 2px solid var(--status-approval);
+  padding-left: var(--space-3);
+}
+.ao-try-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+}

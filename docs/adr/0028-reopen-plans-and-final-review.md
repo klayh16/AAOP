@@ -1,4 +1,4 @@
-# ADR-028: Reopening a done plan, and a final review by the user
+# ADR-028: Reopening a done plan, final review by the user, acceptance criteria by check, milestone-gate checks
 
 - Status: accepted
 - Date: 2026-12-27
@@ -20,9 +20,18 @@
   - The plan's worktree must still exist; otherwise reopening is refused.
 - **Final review by you** (`plans.final_review`, default on, also for existing plans). Merge automatically still approves milestones on its own, except the **last open milestone** (of the plan, or of a round), which waits for the user with the note "The last milestone waits for you (Final review by you is on)". Turning it off restores ADR-024's behaviour.
 
+- **Acceptance criteria say how they are checked.** A step's criterion is `{text, check}` with `check` one of `test` (a test or check command proves it), `review` (the reviewer can tell from the change) or `you` (only a person trying the product can tell). Plain text from older plans reads as `review`. They map to the task contract as `command`, `manual_or_command` and `manual`.
+  - Planning prompts ask for observable criteria with concrete data, never "works well".
+  - Each milestone has a `checklist` (`plan_milestones.checklist_json`) of what the user should try at its review. The milestone review shows it, plus the steps' `you` criteria, as tick boxes for the user's own use (not required to approve).
+  - The reviewer is given the `test` and `review` criteria as AC1, AC2…, is told not to judge the `you` ones, and answers `criteria: [{id, met, note}]`. Any unmet criterion makes the verdict `changes_requested`, whatever the reviewer wrote, and the fix message lists them.
+- **Checks that run only at milestone gates.** A verification preset has `run_at`: `every_step` (default) or `milestone_gate`. Plan steps run only `every_step` presets; the plan branch at a milestone gate, and tasks outside plans, run all of them. This is the place for slow end-to-end tests (Playwright, Maestro, Detox).
+  - When the project has no milestone-gate preset, the planning prompt may suggest an early "Set up end-to-end tests (suggested)" step; the user keeps or removes it in the draft.
+  - AAOP never adds a check by itself: once such a step is merged, the plan page reminds the user to add its command as a milestone-gate check.
+
 ## Consequences
 
 - New transitions: `done → drafting` (reopen) and `draft → done` (discard a reopening).
 - `plan_milestones.round` records which round added a milestone; the plan page shows finished milestones folded and locked above the new ones.
 - Done now means "the user approved the last milestone" unless Final review is turned off.
+- A step whose project has only milestone-gate presets finishes unverified, as with no presets; keep at least one quick check that runs at every step.
 - A reopened plan keeps one branch and one history, so merging it into `main` is still one step for the user.

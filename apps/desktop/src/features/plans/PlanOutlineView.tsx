@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button } from "../../components/aaop/Controls";
 import type { PlanOutline, StepOutline } from "../../lib/api";
-import { StepEditor } from "./OutlineEditor";
+import { CHECK_HELP, CHECK_LABEL, StepEditor } from "./OutlineEditor";
 
 /** A new, unused key for a step in milestone `m` (0-based). */
 export function nextKey(outline: PlanOutline, m: number, taken: string[] = []): string {
@@ -122,7 +122,12 @@ function StepCard({
               <span className="label text-ink-faint">Acceptance criteria</span>
               <ul className="body m-0 flex flex-col gap-1 pl-5">
                 {step.acceptanceCriteria.map((c, i) => (
-                  <li key={i}>{c}</li>
+                  <li key={i}>
+                    <span className={`ao-check ao-check-${c.check}`} title={CHECK_HELP[c.check]}>
+                      {CHECK_LABEL[c.check]}
+                    </span>{" "}
+                    {c.text}
+                  </li>
                 ))}
               </ul>
             </div>
@@ -155,6 +160,82 @@ function StepCard({
  * The draft as a document: milestones as sections, steps as cards that open for the full
  * objective and criteria. Each step is edited on its own; `onChange` gets the whole outline.
  */
+/** What the user should try when reviewing a milestone; edited as one item per line. */
+function MilestoneChecklist({
+  items,
+  readOnly,
+  onChange,
+}: {
+  items: string[];
+  readOnly: boolean;
+  onChange: (items: string[]) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  if (editing) {
+    return (
+      <div className="flex flex-col gap-1">
+        <span className="label text-ink-muted">You try at the review · one per line</span>
+        <textarea
+          aria-label="Milestone checklist"
+          className="ao-field"
+          rows={Math.max(3, text.split("\n").length)}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+        <div className="flex gap-2">
+          <Button
+            size="sm"
+            onClick={() => {
+              onChange(
+                text
+                  .split("\n")
+                  .map((l) => l.trim())
+                  .filter(Boolean),
+              );
+              setEditing(false);
+            }}
+          >
+            Save
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+            Cancel
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  if (items.length === 0 && readOnly) return null;
+  return (
+    <div className="ao-checklist-preview">
+      <span className="label text-ink-faint">You try at the review</span>
+      {items.length ? (
+        <ul className="small m-0 flex flex-col gap-0.5 pl-5">
+          {items.map((item, i) => (
+            <li key={i}>{item}</li>
+          ))}
+        </ul>
+      ) : (
+        <span className="small text-ink-faint">Nothing listed yet.</span>
+      )}
+      {readOnly ? null : (
+        <div>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setText(items.join("\n"));
+              setEditing(true);
+            }}
+          >
+            Edit checklist
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function PlanOutlineView({
   outline,
   readOnly = false,
@@ -282,6 +363,15 @@ export function PlanOutlineView({
               </>
             )}
           </header>
+          <MilestoneChecklist
+            items={milestone.checklist ?? []}
+            readOnly={readOnly}
+            onChange={(checklist) =>
+              onChange({
+                milestones: outline.milestones.map((x, i) => (i === m ? { ...x, checklist } : x)),
+              })
+            }
+          />
           {milestone.steps.map((step, s) => {
             return (
               <StepCard

@@ -191,6 +191,7 @@ impl Env {
                         relative_cwd: ".".into(),
                         timeout_seconds: 30,
                         required: true,
+                        run_at: Default::default(),
                     },
                 )
             })

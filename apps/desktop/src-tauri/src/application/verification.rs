@@ -18,7 +18,7 @@ use serde_json::json;
 use crate::application::sessions::{EventSink, launch_env};
 use crate::application::worktrees::{relative_path, resolve_executable};
 use crate::domain::entities::{
-    ArtifactKind, EventSource, Project, VerificationCommand, VerificationCommandInput,
+    ArtifactKind, EventSource, Project, RunAt, VerificationCommand, VerificationCommandInput,
     VerificationRun, VerificationStatus,
 };
 use crate::domain::session::Provider;
@@ -272,7 +272,12 @@ impl VerificationService {
                 .clone()
                 .ok_or_else(|| AppError::InvalidInput("the task has no project".into()))?;
             let project = projects::get(conn, &project_id)?;
-            let presets = verification::list_commands(conn, &project_id)?;
+            let mut presets = verification::list_commands(conn, &project_id)?;
+            // A plan step runs only the quick presets; slow ones (end-to-end) wait for the
+            // milestone gate, where the plan branch runs them all (ADR-028).
+            if crate::infrastructure::database::plans::step_for_task(conn, task_id)?.is_some() {
+                presets.retain(|p| p.run_at == RunAt::EveryStep);
+            }
             Ok((task, project, presets))
         })
     }
@@ -703,6 +708,7 @@ mod tests {
             relative_cwd: ".".into(),
             timeout_seconds: 60,
             required,
+            run_at: RunAt::EveryStep,
             created_at: String::new(),
             updated_at: String::new(),
         }
@@ -800,6 +806,7 @@ mod tests {
             relative_cwd: "packages/web".into(),
             timeout_seconds: 600,
             required: true,
+            run_at: RunAt::EveryStep,
         };
         assert!(validate_input(&ok).is_ok());
         for bad in [

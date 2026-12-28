@@ -108,6 +108,7 @@ fn setup(check: &[&str]) -> Env {
                     relative_cwd: ".".into(),
                     timeout_seconds: 30,
                     required: true,
+                    run_at: Default::default(),
                 },
             )
         })
@@ -131,7 +132,7 @@ fn step(key: &str, objective: &str, deps: &[&str]) -> StepOutline {
         title: format!("Step {key}"),
         objective: objective.into(),
         sections: vec!["§1".into()],
-        acceptance_criteria: vec![format!("{key} is done")],
+        acceptance_criteria: vec![format!("{key} is done").as_str().into()],
         depends_on: deps.iter().map(|d| (*d).to_owned()).collect(),
         ..StepOutline::default()
     }
@@ -143,6 +144,7 @@ fn outline(milestones: Vec<(&str, Vec<StepOutline>)>) -> PlanOutline {
             .into_iter()
             .map(|(name, steps)| MilestoneOutline {
                 name: name.into(),
+                checklist: Vec::new(),
                 steps,
             })
             .collect(),
@@ -805,6 +807,7 @@ fn a_plan_can_start_a_brand_new_project() {
                     relative_cwd: ".".into(),
                     timeout_seconds: 30,
                     required: true,
+                    run_at: Default::default(),
                 },
             )
         })
@@ -1946,4 +1949,74 @@ fn a_reopening_can_be_dropped_and_needs_the_worktree() {
         .reopen(&id, "scenario=plan again")
         .expect_err("no worktree");
     assert!(err.to_string().contains("worktree is gone"), "{err}");
+}
+
+#[test]
+fn a_milestone_gate_preset_runs_on_the_plan_branch_but_not_on_steps() {
+    // Steps pass the quick check; the end-to-end check (gate only) fails until both files exist.
+    let env = setup(&["true"]);
+    env.db
+        .with(|conn| {
+            verification::save_command(
+                conn,
+                &env.project_id,
+                &VerificationCommandInput {
+                    id: None,
+                    name: "e2e".into(),
+                    executable: "false".into(),
+                    args: vec![],
+                    relative_cwd: ".".into(),
+                    timeout_seconds: 30,
+                    required: true,
+                    run_at: aaop_desktop_lib::domain::entities::RunAt::MilestoneGate,
+                },
+            )
+        })
+        .expect("gate preset");
+    let id = env.plan_with("", 1, 0, false);
+    let o = outline(vec![(
+        "M1",
+        vec![step("x", "scenario=ok write=x.txt", &[])],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    env.until(&id, "x checked", |d| {
+        Env::statuses(d, &["x"], StepStatus::AwaitingMerge)
+    });
+    let task = env.task(&id, "x").id;
+    let runs = env
+        .db
+        .with(|c| {
+            let mut stmt =
+                c.prepare("SELECT command_name FROM verification_runs WHERE task_id = ?1")?;
+            let names = stmt
+                .query_map([task], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(names)
+        })
+        .expect("runs");
+    assert_eq!(
+        runs,
+        ["check"],
+        "the step does not run the end-to-end preset"
+    );
+    env.plans.merge_step(&env.step_id(&id, "x")).expect("merge");
+    let d = env.until(&id, "milestone review", |d| {
+        d.plan.status == PlanStatus::MilestoneReview
+    });
+    assert_eq!(
+        d.milestones[0].check_status.as_deref(),
+        Some("failed"),
+        "the gate runs it"
+    );
+}
+
+#[test]
+fn milestone_checklists_are_kept_with_the_outline() {
+    let env = setup(&[]);
+    let id = env.plan("", 1);
+    let mut o = outline(vec![("M1", vec![step("a", "first", &[])])]);
+    o.milestones[0].checklist = vec!["Open the app on a phone".into()];
+    let d = env.plans.save_outline(&id, &o).expect("save");
+    assert_eq!(d.milestones[0].checklist, ["Open the app on a phone"]);
 }

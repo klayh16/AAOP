@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button } from "../../components/aaop/Controls";
-import type { StepOutline } from "../../lib/api";
+import type { Criterion, CriterionCheck, StepOutline } from "../../lib/api";
 
 const words = (text: string) =>
   text
@@ -83,6 +83,69 @@ function GrowingText({
   );
 }
 
+export const CHECK_LABEL: Record<CriterionCheck, string> = {
+  test: "Test",
+  review: "Reviewer",
+  you: "You",
+};
+export const CHECK_HELP: Record<CriterionCheck, string> = {
+  test: "A test or check command proves it; the step adds or updates that test.",
+  review: "The reviewer can tell from reading the change.",
+  you: "Only a person trying the product can tell; it goes on the milestone's checklist.",
+};
+
+/** Acceptance criteria, each with how it is checked. */
+function CriteriaField({
+  value,
+  onChange,
+}: {
+  value: Criterion[];
+  onChange: (list: Criterion[]) => void;
+}) {
+  const set = (i: number, patch: Partial<Criterion>) =>
+    onChange(value.map((c, j) => (j === i ? { ...c, ...patch } : c)));
+  return (
+    <div className="flex flex-col gap-1.5">
+      {value.map((c, i) => (
+        <div key={i} className="ao-criterion-row">
+          <select
+            aria-label={`How criterion ${i + 1} is checked`}
+            className="ao-field"
+            value={c.check}
+            title={CHECK_HELP[c.check]}
+            onChange={(e) => set(i, { check: e.target.value as CriterionCheck })}
+          >
+            {(Object.keys(CHECK_LABEL) as CriterionCheck[]).map((k) => (
+              <option key={k} value={k}>
+                {CHECK_LABEL[k]}
+              </option>
+            ))}
+          </select>
+          <input
+            aria-label={`Criterion ${i + 1}`}
+            className="ao-field min-w-0"
+            value={c.text}
+            onChange={(e) => set(i, { text: e.target.value })}
+          />
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={`Remove criterion ${i + 1}`}
+            onClick={() => onChange(value.filter((_, j) => j !== i))}
+          >
+            Remove
+          </Button>
+        </div>
+      ))}
+      <div>
+        <Button size="sm" onClick={() => onChange([...value, { text: "", check: "review" }])}>
+          Add criterion
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** The form for one step (opened by its card's Edit). */
 export function StepEditor({
   initial,
@@ -129,14 +192,16 @@ export function StepEditor({
           onChange={(objective) => set({ objective })}
         />
       </label>
-      <label className="flex flex-col gap-1">
-        <span className="label text-ink-muted">Acceptance criteria · one per line</span>
-        <ListField
-          multiline
+      <div className="flex flex-col gap-1">
+        <span className="label text-ink-muted">
+          Acceptance criteria · observable, with concrete data · checked by a test, the reviewer or
+          you
+        </span>
+        <CriteriaField
           value={step.acceptanceCriteria}
           onChange={(acceptanceCriteria) => set({ acceptanceCriteria })}
         />
-      </label>
+      </div>
       <div className="grid grid-cols-2 gap-2">
         <label className="flex flex-col gap-1">
           <span className="label text-ink-muted">Depends on · keys, comma-separated</span>
@@ -163,7 +228,15 @@ export function StepEditor({
         <Button variant="ghost" onClick={onCancel}>
           Cancel
         </Button>
-        <Button variant="primary" onClick={() => onSave(step)}>
+        <Button
+          variant="primary"
+          onClick={() =>
+            onSave({
+              ...step,
+              acceptanceCriteria: step.acceptanceCriteria.filter((c) => c.text.trim()),
+            })
+          }
+        >
           Save step
         </Button>
       </div>

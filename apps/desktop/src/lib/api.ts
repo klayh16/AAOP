@@ -783,9 +783,13 @@ export interface VerificationCommand {
   relativeCwd: string;
   timeoutSeconds: number;
   required: boolean;
+  /** Plan steps run only `every_step` presets; milestone gates and other tasks run all. */
+  runAt: RunAt;
   createdAt: string;
   updatedAt: string;
 }
+
+export type RunAt = "every_step" | "milestone_gate";
 
 export interface VerificationCommandInput {
   id?: string | null;
@@ -795,6 +799,7 @@ export interface VerificationCommandInput {
   relativeCwd: string;
   timeoutSeconds: number;
   required: boolean;
+  runAt?: RunAt;
 }
 
 export interface VerificationRun {
@@ -1047,6 +1052,8 @@ export interface PlanMilestone {
   name: string;
   /** The reopening this milestone was added in (0: the original plan). */
   round: number;
+  /** What the user should try when reviewing the milestone. */
+  checklist: string[];
   approvedAt: string | null;
   /** Checks of the plan branch at this milestone's gate. */
   checkStatus: "running" | "passed" | "failed" | "skipped" | null;
@@ -1063,7 +1070,7 @@ export interface PlanStep {
   objective: string;
   sections: string[];
   constraints: string[];
-  acceptanceCriteria: string[];
+  acceptanceCriteria: Criterion[];
   dependsOn: string[];
   taskId: string | null;
   status: StepStatus;
@@ -1087,6 +1094,8 @@ export interface StepReview {
     severity: "blocker" | "major" | "minor";
     summary: string;
   }[];
+  /** One answer per acceptance criterion the reviewer judged. */
+  criteria?: { id: string; met: boolean; note: string }[];
   sessionId?: string | null;
 }
 
@@ -1122,12 +1131,20 @@ export interface StepOutline {
   objective: string;
   sections: string[];
   constraints: string[];
-  acceptanceCriteria: string[];
+  acceptanceCriteria: Criterion[];
   dependsOn: string[];
 }
 
 export interface PlanOutline {
-  milestones: { name: string; steps: StepOutline[] }[];
+  /** `checklist`: what the user should try when reviewing the milestone. */
+  milestones: { name: string; checklist?: string[]; steps: StepOutline[] }[];
+}
+
+/** How a criterion is checked: a test or check command, the reviewer, or the user trying it. */
+export type CriterionCheck = "test" | "review" | "you";
+export interface Criterion {
+  text: string;
+  check: CriterionCheck;
 }
 
 export interface NewPlan {
@@ -1227,6 +1244,7 @@ export function outlineOf(plan: PlanDetail): PlanOutline {
   return {
     milestones: plan.milestones.map((m) => ({
       name: m.name,
+      checklist: m.checklist,
       steps: plan.steps
         .filter((s) => s.milestoneId === m.id)
         .map((s) => ({

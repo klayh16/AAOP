@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlanDetail as Plan, PlanStep } from "../../lib/api";
 import { ipc } from "../../test/tauri-mock";
 import { addFiles, baseName, NewPlanDialog } from "./NewPlanDialog";
-import { PlanDetail, sourcesLabel, stepsNeedingYou } from "./PlanDetail";
+import { PlanDetail, ReviewPanel, sourcesLabel, stepsNeedingYou } from "./PlanDetail";
 import { placeOf } from "./PlanStepLine";
 import { useApp } from "../../app/store";
 
@@ -86,6 +86,7 @@ function plan(overrides: Partial<Plan> = {}): Plan {
         checkStatus: null,
         checkNote: null,
         round: 0,
+        checklist: [],
       },
       {
         id: "m2",
@@ -96,6 +97,7 @@ function plan(overrides: Partial<Plan> = {}): Plan {
         checkStatus: null,
         checkNote: null,
         round: 0,
+        checklist: [],
       },
     ],
     steps: [],
@@ -195,7 +197,10 @@ describe("plans", () => {
     const draft = plan({
       status: "draft",
       branchName: null,
-      steps: [step("a", { acceptanceCriteria: ["a works"] }), step("b", { dependsOn: ["zz"] })],
+      steps: [
+        step("a", { acceptanceCriteria: [{ text: "a works", check: "test" }] }),
+        step("b", { dependsOn: ["zz"] }),
+      ],
       problems: ['step "b" depends on "zz", which does not exist'],
       messages: [
         {
@@ -361,6 +366,7 @@ describe("plans", () => {
           checkStatus: "failed",
           checkNote: "The plan branch fails its checks (failed).",
           round: 0,
+          checklist: [],
         },
         {
           id: "m2",
@@ -371,6 +377,7 @@ describe("plans", () => {
           checkStatus: null,
           checkNote: null,
           round: 0,
+          checklist: [],
         },
       ],
       steps: [step("a", { status: "merged" })],
@@ -506,6 +513,7 @@ describe("reopening a done plan", () => {
           checkStatus: null,
           checkNote: null,
           round: 1,
+          checklist: [],
         },
       ],
       steps: [...base.steps, step("c", { milestoneId: "m3", taskId: null })],
@@ -527,5 +535,117 @@ describe("reopening a done plan", () => {
     await vi.waitFor(() =>
       expect(ipc.calls.some((c) => c.command === "plan_discard_reopen")).toBe(true),
     );
+  });
+});
+
+describe("acceptance criteria and checklists", () => {
+  it("edits how each criterion is checked and the milestone checklist", async () => {
+    const draft = plan({
+      status: "draft",
+      branchName: null,
+      steps: [
+        step("a", {
+          acceptanceCriteria: [
+            { text: "`npm test` covers the parser", check: "test" },
+            { text: "Looks right on an iPhone SE", check: "you" },
+          ],
+        }),
+      ],
+    });
+    ipc.respond = (command, args) => {
+      if (command === "plan_get") return Promise.resolve(draft);
+      if (command === "plan_save_steps") return Promise.resolve(draft);
+      return Promise.resolve(args ? [] : []);
+    };
+    render(wrap(<PlanDetail planId="plan1" />));
+    // The check is shown next to each criterion.
+    fireEvent.click(await screen.findByText("Step a"));
+    expect(await screen.findByText("Test")).toBeInTheDocument();
+    expect(screen.getByText("You")).toBeInTheDocument();
+    // Edit: change the second criterion to the reviewer and save.
+    fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
+    fireEvent.change(screen.getByLabelText("How criterion 2 is checked"), {
+      target: { value: "review" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save step" }));
+    await vi.waitFor(() => {
+      const saved = ipc.calls.find((c) => c.command === "plan_save_steps")?.args as {
+        outline: { milestones: { steps: { acceptanceCriteria: { check: string }[] }[] }[] };
+      };
+      expect(saved.outline.milestones[0]?.steps[0]?.acceptanceCriteria.map((c) => c.check)).toEqual(
+        ["test", "review"],
+      );
+    });
+    // The milestone checklist is edited one item per line.
+    fireEvent.click(screen.getAllByRole("button", { name: "Edit checklist" })[0] as HTMLElement);
+    fireEvent.change(screen.getByLabelText("Milestone checklist"), {
+      target: { value: "Open the app\n\nAdd an asset from a real invoice" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => {
+      const last = ipc.calls.filter((c) => c.command === "plan_save_steps").at(-1)?.args as {
+        outline: { milestones: { checklist?: string[] }[] };
+      };
+      expect(last.outline.milestones[0]?.checklist).toEqual([
+        "Open the app",
+        "Add an asset from a real invoice",
+      ]);
+    });
+  });
+
+  it("lists what to try at the milestone review, and the reviewer's answer per criterion", async () => {
+    const base = plan();
+    const gate = plan({
+      status: "milestone_review",
+      currentMilestoneId: "m1",
+      milestones: base.milestones.map((m, i) =>
+        i === 0 ? { ...m, checklist: ["Open the app on a phone"] } : m,
+      ),
+      steps: [
+        step("a", {
+          status: "merged",
+          acceptanceCriteria: [{ text: "Scanning a real serial fills the field", check: "you" }],
+          review: {
+            verdict: "changes_requested",
+            summary: "One criterion is not met.",
+            findings: [],
+            criteria: [
+              { id: "AC1", met: true, note: "The parser test covers it." },
+              { id: "AC2", met: false, note: "Errors do not name the line." },
+            ],
+          },
+        }),
+      ],
+    });
+    ipc.respond = (command) =>
+      Promise.resolve(command === "plan_get" ? gate : command === "project_list" ? [] : []);
+    render(wrap(<PlanDetail planId="plan1" />));
+    const list = await screen.findByRole("group", {
+      name: /Try it yourself before approving · 0\/2/,
+    });
+    expect(within(list).getByText("Open the app on a phone")).toBeInTheDocument();
+    expect(within(list).getByText("Scanning a real serial fills the field")).toBeInTheDocument();
+    fireEvent.click(within(list).getAllByRole("checkbox")[0] as HTMLElement);
+    expect(screen.getByRole("group", { name: /1\/2/ })).toBeInTheDocument();
+  });
+
+  it("shows the reviewer's answer for each criterion", () => {
+    render(
+      <ReviewPanel
+        review={{
+          verdict: "changes_requested",
+          summary: "One criterion is not met.",
+          findings: [],
+          criteria: [
+            { id: "AC1", met: true, note: "The parser test covers it." },
+            { id: "AC2", met: false, note: "Errors do not name the line." },
+          ],
+        }}
+      />,
+    );
+    const list = screen.getByRole("list", { name: "Acceptance criteria" });
+    expect(within(list).getByLabelText("met")).toHaveTextContent("✓");
+    expect(within(list).getByLabelText("not met")).toHaveTextContent("✗");
+    expect(within(list).getByText("Errors do not name the line.")).toBeInTheDocument();
   });
 });

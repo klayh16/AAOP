@@ -8,6 +8,7 @@ import {
   deleteVerificationCommand,
   describeError,
   saveVerificationCommand,
+  type RunAt,
   type VerificationCommand,
 } from "../../lib/api";
 import { usePresets } from "../../lib/queries";
@@ -20,6 +21,7 @@ interface Draft {
   relativeCwd: string;
   minutes: string;
   required: boolean;
+  runAt: RunAt;
 }
 
 const EMPTY: Draft = {
@@ -30,6 +32,7 @@ const EMPTY: Draft = {
   relativeCwd: ".",
   minutes: "10",
   required: true,
+  runAt: "every_step",
 };
 
 function toDraft(c: VerificationCommand): Draft {
@@ -41,6 +44,7 @@ function toDraft(c: VerificationCommand): Draft {
     relativeCwd: c.relativeCwd,
     minutes: String(Math.round(c.timeoutSeconds / 60) || 1),
     required: c.required,
+    runAt: c.runAt,
   };
 }
 
@@ -61,6 +65,7 @@ export function VerificationPresets({ projectId }: { projectId: string }) {
         relativeCwd: d.relativeCwd.trim() || ".",
         timeoutSeconds: Math.round(Number(d.minutes) * 60),
         required: d.required,
+        runAt: d.runAt,
       }),
     onSuccess: () => setDraft(null),
     onSettled: () => void client.invalidateQueries(),
@@ -93,39 +98,45 @@ export function VerificationPresets({ projectId }: { projectId: string }) {
         </p>
       ) : null}
       {presets.data && presets.data.length > 0 ? (
-        <table className="ao-table">
-          <thead>
-            <tr>
-              <th scope="col">Name</th>
-              <th scope="col">Executable</th>
-              <th scope="col">Arguments</th>
-              <th scope="col">Folder</th>
-              <th scope="col">Timeout</th>
-              <th scope="col">Required</th>
-              <th scope="col" />
-            </tr>
-          </thead>
-          <tbody>
-            {presets.data.map((p) => (
-              <tr key={p.id}>
-                <td className="font-medium">{p.name}</td>
-                <td className="mono">{p.executable}</td>
-                <td className="mono">{JSON.stringify(p.args)}</td>
-                <td className="mono-small text-ink-muted">{p.relativeCwd}</td>
-                <td>{Math.round(p.timeoutSeconds / 60) || "<1"} min</td>
-                <td>{p.required ? "Yes" : "No"}</td>
-                <td className="whitespace-nowrap text-right">
-                  <Button size="sm" variant="ghost" onClick={() => setDraft(toDraft(p))}>
-                    Edit
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setDeleting(p)}>
-                    Delete
-                  </Button>
-                </td>
+        <div className="overflow-x-auto">
+          <table className="ao-table">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Executable</th>
+                <th scope="col">Arguments</th>
+                <th scope="col">Folder</th>
+                <th scope="col">Timeout</th>
+                <th scope="col">Required</th>
+                <th scope="col">Runs</th>
+                <th scope="col" />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {presets.data.map((p) => (
+                <tr key={p.id}>
+                  <td className="font-medium">{p.name}</td>
+                  <td className="mono">{p.executable}</td>
+                  <td className="mono">{JSON.stringify(p.args)}</td>
+                  <td className="mono-small text-ink-muted">{p.relativeCwd}</td>
+                  <td>{Math.round(p.timeoutSeconds / 60) || "<1"} min</td>
+                  <td>{p.required ? "Yes" : "No"}</td>
+                  <td className="whitespace-nowrap">
+                    {p.runAt === "milestone_gate" ? "Milestone gates" : "Every step"}
+                  </td>
+                  <td className="whitespace-nowrap text-right">
+                    <Button size="sm" variant="ghost" onClick={() => setDraft(toDraft(p))}>
+                      Edit
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setDeleting(p)}>
+                      Delete
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : null}
       {draft ? (
         <form
@@ -199,6 +210,22 @@ export function VerificationPresets({ projectId }: { projectId: string }) {
               Required for success
             </label>
           </div>
+          <Field label="Runs" htmlFor="vp-run-at">
+            <select
+              id="vp-run-at"
+              className="ao-field"
+              value={draft.runAt}
+              onChange={(e) => setDraft({ ...draft, runAt: e.target.value as RunAt })}
+            >
+              <option value="every_step">Every step and task</option>
+              <option value="milestone_gate">Plan milestone gates only (slow, end-to-end)</option>
+            </select>
+          </Field>
+          <p className="small m-0 text-ink-faint">
+            Milestone gates only suits slow end-to-end tests (Playwright, Maestro, Detox): plan
+            steps skip it, and the plan branch runs it at each milestone. Tasks outside plans run
+            every check.
+          </p>
           {save.isError ? (
             <p role="alert" className="small m-0 text-failed">
               {describeError(save.error)}

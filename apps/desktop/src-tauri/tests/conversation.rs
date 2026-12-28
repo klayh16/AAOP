@@ -193,6 +193,7 @@ fn a_turn_waits_for_the_user_a_follow_up_resumes_and_finish_runs_the_checks() {
                     relative_cwd: ".".into(),
                     timeout_seconds: 30,
                     required: true,
+                    run_at: Default::default(),
                 },
             )
         })

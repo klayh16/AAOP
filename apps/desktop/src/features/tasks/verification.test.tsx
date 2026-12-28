@@ -20,6 +20,7 @@ const preset = (id: string, required = true): VerificationCommand => ({
   relativeCwd: ".",
   timeoutSeconds: 600,
   required,
+  runAt: "every_step",
   createdAt: "",
   updatedAt: "",
 });

@@ -329,6 +329,8 @@ pub struct VerificationCommand {
     pub timeout_seconds: i64,
     /// Only required presets decide whether a task succeeded.
     pub required: bool,
+    /// At every step, or only at plan milestone gates.
+    pub run_at: RunAt,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -349,6 +351,25 @@ pub struct VerificationCommandInput {
     pub timeout_seconds: i64,
     #[serde(default = "default_required")]
     pub required: bool,
+    #[serde(default)]
+    pub run_at: RunAt,
+}
+
+str_enum! {
+    /// When a preset runs (ADR-028). Plan steps run only `every_step` presets; the plan branch
+    /// at a milestone gate, and tasks outside plans, run all of them.
+    pub enum RunAt {
+        EveryStep => "every_step",
+        MilestoneGate => "milestone_gate",
+    }
+}
+
+// `str_enum!` takes no variant attributes, so `#[default]` cannot be derived.
+#[allow(clippy::derivable_impls)]
+impl Default for RunAt {
+    fn default() -> Self {
+        RunAt::EveryStep
+    }
 }
 
 fn default_cwd() -> String {

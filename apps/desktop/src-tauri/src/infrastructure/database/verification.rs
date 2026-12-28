@@ -10,7 +10,7 @@ use crate::domain::{new_id, now_utc};
 use crate::error::{AppError, AppResult};
 
 const COMMAND_COLUMNS: &str = "id, project_id, name, executable, argv_json, relative_cwd,
-    timeout_seconds, required, created_at, updated_at";
+    timeout_seconds, required, run_at, created_at, updated_at";
 
 fn command_from_row(row: &Row<'_>) -> rusqlite::Result<VerificationCommand> {
     Ok(VerificationCommand {
@@ -22,6 +22,7 @@ fn command_from_row(row: &Row<'_>) -> rusqlite::Result<VerificationCommand> {
         relative_cwd: row.get("relative_cwd")?,
         timeout_seconds: row.get("timeout_seconds")?,
         required: row.get("required")?,
+        run_at: row.get("run_at")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })
@@ -67,7 +68,7 @@ pub fn save_command(
                 .execute(
                     "UPDATE project_verification_commands SET name = ?3, executable = ?4,
                         argv_json = ?5, relative_cwd = ?6, timeout_seconds = ?7, required = ?8,
-                        updated_at = ?9
+                        updated_at = ?9, run_at = ?10
                      WHERE id = ?1 AND project_id = ?2",
                     params![
                         id,
@@ -78,7 +79,8 @@ pub fn save_command(
                         input.relative_cwd,
                         input.timeout_seconds,
                         input.required,
-                        now
+                        now,
+                        input.run_at
                     ],
                 )
                 .map_err(duplicate)?;
@@ -91,8 +93,9 @@ pub fn save_command(
             let id = new_id();
             conn.execute(
                 "INSERT INTO project_verification_commands (id, project_id, name, executable,
-                    argv_json, relative_cwd, timeout_seconds, required, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                    argv_json, relative_cwd, timeout_seconds, required, created_at, updated_at,
+                    run_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
                 params![
                     id,
                     project_id,
@@ -102,7 +105,8 @@ pub fn save_command(
                     input.relative_cwd,
                     input.timeout_seconds,
                     input.required,
-                    now
+                    now,
+                    input.run_at
                 ],
             )
             .map_err(duplicate)?;
@@ -256,6 +260,7 @@ mod tests {
             relative_cwd: ".".into(),
             timeout_seconds: 600,
             required: true,
+            run_at: Default::default(),
         }
     }
 

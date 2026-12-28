@@ -234,7 +234,8 @@ pub fn set_planner_session(conn: &Connection, id: &str, session_id: &str) -> App
 
 pub fn milestones(conn: &Connection, plan_id: &str) -> AppResult<Vec<PlanMilestone>> {
     let mut stmt = conn.prepare(
-        "SELECT id, plan_id, position, name, approved_at, check_status, check_note, round
+        "SELECT id, plan_id, position, name, approved_at, check_status, check_note, round,
+            checklist_json
          FROM plan_milestones WHERE plan_id = ?1 ORDER BY position",
     )?;
     let rows = stmt.query_map([plan_id], |row| {
@@ -247,6 +248,7 @@ pub fn milestones(conn: &Connection, plan_id: &str) -> AppResult<Vec<PlanMilesto
             check_status: row.get(5)?,
             check_note: row.get(6)?,
             round: row.get(7)?,
+            checklist: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -340,6 +342,7 @@ pub fn outline(conn: &Connection, plan_id: &str) -> AppResult<PlanOutline> {
                     })
                     .collect(),
                 name: m.name,
+                checklist: m.checklist,
             })
             .collect(),
     })
@@ -430,14 +433,15 @@ pub fn replace_outline(
         }
         let milestone_id = new_id();
         tx.execute(
-            "INSERT INTO plan_milestones (id, plan_id, position, name, round)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO plan_milestones (id, plan_id, position, name, round, checklist_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 milestone_id,
                 plan_id,
                 m as i64,
                 milestone.name.trim(),
-                round
+                round,
+                to_json(&milestone.checklist)?
             ],
         )?;
         for (s, step) in milestone.steps.iter().enumerate() {

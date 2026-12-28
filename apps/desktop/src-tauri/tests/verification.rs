@@ -108,6 +108,7 @@ impl Env {
                         relative_cwd: ".".into(),
                         timeout_seconds: timeout,
                         required: true,
+                        run_at: Default::default(),
                     },
                 )
             })
@@ -280,6 +281,7 @@ fn environment_failure_blocks_and_a_fixed_preset_can_rerun() {
                     relative_cwd: ".".into(),
                     timeout_seconds: 30,
                     required: true,
+                    run_at: Default::default(),
                 },
             )
         })

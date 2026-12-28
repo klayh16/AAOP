@@ -138,6 +138,8 @@ pub struct PlanMilestone {
     pub name: String,
     /// The reopening this milestone was added in (0: the original plan).
     pub round: i64,
+    /// What the user should try when reviewing the milestone.
+    pub checklist: Vec<String>,
     pub approved_at: Option<String>,
     /// Checks of the plan branch at this milestone's gate: running, passed, failed or skipped.
     pub check_status: Option<String>,
@@ -156,7 +158,7 @@ pub struct PlanStep {
     pub objective: String,
     pub sections: Vec<String>,
     pub constraints: Vec<String>,
-    pub acceptance_criteria: Vec<String>,
+    pub acceptance_criteria: Vec<Criterion>,
     /// Keys of the steps this one waits for.
     pub depends_on: Vec<String>,
     pub task_id: Option<String>,
@@ -328,8 +330,88 @@ pub struct PlanOutline {
 #[serde(rename_all = "camelCase")]
 pub struct MilestoneOutline {
     pub name: String,
+    /// What the user should try when reviewing the milestone.
+    #[serde(default)]
+    pub checklist: Vec<String>,
     #[serde(default)]
     pub steps: Vec<StepOutline>,
+}
+
+/// How an acceptance criterion is checked: by a test or check command, by the reviewer reading
+/// the change, or by the user trying the result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CriterionCheck {
+    Test,
+    #[default]
+    Review,
+    You,
+}
+
+impl CriterionCheck {
+    fn read(text: &str) -> Self {
+        match text.trim().to_lowercase().as_str() {
+            "test" | "tests" | "command" | "check" | "automated" => Self::Test,
+            "you" | "user" | "manual" | "human" => Self::You,
+            _ => Self::Review,
+        }
+    }
+}
+
+/// One acceptance criterion of a step. Older plans stored plain text, read as `review`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "CriterionInput")]
+pub struct Criterion {
+    pub text: String,
+    pub check: CriterionCheck,
+}
+
+impl Criterion {
+    pub fn new(text: impl Into<String>, check: CriterionCheck) -> Self {
+        Self {
+            text: text.into(),
+            check,
+        }
+    }
+}
+
+impl From<&str> for Criterion {
+    fn from(text: &str) -> Self {
+        Self::new(text, CriterionCheck::Review)
+    }
+}
+
+impl std::fmt::Display for Criterion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CriterionInput {
+    Text(String),
+    Full {
+        #[serde(alias = "description")]
+        text: String,
+        #[serde(default, alias = "verification")]
+        check: Option<String>,
+    },
+}
+
+impl From<CriterionInput> for Criterion {
+    fn from(input: CriterionInput) -> Self {
+        match input {
+            CriterionInput::Text(text) => Self::new(text, CriterionCheck::Review),
+            CriterionInput::Full { text, check } => Self::new(
+                text,
+                check
+                    .as_deref()
+                    .map(CriterionCheck::read)
+                    .unwrap_or_default(),
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -343,7 +425,7 @@ pub struct StepOutline {
     #[serde(default)]
     pub constraints: Vec<String>,
     #[serde(default, alias = "acceptance_criteria")]
-    pub acceptance_criteria: Vec<String>,
+    pub acceptance_criteria: Vec<Criterion>,
     #[serde(default, alias = "depends_on")]
     pub depends_on: Vec<String>,
 }
@@ -505,6 +587,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, steps)| MilestoneOutline {
                     name: format!("M{}", i + 1),
+                    checklist: Vec::new(),
                     steps,
                 })
                 .collect(),
@@ -587,6 +670,43 @@ mod tests {
             "a draft must be reviewed first"
         );
         assert!(P::Paused.can_become(P::Cancelled));
+    }
+
+    #[test]
+    fn criteria_read_old_text_and_new_objects() {
+        let step: StepOutline = serde_json::from_value(serde_json::json!({
+            "key": "a", "title": "A", "objective": "o",
+            "acceptance_criteria": [
+                "plain old text",
+                {"text": "a test proves it", "check": "test"},
+                {"text": "try it", "check": "manual"},
+                {"description": "from a task", "verification": "command"},
+                {"text": "unknown check", "check": "vibes"}
+            ]
+        }))
+        .expect("step");
+        let checks: Vec<_> = step.acceptance_criteria.iter().map(|c| c.check).collect();
+        assert_eq!(
+            checks,
+            [
+                CriterionCheck::Review,
+                CriterionCheck::Test,
+                CriterionCheck::You,
+                CriterionCheck::Test,
+                CriterionCheck::Review
+            ]
+        );
+        assert_eq!(step.acceptance_criteria[0].text, "plain old text");
+        let back = serde_json::to_value(&step.acceptance_criteria[1]).expect("json");
+        assert_eq!(
+            back,
+            serde_json::json!({"text": "a test proves it", "check": "test"})
+        );
+        let m: MilestoneOutline = serde_json::from_value(
+            serde_json::json!({"name": "M1", "checklist": ["Open the app"]}),
+        )
+        .expect("milestone");
+        assert_eq!(m.checklist, ["Open the app"]);
     }
 
     #[test]
