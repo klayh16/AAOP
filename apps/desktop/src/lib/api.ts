@@ -1236,6 +1236,8 @@ export interface Question {
 export interface Answer {
   choice: number[];
   other: string;
+  /** Whether `other` is part of the answer (false: kept but not sent). */
+  useOther: boolean;
   /** Left to the agent. */
   delegate: boolean;
 }

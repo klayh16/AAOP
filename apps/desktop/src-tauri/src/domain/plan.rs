@@ -246,14 +246,23 @@ pub struct Answer {
     pub choice: Vec<usize>,
     #[serde(default)]
     pub other: String,
+    /// Whether `other` is part of the answer; the text is kept when the user unticks it.
+    #[serde(default = "default_true")]
+    pub use_other: bool,
     /// The user leaves it to the agent.
     #[serde(default)]
     pub delegate: bool,
 }
 
 impl Answer {
+    /// The user's own words, when ticked and not blank.
+    pub fn note(&self) -> Option<&str> {
+        let note = self.other.trim();
+        (self.use_other && !note.is_empty()).then_some(note)
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.choice.is_empty() && self.other.trim().is_empty()
+        self.choice.is_empty() && self.note().is_none()
     }
 }
 
@@ -271,6 +280,22 @@ pub struct InterviewReport {
 }
 
 impl InterviewReport {
+    /// As `cleaned`, with ids that earlier rounds already used renamed `r<round>-q<n>`, so
+    /// every question of the interview has its own id.
+    pub fn cleaned_for_round(self, round: usize, earlier: &[ClarifyRound]) -> Self {
+        let mut report = self.cleaned();
+        let used: HashSet<String> = earlier
+            .iter()
+            .flat_map(|r| r.questions.iter().map(|q| q.id.clone()))
+            .collect();
+        for (i, q) in report.questions.iter_mut().enumerate() {
+            if used.contains(&q.id) {
+                q.id = format!("r{round}-q{}", i + 1);
+            }
+        }
+        report
+    }
+
     /// Drops questions without text, gives missing ids, keeps at most eight, and bounds a
     /// recommendation to the options.
     pub fn cleaned(mut self) -> Self {
@@ -801,6 +826,38 @@ mod tests {
             "a draft must be reviewed first"
         );
         assert!(P::Paused.can_become(P::Cancelled));
+    }
+
+    #[test]
+    fn a_later_round_renames_ids_used_before_and_unticked_notes_are_dropped() {
+        let q = |id: &str| Question {
+            id: id.into(),
+            question: format!("{id}?"),
+            ..Default::default()
+        };
+        let earlier = vec![ClarifyRound {
+            questions: vec![q("q1"), q("q2")],
+            answers: HashMap::new(),
+        }];
+        let report = InterviewReport {
+            questions: vec![q("q1"), q("q9")],
+            ..Default::default()
+        }
+        .cleaned_for_round(2, &earlier);
+        let ids: Vec<_> = report.questions.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(ids, ["r2-q1", "q9"]);
+        let old: Answer = serde_json::from_str(r#"{"choice": [], "other": "mine"}"#).expect("old");
+        assert_eq!(
+            old.note(),
+            Some("mine"),
+            "answers saved before the tick box keep their note"
+        );
+        let unticked = Answer {
+            other: "mine".into(),
+            use_other: false,
+            ..old.clone()
+        };
+        assert!(unticked.is_empty());
     }
 
     #[test]

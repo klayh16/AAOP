@@ -2073,6 +2073,7 @@ fn the_interviewer_asks_then_writes_requirements_on_the_plan_branch() {
         aaop_desktop_lib::domain::plan::Answer {
             choice: vec![1],
             other: "two adults".into(),
+            use_other: true,
             delegate: false,
         },
     )]);

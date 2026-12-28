@@ -276,8 +276,8 @@ fn answer_text(q: &Question, a: Option<&Answer>) -> String {
         .filter_map(|i| q.options.get(*i))
         .map(|o| o.label.clone())
         .collect();
-    if !a.other.trim().is_empty() {
-        parts.push(format!("In their words: {}", a.other.trim()));
+    if let Some(note) = a.note() {
+        parts.push(format!("In their words: {note}"));
     }
     parts.join("; ")
 }
@@ -2177,7 +2177,8 @@ the plan branch and resolve them, or skip the step.",
         let Some(status) = status else {
             return Ok(false);
         };
-        let reason = match report.map(InterviewReport::cleaned) {
+        let round = clarify.rounds.len() + 1;
+        let reason = match report.map(|r| r.cleaned_for_round(round, &clarify.rounds)) {
             Some(report) if report.done && report.requirements.is_some() => {
                 let text = report.requirements.clone().unwrap_or_default();
                 self.write_requirements(plan, &text)?;
@@ -2603,6 +2604,46 @@ mod tests {
         assert!(check_documents(&[file.to_string_lossy().into_owned()]).is_ok());
         assert!(check_documents(&[dir.path().to_string_lossy().into_owned()]).is_err());
         assert!(check_documents(&["/nope/missing.md".into()]).is_err());
+    }
+
+    #[test]
+    fn an_answer_joins_the_choice_and_the_users_words() {
+        let q = Question {
+            id: "q1".into(),
+            question: "Prediction?".into(),
+            options: vec![
+                crate::domain::plan::QuestionOption {
+                    label: "Formula".into(),
+                    description: String::new(),
+                },
+                crate::domain::plan::QuestionOption {
+                    label: "AI".into(),
+                    description: String::new(),
+                },
+            ],
+            ..Default::default()
+        };
+        let both = Answer {
+            choice: vec![0],
+            other: "plus AI later".into(),
+            use_other: true,
+            delegate: false,
+        };
+        assert_eq!(
+            answer_text(&q, Some(&both)),
+            "Formula; In their words: plus AI later"
+        );
+        let unticked = Answer {
+            use_other: false,
+            ..both.clone()
+        };
+        assert_eq!(answer_text(&q, Some(&unticked)), "Formula");
+        let none = Answer {
+            choice: vec![],
+            use_other: false,
+            ..both
+        };
+        assert!(answer_text(&q, Some(&none)).starts_with("Left to you"));
     }
 
     #[test]

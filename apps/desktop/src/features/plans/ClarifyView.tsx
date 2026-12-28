@@ -1,6 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "../../components/aaop/Controls";
 import {
   answerPlanQuestions,
@@ -62,9 +62,58 @@ export function inClarify(plan: PlanDetail): boolean {
 
 const COVERAGE_LABEL = { clear: "Clear", assumed: "Assumed", missing: "Missing" } as const;
 
-function answered(a: Answer | undefined) {
-  return !!a && (a.delegate || a.choice.length > 0 || a.other.trim().length > 0);
+/** The user's own words count when ticked and not blank. */
+function note(a: Answer): string {
+  return a.useOther !== false ? a.other.trim() : "";
 }
+
+function answered(a: Answer | undefined) {
+  return !!a && (a.delegate || a.choice.length > 0 || note(a).length > 0);
+}
+
+/** A textarea that grows with its content, up to `max` lines, then scrolls. It measures again
+ * when its text or its width changes (a narrower window wraps more lines). */
+function useAutoGrow(value: string, max = 10) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const fit = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const style = getComputedStyle(el);
+    const line = parseFloat(style.lineHeight) || 20;
+    const chrome = el.offsetHeight - el.clientHeight;
+    const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) || 0;
+    const limit = line * max + padding;
+    el.style.height = `${Math.min(el.scrollHeight, limit) + chrome}px`;
+    el.style.overflowY = el.scrollHeight > limit ? "auto" : "hidden";
+  }, [max]);
+  useLayoutEffect(fit, [value, fit]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth !== width) {
+        width = el.clientWidth;
+        fit();
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [fit]);
+  return ref;
+}
+
+/** What the interviewer will get for this answer, in a few words. */
+function summary(q: Question, a: Answer): string {
+  if (a.delegate || !answered(a)) return "Left to the agent";
+  const chosen = a.choice.map((i) => q.options[i]?.label).filter(Boolean);
+  const parts = [...chosen];
+  if (note(a)) parts.push(chosen.length ? "your note" : "your answer");
+  return `Sent: ${parts.join(" + ")}`;
+}
+
+const EMPTY_ANSWER: Answer = { choice: [], other: "", useOther: true, delegate: false };
 
 function QuestionCard({
   q,
@@ -77,7 +126,10 @@ function QuestionCard({
   onChange?: (a: Answer) => void;
   readOnly?: boolean;
 }) {
-  const a = answer ?? { choice: [], other: "", delegate: false };
+  // Each card has its own names: question ids repeat across rounds.
+  const uid = useId();
+  const a = { ...EMPTY_ANSWER, ...answer };
+  const otherRef = useAutoGrow(a.other);
   const set = (patch: Partial<Answer>) => onChange?.({ ...a, ...patch });
   const pick = (i: number) =>
     set({
@@ -88,60 +140,87 @@ function QuestionCard({
           : [...a.choice, i]
         : [i],
     });
+  const otherOn = !a.delegate && a.useOther !== false && a.other.trim().length > 0;
   return (
     <div
       role="group"
-      aria-labelledby={`${q.id}-label`}
+      aria-labelledby={`${uid}-label`}
       className="ao-question"
       data-answered={answered(a) || undefined}
     >
-      <span id={`${q.id}-label`} className="body font-medium">
+      <span id={`${uid}-label`} className="body font-medium">
         {q.question}
       </span>
       {q.why ? <p className="small m-0 text-ink-muted">Why it matters: {q.why}</p> : null}
-      {q.options.length ? (
-        <div className="flex flex-col gap-1.5">
-          {q.options.map((o, i) => (
-            <label key={i} className="ao-option">
-              <input
-                type={q.multi ? "checkbox" : "radio"}
-                name={q.id}
-                disabled={readOnly}
-                checked={!a.delegate && a.choice.includes(i)}
-                onChange={() => pick(i)}
-              />
-              <span className="flex min-w-0 flex-col">
-                <span className="body">
-                  {o.label}
-                  {q.recommended === i ? <span className="ao-recommended">Recommended</span> : null}
-                </span>
-                {o.description ? (
-                  <span className="small text-ink-muted">{o.description}</span>
-                ) : null}
+      <div className="flex flex-col gap-1.5">
+        {q.options.map((o, i) => (
+          <label key={i} className="ao-option">
+            <input
+              type={q.multi ? "checkbox" : "radio"}
+              name={`${uid}-choice`}
+              disabled={readOnly}
+              checked={!a.delegate && a.choice.includes(i)}
+              onChange={() => pick(i)}
+            />
+            <span className="flex min-w-0 flex-col">
+              <span className="body">
+                {o.label}
+                {q.recommended === i ? <span className="ao-recommended">Recommended</span> : null}
               </span>
+              {o.description ? <span className="small text-ink-muted">{o.description}</span> : null}
+            </span>
+          </label>
+        ))}
+        <div className="ao-option ao-option-other">
+          <input
+            type="checkbox"
+            id={`${uid}-other-on`}
+            aria-label={q.options.length ? "Other / add details" : "Your answer"}
+            disabled={readOnly}
+            checked={otherOn}
+            onChange={(e) => {
+              set({ useOther: e.target.checked, delegate: false });
+              if (e.target.checked) otherRef.current?.focus();
+            }}
+          />
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <label htmlFor={`${uid}-other-on`} className="body">
+              {q.options.length ? "Other / add details" : "Your answer"}
+              {q.options.length ? (
+                <span className="small text-ink-faint"> · goes with your choice above</span>
+              ) : null}
             </label>
-          ))}
+            <textarea
+              ref={otherRef}
+              rows={1}
+              aria-label={`Other answer: ${q.question}`}
+              className="ao-field ao-autogrow"
+              placeholder={q.options.length ? "In your words" : "Your answer"}
+              disabled={readOnly}
+              value={a.other}
+              onChange={(e) => set({ other: e.target.value, useOther: true, delegate: false })}
+            />
+          </span>
         </div>
-      ) : null}
-      <input
-        aria-label={`Other answer: ${q.question}`}
-        className="ao-field"
-        placeholder={q.options.length ? "Other, in your words" : "Your answer"}
-        disabled={readOnly}
-        value={a.other}
-        onChange={(e) => set({ other: e.target.value, delegate: false })}
-      />
+      </div>
       <label className="small flex items-center gap-2 text-ink-muted">
         <input
           type="checkbox"
           disabled={readOnly}
           checked={a.delegate}
           onChange={(e) =>
-            set(e.target.checked ? { delegate: true, choice: [], other: "" } : { delegate: false })
+            set(
+              e.target.checked
+                ? { delegate: true, choice: [], useOther: false }
+                : { delegate: false },
+            )
           }
         />
         Let the agent decide (it is listed under Assumptions)
       </label>
+      <span className="small text-ink-faint" aria-live="polite">
+        {summary(q, a)}
+      </span>
     </div>
   );
 }

@@ -1514,3 +1514,12 @@ tr:hover .ao-pin:disabled {
   max-height: 60vh;
   overflow: auto;
 }
+
+.ao-option-other {
+  cursor: default;
+}
+.ao-autogrow {
+  resize: none;
+  overflow-y: hidden;
+  line-height: 1.45;
+}

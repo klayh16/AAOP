@@ -735,9 +735,9 @@ describe("clarify before planning", () => {
       expect(ipc.calls.find((c) => c.command === "plan_answer_questions")?.args).toEqual({
         planId: "plan1",
         answers: {
-          q1: { choice: [1], other: "", delegate: false },
-          q2: { choice: [], other: "VND and USD", delegate: false },
-          q3: { choice: [], other: "", delegate: true },
+          q1: { choice: [1], other: "", useOther: true, delegate: false },
+          q2: { choice: [], other: "VND and USD", useOther: true, delegate: false },
+          q3: { choice: [], other: "", useOther: false, delegate: true },
         },
         finish: false,
       }),
@@ -770,6 +770,69 @@ describe("clarify before planning", () => {
       expect(ipc.calls.find((c) => c.command === "plan_save_requirements")?.args).toEqual({
         planId: "plan1",
         text: "# Requirements\n\n## Goal\nFamily spending.",
+      }),
+    );
+  });
+
+  it("keeps questions apart across rounds, and adds the user's words to a choice", async () => {
+    const q = (id: string, question: string) => ({
+      id,
+      topic: "Scope",
+      question,
+      why: "",
+      options: [
+        { label: "Formula", description: "" },
+        { label: "AI", description: "" },
+      ],
+      recommended: 0,
+      multi: false,
+    });
+    const asking = {
+      ...fresh(),
+      clarify: {
+        state: "asking" as const,
+        sessionId: null,
+        // Round 2 reuses round 1's ids, as a real interviewer did.
+        rounds: [
+          {
+            questions: [q("q1", "Old question?")],
+            answers: { q1: { choice: [1], other: "", useOther: true, delegate: false } },
+          },
+          { questions: [q("q1", "Prediction?"), q("q2", "Pricing?")], answers: {} },
+        ],
+        coverage: [],
+        requirements: null,
+        note: null,
+      },
+    };
+    ipc.respond = (command) =>
+      Promise.resolve(command === "plan_get" ? asking : command === "project_list" ? [] : asking);
+    render(wrap(<PlanDetail planId="plan1" />));
+    const prediction = await screen.findByRole("group", { name: "Prediction?" });
+    const pricing = screen.getByRole("group", { name: "Pricing?" });
+    const old = screen.getByRole("group", { name: "Old question?" });
+    fireEvent.click(within(prediction).getByRole("radio", { name: /Formula/ }));
+    fireEvent.click(within(pricing).getByRole("radio", { name: /AI/ }));
+    expect(within(prediction).getByRole("radio", { name: /Formula/ })).toBeChecked();
+    expect(within(pricing).getByRole("radio", { name: /AI/ })).toBeChecked();
+    expect(within(old).getByRole("radio", { name: /AI/ })).toBeChecked();
+    // Words in Other go with the choice, and tick its box.
+    const other = within(prediction).getByLabelText("Other answer: Prediction?");
+    fireEvent.change(other, { target: { value: "Formula first\nAI later" } });
+    expect(within(prediction).getByRole("checkbox", { name: "Other / add details" })).toBeChecked();
+    expect(within(prediction).getByRole("radio", { name: /Formula/ })).toBeChecked();
+    expect(within(prediction).getByText("Sent: Formula + your note")).toBeInTheDocument();
+    expect(other.tagName).toBe("TEXTAREA");
+    // Unticked: kept, not sent.
+    fireEvent.click(within(prediction).getByRole("checkbox", { name: "Other / add details" }));
+    expect(within(prediction).getByText("Sent: Formula")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_answer_questions")?.args).toMatchObject({
+        answers: {
+          q1: { choice: [0], other: "Formula first\nAI later", useOther: false },
+          q2: { choice: [1] },
+        },
       }),
     );
   });
