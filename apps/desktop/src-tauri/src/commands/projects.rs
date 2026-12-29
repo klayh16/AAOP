@@ -82,3 +82,33 @@ pub async fn project_set_worktree_setup(
         })
         .await?)
 }
+
+/// The project's task worktrees with size and whether removing them loses nothing.
+#[tauri::command]
+pub async fn project_worktree_report(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<Vec<application::worktrees::WorktreeInfo>, ApiError> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || application::worktrees::report(&db, &project_id))
+        .await
+        .map_err(|e| ApiError::from(crate::error::AppError::Internal(e.to_string())))?
+        .map_err(ApiError::from)
+}
+
+/// Removes several task worktrees without forcing; branches are kept.
+#[tauri::command]
+pub async fn project_remove_worktrees(
+    db: State<'_, Db>,
+    project_id: String,
+    task_ids: Vec<String>,
+) -> Result<application::worktrees::RemoveReport, ApiError> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let project = db.with(|conn| projects::get(conn, &project_id))?;
+        application::worktrees::remove_many(&db, &project, &task_ids)
+    })
+    .await
+    .map_err(|e| ApiError::from(crate::error::AppError::Internal(e.to_string())))?
+    .map_err(ApiError::from)
+}

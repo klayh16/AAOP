@@ -5,7 +5,6 @@ import { Button } from "../../components/aaop/Controls";
 import { EmptyState, QueryState } from "../../components/aaop/EmptyState";
 import { ListBox, PageHeader, SectionHead, Spacer, Title } from "../../components/aaop/Layout";
 import { SessionRow, TaskRow } from "../../components/aaop/Rows";
-import { StatusBadge } from "../../components/aaop/Status";
 import {
   addProject,
   describeError,
@@ -16,6 +15,7 @@ import {
 import { ago, homePath } from "../../lib/format";
 import { useProjects, useSessions, useTasks } from "../../lib/queries";
 import { ProjectSettingsPage } from "./ProjectSettingsPage";
+import { WorktreeTable } from "./WorktreeTable";
 
 export function ProjectsPage({
   projectId,
@@ -312,57 +312,7 @@ function ProjectDetail({ project }: { project: Project }) {
               </ListBox>
             )}
           </section>
-          {project.isGit ? (
-            <section aria-label="Worktrees" className="flex flex-col gap-2">
-              <SectionHead
-                title="Worktrees"
-                meta={`${worktrees.filter((t) => !t.worktreeRemovedAt).length} · removing one never deletes its branch; uncommitted changes need a second confirmation`}
-              />
-              {worktrees.length === 0 ? (
-                <p className="small m-0 text-ink-faint">
-                  None yet. Each task gets one on its first launch.
-                </p>
-              ) : (
-                <table className="ao-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">Branch</th>
-                      <th scope="col">Task</th>
-                      <th scope="col">Folder</th>
-                      <th scope="col">State</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {worktrees.map((t) => (
-                      <tr key={t.id}>
-                        <td className="mono-small whitespace-nowrap">{t.branchName}</td>
-                        <td>
-                          <button
-                            type="button"
-                            className="ao-link flex items-center gap-2 whitespace-nowrap"
-                            style={{ fontSize: 13 }}
-                            onClick={() => navigate({ name: "tasks", taskId: t.id, tab: "all" })}
-                          >
-                            <StatusBadge status={t.status} iconOnly plain />
-                            {t.title}
-                          </button>
-                        </td>
-                        <td
-                          className="mono-small max-w-[320px] truncate text-ink-muted"
-                          title={t.worktreePath ?? ""}
-                        >
-                          {homePath(t.worktreePath)}
-                        </td>
-                        <td className="small whitespace-nowrap text-ink-muted">
-                          {t.worktreeRemovedAt ? "Removed (branch kept)" : "Present"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </section>
-          ) : null}
+          {project.isGit ? <WorktreeTable projectId={project.id} tasks={worktrees} /> : null}
           <section className="flex flex-col gap-2">
             <SectionHead title="Sessions" meta={sessions.data?.length ?? ""} />
             {sessions.data && sessions.data.length === 0 ? (

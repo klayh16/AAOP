@@ -290,6 +290,8 @@ pub fn run() {
             commands::projects::project_create,
             commands::projects::project_list,
             commands::projects::project_set_pinned,
+            commands::projects::project_worktree_report,
+            commands::projects::project_remove_worktrees,
             commands::projects::project_get,
             commands::tasks::task_create,
             commands::tasks::task_preview_prompt,

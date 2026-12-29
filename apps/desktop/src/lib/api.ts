@@ -241,6 +241,26 @@ export interface WorktreeSetup {
   timeoutSeconds: number;
 }
 
+/** A task worktree with its size and whether removing it loses nothing (ADR-013). */
+export interface WorktreeInfo {
+  taskId: string;
+  sizeBytes: number | null;
+  changes: number;
+  safe: boolean;
+  reason: string | null;
+}
+export interface RemoveReport {
+  removed: string[];
+  skipped: { taskId: string; reason: string }[];
+}
+export function getWorktreeReport(projectId: string): Promise<WorktreeInfo[]> {
+  return invoke<WorktreeInfo[]>("project_worktree_report", { projectId });
+}
+/** Removes several worktrees, never forcing; branches are kept. */
+export function removeWorktrees(projectId: string, taskIds: string[]): Promise<RemoveReport> {
+  return invoke<RemoveReport>("project_remove_worktrees", { projectId, taskIds });
+}
+
 export function getWorktreeSetup(projectId: string): Promise<WorktreeSetup> {
   return invoke<WorktreeSetup>("project_get_worktree_setup", { projectId });
 }

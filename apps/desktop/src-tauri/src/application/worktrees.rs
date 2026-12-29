@@ -317,6 +317,157 @@ pub fn remove(db: &Db, project: &Project, task: &Task, force: bool) -> AppResult
     })
 }
 
+/// A task worktree as the project's Worktrees table shows it (ADR-013).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInfo {
+    pub task_id: String,
+    /// Bytes on disk; `None` when it could not be measured in time.
+    pub size_bytes: Option<u64>,
+    /// Uncommitted changes (`git status` lines).
+    pub changes: usize,
+    /// Finished, merged if it is a plan step, and nothing uncommitted: it can go.
+    pub safe: bool,
+    /// Why it is not safe, when it is not.
+    pub reason: Option<String>,
+}
+
+/// What removing several worktrees did.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveReport {
+    pub removed: Vec<String>,
+    pub skipped: Vec<SkippedWorktree>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedWorktree {
+    pub task_id: String,
+    pub reason: String,
+}
+
+/// The size of a folder, files only, without following symlinks; `None` past the deadline.
+pub fn folder_size(root: &Path, deadline: std::time::Instant) -> Option<u64> {
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if std::time::Instant::now() > deadline {
+            return None;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let kind = meta.file_type();
+            if kind.is_symlink() {
+                continue;
+            } else if kind.is_dir() {
+                stack.push(entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    Some(total)
+}
+
+/// Task states after which a worktree is no longer needed.
+fn finished(status: crate::domain::task::TaskStatus) -> bool {
+    use crate::domain::task::TaskStatus as S;
+    matches!(status, S::Succeeded | S::AcceptedManual | S::Cancelled)
+}
+
+/// The project's task worktrees that are still on disk, with size and whether removing them
+/// loses nothing. The plan branch's worktree (an `integration` task) is never listed.
+pub fn report(db: &Db, project_id: &str) -> AppResult<Vec<WorktreeInfo>> {
+    let rows = db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM tasks WHERE project_id = ?1 AND kind = 'work'
+               AND worktree_path IS NOT NULL AND worktree_removed_at IS NULL
+             ORDER BY created_at DESC",
+        )?;
+        let ids = stmt
+            .query_map([project_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut out = Vec::new();
+        for id in ids {
+            let task = tasks::get(conn, &id)?;
+            let step = crate::infrastructure::database::plans::step_for_task(conn, &id)?;
+            out.push((task, step.map(|s| s.status)));
+        }
+        Ok(out)
+    })?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    Ok(rows
+        .into_iter()
+        .map(|(task, step)| {
+            let path = PathBuf::from(task.worktree_path.clone().unwrap_or_default());
+            let on_disk = path.is_dir();
+            let changes = if on_disk {
+                git::status(&path).map(|c| c.len()).unwrap_or(0)
+            } else {
+                0
+            };
+            let size_bytes = if on_disk {
+                folder_size(&path, deadline)
+            } else {
+                Some(0)
+            };
+            let reason = if task.status.is_active()
+                || task.status == crate::domain::task::TaskStatus::Queued
+            {
+                Some("still running".to_owned())
+            } else if !finished(task.status) {
+                Some("not accepted yet".to_owned())
+            } else if step.is_some_and(|s| !s.is_settled()) {
+                Some("plan step not merged".to_owned())
+            } else if changes > 0 {
+                Some(format!("{changes} uncommitted change(s)"))
+            } else {
+                None
+            };
+            WorktreeInfo {
+                task_id: task.id,
+                size_bytes,
+                changes,
+                safe: reason.is_none(),
+                reason,
+            }
+        })
+        .collect())
+}
+
+/// Removes several worktrees, never forcing: one with changes, or a task still running, is
+/// skipped with its reason. The plan branch's worktree is refused.
+pub fn remove_many(db: &Db, project: &Project, task_ids: &[String]) -> AppResult<RemoveReport> {
+    let mut out = RemoveReport::default();
+    for id in task_ids {
+        let task = db.with(|conn| tasks::get(conn, id));
+        let outcome = match task {
+            Ok(task) if task.project_id.as_deref() != Some(project.id.as_str()) => {
+                Err("not a task of this project".to_owned())
+            }
+            Ok(task) if task.kind != crate::domain::task::TaskKind::Work => {
+                Err("the plan branch's worktree is kept".to_owned())
+            }
+            Ok(task) => remove(db, project, &task, false).map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        match outcome {
+            Ok(_) => out.removed.push(id.clone()),
+            Err(reason) => out.skipped.push(SkippedWorktree {
+                task_id: id.clone(),
+                reason,
+            }),
+        }
+    }
+    Ok(out)
+}
+
 /// Working-tree diff of the task against its base (TDS §5.9). Nothing is committed.
 pub fn diff(task: &Task) -> AppResult<git::Diff> {
     match (

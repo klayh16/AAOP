@@ -381,3 +381,107 @@ fn unassigned_sessions_in_a_git_project_share_the_root_one_at_a_time() {
     }
     env.sup.interrupt(&first.id).expect("stop");
 }
+
+#[test]
+fn finished_clean_worktrees_are_safe_to_clean_up_and_others_are_skipped() {
+    let env = setup(true);
+    let clean = env.task("Clean", "scenario=ok");
+    let dirty = env.task("Dirty", "scenario=ok write=left.txt");
+    let open = env.task("Open", "scenario=ok");
+    for id in [&clean, &dirty, &open] {
+        env.launch(Some(id), "").expect("launch");
+        env.wait_task(id, TaskStatus::CompletedUnverified);
+    }
+    env.db
+        .with(|c| {
+            c.execute(
+                "UPDATE tasks SET status = 'succeeded' WHERE id IN (?1, ?2)",
+                [&clean, &dirty],
+            )?;
+            Ok(())
+        })
+        .expect("finish");
+    let clean_path = env
+        .db
+        .with(|c| tasks::get(c, &clean))
+        .expect("task")
+        .worktree_path
+        .expect("path");
+    std::fs::write(Path::new(&clean_path).join("big.bin"), vec![0u8; 200_000]).expect("big");
+    git(Path::new(&clean_path), &["add", "big.bin"]);
+    git(Path::new(&clean_path), &["commit", "-q", "-m", "big"]);
+
+    let report = worktrees::report(&env.db, &env.project_id).expect("report");
+    let by = |id: &str| {
+        report
+            .iter()
+            .find(|w| w.task_id == id)
+            .expect("listed")
+            .clone()
+    };
+    let c = by(&clean);
+    assert!(c.safe, "{c:?}");
+    assert!(c.size_bytes.unwrap_or(0) >= 200_000, "{c:?}");
+    let d = by(&dirty);
+    assert!(!d.safe && d.changes > 0, "{d:?}");
+    assert!(d.reason.unwrap_or_default().contains("uncommitted"));
+    let o = by(&open);
+    assert_eq!(o.reason.as_deref(), Some("not accepted yet"));
+
+    let project = env
+        .db
+        .with(|c| projects::get(c, &env.project_id))
+        .expect("project");
+    // The plan branch's worktree is never removed through here.
+    env.db
+        .with(|c| {
+            c.execute(
+                "UPDATE tasks SET kind = 'integration' WHERE id = ?1",
+                [&open],
+            )?;
+            Ok(())
+        })
+        .expect("kind");
+    let out = worktrees::remove_many(
+        &env.db,
+        &project,
+        &[clean.clone(), dirty.clone(), open.clone()],
+    )
+    .expect("remove");
+    assert_eq!(out.removed, std::slice::from_ref(&clean));
+    let reasons: Vec<_> = out
+        .skipped
+        .iter()
+        .map(|s| (s.task_id.as_str(), s.reason.clone()))
+        .collect();
+    assert!(
+        reasons
+            .iter()
+            .any(|(id, r)| *id == dirty && r.contains("uncommitted")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons
+            .iter()
+            .any(|(id, r)| *id == open && r.contains("plan branch")),
+        "{reasons:?}"
+    );
+    assert!(!Path::new(&clean_path).exists());
+    let branch = env
+        .db
+        .with(|c| tasks::get(c, &clean))
+        .expect("task")
+        .branch_name
+        .expect("branch");
+    assert!(
+        !git(&env.repo, &["branch", "--list", &branch])
+            .trim()
+            .is_empty(),
+        "branch kept"
+    );
+    let after = worktrees::report(&env.db, &env.project_id).expect("report");
+    assert!(
+        after.iter().all(|w| w.task_id != clean),
+        "removed ones leave the list"
+    );
+}
