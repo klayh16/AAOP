@@ -83,6 +83,7 @@ pub async fn task_remove_worktree(
     supervisor: State<'_, Arc<Supervisor>>,
     task_id: String,
     force: bool,
+    delete_branch: Option<bool>,
 ) -> Result<TaskListItem, ApiError> {
     let db = supervisor.db().clone();
     let item = tauri::async_runtime::spawn_blocking(move || {
@@ -91,7 +92,13 @@ pub async fn task_remove_worktree(
             let project_id = task.project_id.clone().unwrap_or_default();
             Ok((task, projects::get(conn, &project_id)?))
         })?;
-        let task = application::worktrees::remove(&db, &project, &task, force)?;
+        let (task, _) = application::worktrees::remove_with(
+            &db,
+            &project,
+            &task,
+            force,
+            delete_branch.unwrap_or(false),
+        )?;
         db.with(|conn| queries::task_item(conn, task))
     })
     .await

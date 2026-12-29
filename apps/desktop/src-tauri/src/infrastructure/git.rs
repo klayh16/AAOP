@@ -107,6 +107,15 @@ pub fn exclude_file(repo: &Path) -> AppResult<std::path::PathBuf> {
     })
 }
 
+/// The object `rev` names, as a full hash.
+pub fn rev_parse(repo: &Path, rev: &str) -> AppResult<String> {
+    Ok(
+        run_ok(repo, &["rev-parse", "--verify", "--quiet", rev], QUICK)?
+            .trim()
+            .to_owned(),
+    )
+}
+
 pub fn head(repo: &Path) -> AppResult<String> {
     Ok(run_ok(repo, &["rev-parse", "HEAD"], QUICK)?
         .trim()
@@ -383,22 +392,15 @@ fn commit_identity(dir: &Path) -> AppResult<Vec<(OsString, OsString)>> {
     ])
 }
 
-/// Records the worktree's current files (tracked changes and untracked, non-ignored files) as a
-/// commit on top of its HEAD, without touching its HEAD, index or files, so verification
-/// evidence bound to the worktree stays valid (ADR-022). The commit is kept alive by `ref_name`.
-/// Returns HEAD itself when nothing changed.
-pub fn snapshot_commit(worktree: &Path, message: &str, ref_name: &str) -> AppResult<String> {
-    let head = head(worktree)?;
+/// The tree the worktree's files would make as a commit: tracked changes plus new files that
+/// are not caches (ADR-023), staged in a temporary index so the worktree's own is untouched.
+pub fn worktree_tree(worktree: &Path) -> AppResult<String> {
     let index = std::env::temp_dir().join(format!("aaop-index-{}", uuid::Uuid::new_v4()));
     let env = [("GIT_INDEX_FILE".into(), index.clone().into_os_string())];
     let result = (|| -> AppResult<String> {
         run_ok_env(worktree, &["read-tree", "HEAD"], QUICK, &env)?;
-        // Changes to tracked files, then new files that are not caches (ADR-023).
         run_ok_env(worktree, &["add", "-u", "--", "."], CHECKOUT, &env)?;
-        let excludes = crate::infrastructure::generated::exclude_args();
-        let mut ls = vec!["ls-files", "--others", "--exclude-standard", "-z"];
-        ls.extend(excludes.iter().map(String::as_str));
-        let new_files = run_ok(worktree, &ls, CHECKOUT)?;
+        let new_files = new_files(worktree)?;
         if !new_files.trim_matches('\0').is_empty() {
             let list = index.with_extension("paths");
             std::fs::write(&list, new_files.as_bytes())
@@ -413,29 +415,121 @@ pub fn snapshot_commit(worktree: &Path, message: &str, ref_name: &str) -> AppRes
             let _ = std::fs::remove_file(&list);
             added?;
         }
-        let tree = run_ok_env(worktree, &["write-tree"], QUICK, &env)?
+        Ok(run_ok_env(worktree, &["write-tree"], QUICK, &env)?
             .trim()
-            .to_owned();
-        let head_tree = run_ok(worktree, &["rev-parse", "HEAD^{tree}"], QUICK)?
-            .trim()
-            .to_owned();
-        if tree == head_tree {
-            return Ok(head.clone());
-        }
+            .to_owned())
+    })();
+    let _ = std::fs::remove_file(&index);
+    result
+}
+
+/// New files that are neither ignored nor caches, NUL-separated.
+fn new_files(worktree: &Path) -> AppResult<String> {
+    let excludes = crate::infrastructure::generated::exclude_args();
+    let mut ls = vec!["ls-files", "--others", "--exclude-standard", "-z"];
+    ls.extend(excludes.iter().map(String::as_str));
+    run_ok(worktree, &ls, CHECKOUT)
+}
+
+/// Records the worktree's state as a commit on top of HEAD (HEAD itself when nothing changed)
+/// and points `ref_name` at it. The worktree, its index and its branch are not touched.
+pub fn snapshot_commit(worktree: &Path, message: &str, ref_name: &str) -> AppResult<String> {
+    let head = head(worktree)?;
+    let tree = worktree_tree(worktree)?;
+    let head_tree = run_ok(worktree, &["rev-parse", "HEAD^{tree}"], QUICK)?
+        .trim()
+        .to_owned();
+    let commit = if tree == head_tree {
+        head
+    } else {
         let identity = commit_identity(worktree)?;
-        Ok(run_ok_env(
+        run_ok_env(
             worktree,
             &["commit-tree", &tree, "-p", &head, "-m", message],
             QUICK,
             &identity,
         )?
         .trim()
-        .to_owned())
-    })();
-    let _ = std::fs::remove_file(&index);
-    let commit = result?;
+        .to_owned()
+    };
     run_ok(worktree, &["update-ref", ref_name, &commit], QUICK)?;
     Ok(commit)
+}
+
+/// Makes a merged snapshot the commit of the worktree's own branch (ADR-030): the branch moves
+/// from `expected_head` to `snapshot` and the index follows; files on disk are not touched.
+/// Returns false, changing nothing, when the branch is not checked out there or has moved.
+pub fn adopt_snapshot(
+    worktree: &Path,
+    branch: &str,
+    snapshot: &str,
+    expected_head: &str,
+) -> AppResult<bool> {
+    if snapshot == expected_head {
+        return Ok(false);
+    }
+    let refname = format!("refs/heads/{branch}");
+    let current = run(worktree, &["symbolic-ref", "-q", "HEAD"], QUICK)?;
+    if !current.success || current.stdout.trim() != refname {
+        return Ok(false);
+    }
+    let moved = run(
+        worktree,
+        &[
+            "update-ref",
+            "-m",
+            "AAOP: merged step",
+            &refname,
+            snapshot,
+            expected_head,
+        ],
+        QUICK,
+    )?;
+    if !moved.success {
+        return Ok(false);
+    }
+    run_ok(worktree, &["reset", "-q"], CHECKOUT)?;
+    Ok(true)
+}
+
+/// Commits on `branch` that none of `elsewhere` (refs or commits) contains.
+pub fn unique_commits(repo: &Path, branch: &str, elsewhere: &[&str]) -> AppResult<usize> {
+    let refname = format!("refs/heads/{branch}");
+    let mut args = vec!["rev-list".to_owned(), "--count".to_owned(), refname];
+    args.extend(
+        elsewhere
+            .iter()
+            .filter(|e| !e.is_empty())
+            .map(|e| format!("^{e}")),
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Ok(run_ok(repo, &args, QUICK)?
+        .trim()
+        .parse()
+        .unwrap_or(usize::MAX))
+}
+
+/// Deletes a branch that is no longer checked out anywhere.
+pub fn delete_branch(repo: &Path, branch: &str) -> AppResult<()> {
+    run_ok(repo, &["branch", "-D", "--", branch], QUICK)?;
+    Ok(())
+}
+
+/// Uncommitted changes, without caches (ADR-023): changed tracked files plus new files.
+pub fn changes_without_caches(worktree: &Path) -> AppResult<usize> {
+    let tracked = run_ok(
+        worktree,
+        &["status", "--porcelain", "--untracked-files=no"],
+        QUICK,
+    )?
+    .lines()
+    .filter(|l| !l.trim().is_empty())
+    .count();
+    let new = new_files(worktree)?
+        .split('\0')
+        .filter(|f| !f.is_empty())
+        .count();
+    Ok(tracked + new)
 }
 
 /// Creates a repository in `dir` on branch `main` whose first commit holds a starter

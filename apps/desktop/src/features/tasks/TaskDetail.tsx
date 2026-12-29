@@ -379,9 +379,10 @@ function Worktree({ task }: { task: TaskListItem }) {
     queryFn: () => getTaskSetupLog(task.id),
     enabled: Boolean(task.worktreeSetupLogPath),
   });
+  const [dropBranch, setDropBranch] = useState(true);
   const remove = useMutation({
     meta: { success: "Worktree removed" },
-    mutationFn: (force: boolean) => removeTaskWorktree(task.id, force),
+    mutationFn: (force: boolean) => removeTaskWorktree(task.id, force, dropBranch),
     onSuccess: () => {
       setConfirm("none");
       void client.invalidateQueries();
@@ -473,11 +474,22 @@ function Worktree({ task }: { task: TaskListItem }) {
         onOpenChange={(o) => setConfirm(o ? "remove" : "none")}
         title="Remove this worktree?"
         body={
-          <>
-            The folder {homePath(task.worktreePath)} is deleted. The branch{" "}
-            <span className="mono-small">{task.branchName}</span> is kept, so committed work is not
-            lost.
-          </>
+          <div className="flex flex-col gap-2">
+            <span>The folder {homePath(task.worktreePath)} is deleted.</span>
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={dropBranch}
+                onChange={(e) => setDropBranch(e.target.checked)}
+              />
+              <span>
+                Also delete the branch <span className="mono-small">{task.branchName}</span> if
+                nothing on it is missing from its base or the plan branch. A branch with commits of
+                its own is always kept.
+              </span>
+            </label>
+          </div>
         }
         confirmLabel="Remove worktree"
         busy={remove.isPending}
@@ -487,7 +499,7 @@ function Worktree({ task }: { task: TaskListItem }) {
         open={confirm === "force"}
         onOpenChange={(o) => setConfirm(o ? "force" : "none")}
         title="Discard uncommitted changes?"
-        body="The worktree has changes that are not committed. Removing it deletes them permanently. The branch is kept."
+        body="The worktree has changes that are not committed. Removing it deletes them permanently. A branch with commits of its own is kept."
         confirmLabel="Discard and remove"
         danger
         busy={remove.isPending}

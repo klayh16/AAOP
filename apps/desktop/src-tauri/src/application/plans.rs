@@ -1354,6 +1354,7 @@ impl PlanService {
                 .worktree_path
                 .clone()
                 .ok_or_else(|| AppError::Internal("plan without worktree".into()))?;
+            let before = git::head(Path::new(worktree))?;
             let snapshot = git::snapshot_commit(
                 Path::new(worktree),
                 &format!(
@@ -1371,6 +1372,14 @@ impl PlanService {
                 match &outcome {
                     MergeOutcome::Merged(merge) => {
                         plans::set_step_merged(conn, step_id, &snapshot, merge)?;
+                        // The step's branch now holds what was merged, and its worktree reads
+                        // clean (ADR-030).
+                        if let Some(branch) = task.branch_name.as_deref()
+                            && let Err(e) =
+                                git::adopt_snapshot(Path::new(worktree), branch, &snapshot, &before)
+                        {
+                            eprintln!("AAOP could not move {branch} to the merged step: {e}");
+                        }
                         if let Some(note) = by_aaop {
                             plans::set_step_reason(conn, step_id, Some(note))?;
                         }
@@ -1909,6 +1918,58 @@ the plan branch and resolve them, or skip the step.",
     }
 
     /// Runs `reconcile` for every plan that may need it; called periodically.
+    /// Steps merged before ADR-030 left their branch behind the snapshot and their worktree
+    /// looking uncommitted. Where the worktree still holds exactly the snapshot, its branch is
+    /// moved to it; anything else is left as it is. Returns how many were fixed.
+    pub fn adopt_merged_snapshots(&self) -> AppResult<usize> {
+        let candidates = self.db.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT s.snapshot_commit, t.worktree_path, t.branch_name FROM plan_steps s
+                   JOIN tasks t ON t.id = s.task_id
+                  WHERE s.status = 'merged' AND s.snapshot_commit IS NOT NULL
+                    AND t.worktree_path IS NOT NULL AND t.worktree_removed_at IS NULL
+                    AND t.branch_name IS NOT NULL",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })?;
+        let mut fixed = 0;
+        for (snapshot, worktree, branch) in candidates {
+            let path = Path::new(&worktree);
+            if !path.is_dir() {
+                continue;
+            }
+            let adopted = (|| -> AppResult<bool> {
+                let head = git::head(path)?;
+                let Ok(parent) = git::rev_parse(path, &format!("{snapshot}^")) else {
+                    return Ok(false);
+                };
+                if head != parent {
+                    return Ok(false);
+                }
+                let tree = git::worktree_tree(path)?;
+                if tree != git::rev_parse(path, &format!("{snapshot}^{{tree}}"))? {
+                    return Ok(false);
+                }
+                git::adopt_snapshot(path, &branch, &snapshot, &head)
+            })();
+            match adopted {
+                Ok(true) => fixed += 1,
+                Ok(false) => {}
+                Err(e) => eprintln!("AAOP could not check the merged step in {worktree}: {e}"),
+            }
+        }
+        Ok(fixed)
+    }
+
     pub fn reconcile_all(&self) -> AppResult<()> {
         let ids: Vec<String> = self.db.with(|conn| {
             let mut stmt = conn.prepare(

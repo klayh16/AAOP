@@ -102,11 +102,17 @@ pub async fn project_remove_worktrees(
     db: State<'_, Db>,
     project_id: String,
     task_ids: Vec<String>,
+    delete_branches: Option<bool>,
 ) -> Result<application::worktrees::RemoveReport, ApiError> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let project = db.with(|conn| projects::get(conn, &project_id))?;
-        application::worktrees::remove_many(&db, &project, &task_ids)
+        application::worktrees::remove_many(
+            &db,
+            &project,
+            &task_ids,
+            delete_branches.unwrap_or(false),
+        )
     })
     .await
     .map_err(|e| ApiError::from(crate::error::AppError::Internal(e.to_string())))?

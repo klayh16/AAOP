@@ -224,8 +224,13 @@ export function getTaskSetupLog(taskId: string): Promise<string | null> {
   return invoke<string | null>("task_get_setup_log", { taskId });
 }
 
-export function removeTaskWorktree(taskId: string, force: boolean): Promise<TaskListItem> {
-  return invoke<TaskListItem>("task_remove_worktree", { taskId, force });
+/** `deleteBranch`: also delete the branch when nothing on it is missing elsewhere (ADR-030). */
+export function removeTaskWorktree(
+  taskId: string,
+  force: boolean,
+  deleteBranch = false,
+): Promise<TaskListItem> {
+  return invoke<TaskListItem>("task_remove_worktree", { taskId, force, deleteBranch });
 }
 
 // --- Worktree setup preset (ADR-013) ---
@@ -248,17 +253,26 @@ export interface WorktreeInfo {
   changes: number;
   safe: boolean;
   reason: string | null;
+  /** Commits only on the task's branch (not in its base or the plan branch). */
+  uniqueCommits: number | null;
+  /** The branch can go with the worktree: nothing on it is missing elsewhere. */
+  branchDeletable: boolean;
 }
 export interface RemoveReport {
   removed: string[];
+  branchesDeleted: string[];
   skipped: { taskId: string; reason: string }[];
 }
 export function getWorktreeReport(projectId: string): Promise<WorktreeInfo[]> {
   return invoke<WorktreeInfo[]>("project_worktree_report", { projectId });
 }
 /** Removes several worktrees, never forcing; branches are kept. */
-export function removeWorktrees(projectId: string, taskIds: string[]): Promise<RemoveReport> {
-  return invoke<RemoveReport>("project_remove_worktrees", { projectId, taskIds });
+export function removeWorktrees(
+  projectId: string,
+  taskIds: string[],
+  deleteBranches = false,
+): Promise<RemoveReport> {
+  return invoke<RemoveReport>("project_remove_worktrees", { projectId, taskIds, deleteBranches });
 }
 
 export function getWorktreeSetup(projectId: string): Promise<WorktreeSetup> {

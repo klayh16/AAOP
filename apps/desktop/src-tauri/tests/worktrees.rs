@@ -446,6 +446,7 @@ fn finished_clean_worktrees_are_safe_to_clean_up_and_others_are_skipped() {
         &env.db,
         &project,
         &[clean.clone(), dirty.clone(), open.clone()],
+        false,
     )
     .expect("remove");
     assert_eq!(out.removed, std::slice::from_ref(&clean));
@@ -483,5 +484,55 @@ fn finished_clean_worktrees_are_safe_to_clean_up_and_others_are_skipped() {
     assert!(
         after.iter().all(|w| w.task_id != clean),
         "removed ones leave the list"
+    );
+}
+
+#[test]
+fn a_branch_with_commits_of_its_own_is_kept() {
+    let env = setup(true);
+    let id = env.task("Own commit", "scenario=ok write=mine.txt");
+    env.launch(Some(&id), "").expect("launch");
+    let task = env.wait_task(&id, TaskStatus::CompletedUnverified);
+    let wt = PathBuf::from(task.worktree_path.clone().expect("path"));
+    git(&wt, &["add", "mine.txt"]);
+    git(
+        &wt,
+        &[
+            "-c",
+            "user.email=t@l",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-m",
+            "mine",
+        ],
+    );
+    env.db
+        .with(|c| {
+            c.execute("UPDATE tasks SET status = 'succeeded' WHERE id = ?1", [&id])?;
+            Ok(())
+        })
+        .expect("finish");
+    let report = worktrees::report(&env.db, &env.project_id).expect("report");
+    let w = report.iter().find(|w| w.task_id == id).expect("listed");
+    assert_eq!(w.unique_commits, Some(1));
+    assert!(w.safe && !w.branch_deletable, "{w:?}");
+    let project = env
+        .db
+        .with(|c| projects::get(c, &env.project_id))
+        .expect("project");
+    let out =
+        worktrees::remove_many(&env.db, &project, std::slice::from_ref(&id), true).expect("remove");
+    assert_eq!(out.removed, std::slice::from_ref(&id));
+    assert!(
+        out.branches_deleted.is_empty(),
+        "its own commit keeps the branch"
+    );
+    let branch = task.branch_name.expect("branch");
+    assert!(
+        !git(&env.repo, &["branch", "--list", &branch])
+            .trim()
+            .is_empty()
     );
 }

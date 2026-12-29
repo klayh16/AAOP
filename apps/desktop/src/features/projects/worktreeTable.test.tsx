@@ -32,9 +32,33 @@ const task = (id: string, extra: Partial<TaskListItem> = {}) =>
 
 const MB = 1024 * 1024;
 const report: WorktreeInfo[] = [
-  { taskId: "a", sizeBytes: 812 * MB, changes: 0, safe: true, reason: null },
-  { taskId: "b", sizeBytes: 400 * MB, changes: 0, safe: true, reason: null },
-  { taskId: "c", sizeBytes: 300 * MB, changes: 2, safe: false, reason: "2 uncommitted change(s)" },
+  {
+    taskId: "a",
+    sizeBytes: 812 * MB,
+    changes: 0,
+    safe: true,
+    reason: null,
+    uniqueCommits: 0,
+    branchDeletable: true,
+  },
+  {
+    taskId: "b",
+    sizeBytes: 400 * MB,
+    changes: 0,
+    safe: true,
+    reason: null,
+    uniqueCommits: 0,
+    branchDeletable: true,
+  },
+  {
+    taskId: "c",
+    sizeBytes: 300 * MB,
+    changes: 2,
+    safe: false,
+    reason: "2 uncommitted change(s)",
+    uniqueCommits: 0,
+    branchDeletable: true,
+  },
 ];
 const tasks = [
   task("a"),
@@ -68,7 +92,7 @@ describe("worktrees of a project", () => {
   it("shows sizes and removes one, asking twice for uncommitted changes", async () => {
     render(wrap(<WorktreeTable projectId="p1" tasks={tasks} />));
     expect(await screen.findByText("812 MB")).toBeInTheDocument();
-    expect(screen.getByText("Removed (branch kept)")).toBeInTheDocument();
+    expect(screen.getByText("Removed")).toBeInTheDocument();
     expect(screen.getByText("2 uncommitted")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Remove…" })).toHaveLength(3);
     const row = screen.getByText("Task c").closest("tr") as HTMLElement;
@@ -80,6 +104,7 @@ describe("worktrees of a project", () => {
       expect(ipc.calls.find((c) => c.command === "task_remove_worktree")?.args).toEqual({
         taskId: "c",
         force: true,
+        deleteBranch: true,
       }),
     );
   });
@@ -88,7 +113,9 @@ describe("worktrees of a project", () => {
     render(wrap(<WorktreeTable projectId="p1" tasks={tasks} />));
     fireEvent.click(await screen.findByRole("button", { name: "Clean up finished worktrees…" }));
     const dialog = await screen.findByRole("dialog");
-    const boxes = within(dialog).getAllByRole("checkbox");
+    const boxes = within(within(dialog).getByRole("list", { name: "Worktrees" })).getAllByRole(
+      "checkbox",
+    );
     expect(boxes.map((b) => (b as HTMLInputElement).checked)).toEqual([true, true, false]);
     expect(boxes[2]).toBeDisabled();
     expect(within(dialog).getByText("Kept: 2 uncommitted change(s)")).toBeInTheDocument();
@@ -100,7 +127,28 @@ describe("worktrees of a project", () => {
       expect(ipc.calls.find((c) => c.command === "project_remove_worktrees")?.args).toEqual({
         projectId: "p1",
         taskIds: ["a"],
+        deleteBranches: true,
       }),
     );
+  });
+
+  it("keeps a branch that has commits of its own, and says so", async () => {
+    const first = report[0] as WorktreeInfo;
+    report[0] = { ...first, uniqueCommits: 2, branchDeletable: false };
+    render(wrap(<WorktreeTable projectId="p1" tasks={tasks} />));
+    const row = (await screen.findByText("Task a")).closest("tr") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Remove…" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/2 commit\(s\) are only on it/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove worktree" }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "task_remove_worktree")?.args).toEqual({
+        taskId: "a",
+        force: false,
+        deleteBranch: false,
+      }),
+    );
+    report[0] = first;
   });
 });

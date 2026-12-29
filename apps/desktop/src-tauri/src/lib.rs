@@ -247,6 +247,14 @@ pub fn run() {
             let stalls = Arc::clone(&supervisor);
             let orchestrator = Arc::clone(&plan_service);
             std::thread::spawn(move || {
+                // Once: steps merged before ADR-030 get their branch moved to what was merged.
+                match orchestrator.adopt_merged_snapshots() {
+                    Ok(n) if n > 0 => {
+                        eprintln!("AAOP moved {n} merged step branch(es) to their snapshot")
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!("AAOP merged-step check failed: {e}"),
+                }
                 loop {
                     if let Err(e) = sweeper.expire_due() {
                         eprintln!("AAOP approval sweep failed: {e}");

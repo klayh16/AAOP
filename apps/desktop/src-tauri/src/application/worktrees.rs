@@ -281,6 +281,41 @@ pub(crate) fn resolve_executable(
 
 /// Removes the worktree after the user confirmed. The branch is kept (TDS ADR-013).
 pub fn remove(db: &Db, project: &Project, task: &Task, force: bool) -> AppResult<Task> {
+    remove_with(db, project, task, force, false).map(|(task, _)| task)
+}
+
+/// Where else a task's branch's commits may live: its base and, for a plan step, the plan
+/// branch (ADR-030).
+fn elsewhere(db: &Db, task: &Task) -> AppResult<Vec<String>> {
+    let mut out: Vec<String> = task.base_ref.iter().cloned().collect();
+    let plan_branch = db.with(|conn| {
+        let Some(step) = crate::infrastructure::database::plans::step_for_task(conn, &task.id)?
+        else {
+            return Ok(None);
+        };
+        Ok(crate::infrastructure::database::plans::get(conn, &step.plan_id)?.branch_name)
+    })?;
+    out.extend(plan_branch);
+    Ok(out)
+}
+
+/// Commits only on the task's branch; `None` when it has no branch or Git cannot tell.
+fn branch_unique(db: &Db, project: &Project, task: &Task) -> Option<usize> {
+    let branch = task.branch_name.as_deref()?;
+    let others = elsewhere(db, task).ok()?;
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    git::unique_commits(Path::new(&project.root_path), branch, &others).ok()
+}
+
+/// As `remove`, and when `delete_branch` also deletes the task's branch if it holds nothing
+/// that its base or the plan branch does not (ADR-030). Returns whether the branch went.
+pub fn remove_with(
+    db: &Db,
+    project: &Project,
+    task: &Task,
+    force: bool,
+    delete_branch: bool,
+) -> AppResult<(Task, bool)> {
     let (Some(path), None) = (&task.worktree_path, &task.worktree_removed_at) else {
         return Err(AppError::InvalidInput("this task has no worktree".into()));
     };
@@ -291,16 +326,23 @@ pub fn remove(db: &Db, project: &Project, task: &Task, force: bool) -> AppResult
     }
     let path = PathBuf::from(path);
     if path.is_dir() {
-        let changes = git::status(&path)?;
-        if !changes.is_empty() && !force {
+        let changes = git::changes_without_caches(&path)?;
+        if changes > 0 && !force {
             return Err(AppError::WorktreeDirty(format!(
-                "the worktree has {} uncommitted change(s); they would be lost",
-                changes.len()
+                "the worktree has {changes} uncommitted change(s); they would be lost"
             )));
         }
-        git::worktree_remove(Path::new(&project.root_path), &path, force)?;
+        // Caches do not count as changes, but Git still sees them: remove with force once the
+        // user's own changes were checked.
+        git::worktree_remove(Path::new(&project.root_path), &path, true)?;
     }
-    db.with(|conn| {
+    let branch_deleted = match task.branch_name.as_deref() {
+        Some(branch) if delete_branch && branch_unique(db, project, task) == Some(0) => {
+            git::delete_branch(Path::new(&project.root_path), branch).is_ok()
+        }
+        _ => false,
+    };
+    let task = db.with(|conn| {
         let now = now_utc();
         conn.execute(
             "UPDATE tasks SET worktree_removed_at = ?2, updated_at = ?2 WHERE id = ?1",
@@ -310,11 +352,17 @@ pub fn remove(db: &Db, project: &Project, task: &Task, force: bool) -> AppResult
             conn,
             &task.id,
             "task.worktree_removed",
-            &json!({ "path": path.to_string_lossy(), "forced": force, "branch_kept": task.branch_name }),
+            &json!({
+                "path": path.to_string_lossy(),
+                "forced": force,
+                "branch": task.branch_name,
+                "branch_deleted": branch_deleted,
+            }),
             &now,
         )?;
         tasks::get(conn, &task.id)
-    })
+    })?;
+    Ok((task, branch_deleted))
 }
 
 /// A task worktree as the project's Worktrees table shows it (ADR-013).
@@ -330,6 +378,10 @@ pub struct WorktreeInfo {
     pub safe: bool,
     /// Why it is not safe, when it is not.
     pub reason: Option<String>,
+    /// Commits only on the task's branch (not in its base or the plan branch).
+    pub unique_commits: Option<usize>,
+    /// The branch holds nothing found nowhere else, so it can go with the worktree.
+    pub branch_deletable: bool,
 }
 
 /// What removing several worktrees did.
@@ -337,6 +389,8 @@ pub struct WorktreeInfo {
 #[serde(rename_all = "camelCase")]
 pub struct RemoveReport {
     pub removed: Vec<String>,
+    /// Tasks whose branch was deleted too.
+    pub branches_deleted: Vec<String>,
     pub skipped: Vec<SkippedWorktree>,
 }
 
@@ -384,6 +438,7 @@ fn finished(status: crate::domain::task::TaskStatus) -> bool {
 /// The project's task worktrees that are still on disk, with size and whether removing them
 /// loses nothing. The plan branch's worktree (an `integration` task) is never listed.
 pub fn report(db: &Db, project_id: &str) -> AppResult<Vec<WorktreeInfo>> {
+    let project = db.with(|conn| projects::get(conn, project_id))?;
     let rows = db.with(|conn| {
         let mut stmt = conn.prepare(
             "SELECT id FROM tasks WHERE project_id = ?1 AND kind = 'work'
@@ -408,10 +463,11 @@ pub fn report(db: &Db, project_id: &str) -> AppResult<Vec<WorktreeInfo>> {
             let path = PathBuf::from(task.worktree_path.clone().unwrap_or_default());
             let on_disk = path.is_dir();
             let changes = if on_disk {
-                git::status(&path).map(|c| c.len()).unwrap_or(0)
+                git::changes_without_caches(&path).unwrap_or(0)
             } else {
                 0
             };
+            let unique_commits = branch_unique(db, &project, &task);
             let size_bytes = if on_disk {
                 folder_size(&path, deadline)
             } else {
@@ -436,6 +492,8 @@ pub fn report(db: &Db, project_id: &str) -> AppResult<Vec<WorktreeInfo>> {
                 changes,
                 safe: reason.is_none(),
                 reason,
+                unique_commits,
+                branch_deletable: unique_commits == Some(0),
             }
         })
         .collect())
@@ -443,7 +501,12 @@ pub fn report(db: &Db, project_id: &str) -> AppResult<Vec<WorktreeInfo>> {
 
 /// Removes several worktrees, never forcing: one with changes, or a task still running, is
 /// skipped with its reason. The plan branch's worktree is refused.
-pub fn remove_many(db: &Db, project: &Project, task_ids: &[String]) -> AppResult<RemoveReport> {
+pub fn remove_many(
+    db: &Db,
+    project: &Project,
+    task_ids: &[String],
+    delete_branches: bool,
+) -> AppResult<RemoveReport> {
     let mut out = RemoveReport::default();
     for id in task_ids {
         let task = db.with(|conn| tasks::get(conn, id));
@@ -454,11 +517,18 @@ pub fn remove_many(db: &Db, project: &Project, task_ids: &[String]) -> AppResult
             Ok(task) if task.kind != crate::domain::task::TaskKind::Work => {
                 Err("the plan branch's worktree is kept".to_owned())
             }
-            Ok(task) => remove(db, project, &task, false).map_err(|e| e.to_string()),
+            Ok(task) => remove_with(db, project, &task, false, delete_branches)
+                .map(|(_, deleted)| deleted)
+                .map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
         };
         match outcome {
-            Ok(_) => out.removed.push(id.clone()),
+            Ok(deleted) => {
+                out.removed.push(id.clone());
+                if deleted {
+                    out.branches_deleted.push(id.clone());
+                }
+            }
             Err(reason) => out.skipped.push(SkippedWorktree {
                 task_id: id.clone(),
                 reason,

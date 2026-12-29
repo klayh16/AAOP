@@ -466,8 +466,9 @@ Reference: commit `888b79a`.
 
 - **Worktrees are never removed automatically.** Each task's folder stays until you remove it; with `node_modules` one can be hundreds of MB.
 - The **Worktrees** table on a project's page shows each one's **Size** and state ("2 uncommitted" when it has changes nobody committed).
-- **Remove…** on a row deletes that folder; the **branch is kept**, so committed work stays. With uncommitted changes the button says "Remove and lose N change(s)".
-- **Clean up finished worktrees…** lists them all with sizes. Selected for you: tasks that succeeded, were accepted or were cancelled, plan steps already merged, and nothing uncommitted. Others say why they are kept ("not accepted yet", "still running", "plan step not merged", "N uncommitted change(s)") and can only be removed one by one. The total shows what you free.
+- **Remove…** on a row deletes that folder. **Also delete the branch** is ticked when the branch holds nothing that its base or the plan branch does not already have; a branch with commits of its own is always kept ("N commit(s) are only on it"). With uncommitted changes the button says "Remove and lose N change(s)".
+- **Merged plan steps read clean** (ADR-030): after a merge the step's branch holds what was merged, so the worktree shows no uncommitted changes and can go with its branch. Steps merged before this were fixed once when AAOP started. Cache folders (`.expo`, `__pycache__`…) never count as changes.
+- **Clean up finished worktrees…** lists them all with sizes; **Also delete their branches when they hold nothing unmerged** is ticked by default. Selected for you: tasks that succeeded, were accepted or were cancelled, plan steps already merged, and nothing uncommitted. Others say why they are kept ("not accepted yet", "still running", "plan step not merged", "N uncommitted change(s)") and can only be removed one by one. The total shows what you free.
 - The plan branch's own worktree is never listed: Reopen with changes needs it.
 - After removal, the task's diff is no longer shown in AAOP, but its branch is still in Git.
 

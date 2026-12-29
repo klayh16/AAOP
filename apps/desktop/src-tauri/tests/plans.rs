@@ -311,12 +311,13 @@ fn independent_steps_run_together_and_a_dependent_step_sees_both_after_the_merge
     assert!(plan_tree.join("a.txt").is_file() && plan_tree.join("b.txt").is_file());
     assert!(
         a_tree.join("a.txt").is_file(),
-        "the step's worktree is untouched"
+        "the step's files on disk are untouched"
     );
+    // ADR-030: the step's branch now holds what was merged, so its worktree reads clean.
     assert_eq!(
         git(&a_tree, &["status", "--porcelain"]),
-        "?? a.txt",
-        "its files are still uncommitted, as the agent left them"
+        "",
+        "the merged files are committed on the step's branch"
     );
 
     // The milestone waits for the user; the next one does not start by itself.
@@ -2175,4 +2176,109 @@ fn the_interview_can_be_skipped_finished_early_and_survives_a_bad_answer() {
     env.plans.save_outline(&a, &o).expect("save");
     let err = env.plans.start_clarify(&a).expect_err("has steps");
     assert!(err.to_string().contains("already has steps"), "{err}");
+}
+
+#[test]
+fn a_merged_step_leaves_a_clean_worktree_whose_branch_holds_the_work() {
+    let env = setup(&["true"]);
+    let id = env.plan_with("", 1, 0, false);
+    automated(&env, &id, true, true, 1, 0, false);
+    let o = outline(vec![
+        ("M1", vec![step("a", "scenario=ok write=a.txt", &[])]),
+        ("M2", vec![step("b", "scenario=ok write=b.txt", &["a"])]),
+    ]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    let d = env.until(&id, "plan done", |d| d.plan.status == PlanStatus::Done);
+    let a = d.steps.iter().find(|s| s.key == "a").expect("a").clone();
+    let task = env.task(&id, "a");
+    let wt = PathBuf::from(task.worktree_path.clone().expect("worktree"));
+    let branch = task.branch_name.clone().expect("branch");
+    let snapshot = a.snapshot_commit.clone().expect("snapshot");
+    assert!(
+        git(&wt, &["status", "--porcelain"]).trim().is_empty(),
+        "clean after the merge"
+    );
+    assert_eq!(
+        git(&wt, &["rev-parse", &format!("refs/heads/{branch}")]).trim(),
+        snapshot
+    );
+    assert!(wt.join("a.txt").exists(), "files on disk untouched");
+
+    // The worktree list sees it as safe, and its branch as removable with it.
+    let report =
+        aaop_desktop_lib::application::worktrees::report(&env.db, &env.project_id).expect("report");
+    let w = report
+        .iter()
+        .find(|w| w.task_id == task.id)
+        .expect("listed");
+    assert_eq!(w.changes, 0);
+    assert!(w.safe && w.branch_deletable, "{w:?}");
+
+    // A step merged the old way (branch behind, index not following) is fixed once.
+    let b = env.task(&id, "b");
+    let wt_b = PathBuf::from(b.worktree_path.clone().expect("worktree"));
+    let branch_b = b.branch_name.clone().expect("branch");
+    let snap_b = d
+        .steps
+        .iter()
+        .find(|s| s.key == "b")
+        .and_then(|s| s.snapshot_commit.clone())
+        .expect("snap");
+    git(
+        &wt_b,
+        &[
+            "update-ref",
+            &format!("refs/heads/{branch_b}"),
+            &format!("{snap_b}^"),
+        ],
+    );
+    git(&wt_b, &["reset", "-q"]);
+    assert!(
+        !git(&wt_b, &["status", "--porcelain"]).trim().is_empty(),
+        "looks uncommitted"
+    );
+    assert_eq!(env.plans.adopt_merged_snapshots().expect("adopt"), 1);
+    assert!(git(&wt_b, &["status", "--porcelain"]).trim().is_empty());
+    assert_eq!(git(&wt_b, &["rev-parse", "HEAD"]).trim(), snap_b);
+    assert_eq!(
+        env.plans.adopt_merged_snapshots().expect("again"),
+        0,
+        "nothing left to fix"
+    );
+
+    // Edited after the merge: left alone.
+    git(
+        &wt_b,
+        &[
+            "update-ref",
+            &format!("refs/heads/{branch_b}"),
+            &format!("{snap_b}^"),
+        ],
+    );
+    git(&wt_b, &["reset", "-q"]);
+    std::fs::write(wt_b.join("extra.txt"), "later").expect("extra");
+    assert_eq!(env.plans.adopt_merged_snapshots().expect("adopt"), 0);
+
+    // Removing a's worktree with its branch: the branch goes, the work stays on the plan branch.
+    let project = env
+        .db
+        .with(|c| aaop_desktop_lib::infrastructure::database::projects::get(c, &env.project_id))
+        .expect("project");
+    let (_, deleted) = aaop_desktop_lib::application::worktrees::remove_with(
+        &env.db, &project, &task, false, true,
+    )
+    .expect("remove");
+    assert!(deleted);
+    assert!(
+        git(&env.repo, &["branch", "--list", &branch])
+            .trim()
+            .is_empty(),
+        "branch deleted"
+    );
+    let plan_tree = PathBuf::from(d.plan.worktree_path.clone().expect("plan worktree"));
+    assert!(
+        plan_tree.join("a.txt").exists(),
+        "the work is on the plan branch"
+    );
 }
