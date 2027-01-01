@@ -2449,6 +2449,8 @@ Do not create empty packages solely to match the tree. Use the smallest structur
 
 Implement one milestone at a time. Keep the application runnable after every milestone.
 
+After Milestone 9, work follows `docs/roadmap/next-phase.md` (read its *Baseline corrections* first).
+
 ### Milestone 0 — Repository and technical validation
 
 Tasks:
