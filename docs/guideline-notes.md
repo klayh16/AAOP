@@ -122,6 +122,14 @@ References: Milestone 9.1, ADR-022, commits `21f0231` and `fe8f7db`.
 - **Not possible when** the plan's worktree was removed: start a new plan from the plan branch instead.
 - **Ask me questions first** (on by default when the plan has requirements): the interviewer asks about what your note leaves unclear, then updates `docs/plan/REQUIREMENTS.md` with a "Changes in round N" section, and the planning agent proposes the milestones from it (ADR-031).
 
+### Plan graph
+
+- **List / Graph** above the steps of any plan (draft or running) switches how they are shown; the choice is remembered per plan.
+- **The graph:** each milestone is a box, its steps placed left to right by their dependencies; arrows are dependencies, including ones across milestones. Milestones done in an earlier round are faded.
+- **Point at a step** to light the unfinished steps it waits for (followed back through theirs) and read why below the graph ("m3-tests waits for m3-conflict, which has not started; …"). **Click** keeps it lit; **double-click** opens the step's task, or, in a draft, the step in the list.
+- Zoom with the buttons or the trackpad; the overview in the corner moves the view. The graph opens readable at the top left and you pan for the rest.
+- The graph only shows the plan; editing it while the plan is a draft comes next (roadmap 2b).
+
 ### Request changes at a milestone (ADR-031)
 
 - **When:** a milestone waits for your review and something you tried is wrong. **Request changes…** beside Approve.

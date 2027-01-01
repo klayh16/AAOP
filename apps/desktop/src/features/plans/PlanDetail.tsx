@@ -1,6 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useApp } from "../../app/store";
 import { ConfirmDialog } from "../../components/aaop/ConfirmDialog";
 import { Button, Segmented } from "../../components/aaop/Controls";
@@ -35,6 +35,7 @@ import { usePlan, useProjects, useTaskDiff } from "../../lib/queries";
 import { DiffView } from "../tasks/DiffView";
 import { ResizablePane } from "../../components/aaop/ResizablePane";
 import { E2eSuggestion, NoChecksWarning } from "./NoChecksWarning";
+import { loadPlanView, savePlanView, type PlanView } from "./planView";
 import { PlanOutlineView } from "./PlanOutlineView";
 import { PlanSettingsPage } from "./PlanSettingsPage";
 import { ReopenDialog } from "./ReopenDialog";
@@ -435,6 +436,7 @@ function DraftView({ plan }: { plan: Plan }) {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [ref, width] = useWidth<HTMLDivElement>();
   const [tab, setTab] = useState<"steps" | "discussion">("steps");
+  const [view, setView] = useViewChoice(plan.id);
   const busy = plan.status === "drafting";
   const full = local ?? outlineOf(plan);
   // A reopened plan: milestones done in earlier rounds are shown, not edited (ADR-028).
@@ -453,6 +455,7 @@ function DraftView({ plan }: { plan: Plan }) {
             ? "The steps are locked while the planning agent works."
             : "Open a step to read it in full; edits are saved at once."}
         </span>
+        <ViewToggle view={view} onChange={setView} />
         <div className="flex-1" />
         {save.isPending ? <span className="small text-ink-faint">Saving…</span> : null}
         <Button
@@ -490,7 +493,21 @@ function DraftView({ plan }: { plan: Plan }) {
           {describeError(error)}
         </p>
       ) : null}
-      {reopened ? (
+      {view === "graph" ? (
+        <PlanGraph
+          plan={plan}
+          onOpen={(s) => {
+            // Editing happens in the list: go there and bring the step into view.
+            setView("list");
+            requestAnimationFrame(() =>
+              document
+                .querySelector<HTMLElement>(`article[aria-label="Step ${CSS.escape(s.key)}"]`)
+                ?.scrollIntoView({ block: "center" }),
+            );
+          }}
+        />
+      ) : null}
+      {view === "list" && reopened ? (
         <details className="ao-finished">
           <summary className="small text-ink-muted">
             Done in earlier rounds · {finished.milestones.length} milestone(s),{" "}
@@ -499,7 +516,7 @@ function DraftView({ plan }: { plan: Plan }) {
           <PlanOutlineView outline={finished} readOnly onChange={() => undefined} />
         </details>
       ) : null}
-      {reopened ? (
+      {view === "list" && reopened ? (
         <div className="ao-round-divider" role="separator">
           <span className="label">Reopened · round {plan.round}</span>
         </div>
@@ -509,16 +526,18 @@ function DraftView({ plan }: { plan: Plan }) {
           The planning agent is reading the plan branch and your feedback…
         </p>
       ) : null}
-      <PlanOutlineView
-        outline={outline}
-        after={reopened ? finished : undefined}
-        readOnly={busy}
-        onChange={(next) => {
-          const merged = { milestones: [...finished.milestones, ...next.milestones] };
-          setLocal(merged);
-          save.mutate(merged, { onSettled: () => setLocal(null) });
-        }}
-      />
+      {view === "list" ? (
+        <PlanOutlineView
+          outline={outline}
+          after={reopened ? finished : undefined}
+          readOnly={busy}
+          onChange={(next) => {
+            const merged = { milestones: [...finished.milestones, ...next.milestones] };
+            setLocal(merged);
+            save.mutate(merged, { onSettled: () => setLocal(null) });
+          }}
+        />
+      ) : null}
       <ConfirmDialog
         open={confirmDiscard}
         onOpenChange={setConfirmDiscard}
@@ -575,6 +594,42 @@ function DraftView({ plan }: { plan: Plan }) {
         </div>
       )}
     </div>
+  );
+}
+
+// The graph and its layout library load only when someone opens it.
+const LazyGraph = lazy(() => import("./PlanGraph").then((m) => ({ default: m.PlanGraph })));
+function PlanGraph(props: Parameters<typeof LazyGraph>[0]) {
+  return (
+    <Suspense fallback={<p className="small m-0 text-ink-muted">Loading the graph…</p>}>
+      <LazyGraph {...props} />
+    </Suspense>
+  );
+}
+
+/** List or graph, remembered per plan. */
+function useViewChoice(planId: string) {
+  const [view, setView] = useState<PlanView>(() => loadPlanView(planId));
+  return [
+    view,
+    (next: PlanView) => {
+      savePlanView(planId, next);
+      setView(next);
+    },
+  ] as const;
+}
+
+function ViewToggle({ view, onChange }: { view: PlanView; onChange: (v: PlanView) => void }) {
+  return (
+    <Segmented
+      label="Show steps as"
+      value={view}
+      onChange={onChange}
+      options={[
+        { value: "list", label: "List" },
+        { value: "graph", label: "Graph" },
+      ]}
+    />
   );
 }
 
@@ -854,6 +909,7 @@ export function PlanDetail({ planId, view }: { planId: string; view?: "settings"
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [reopening, setReopening] = useState(false);
   const [showReq, setShowReq] = useState(false);
+  const [stepView, setStepView] = useViewChoice(planId);
   if (!plan.data) return <QueryState query={plan} what="the plan" />;
   const p = plan.data;
   if (view === "settings" && !["done", "cancelled"].includes(p.status)) {
@@ -958,7 +1014,19 @@ export function PlanDetail({ planId, view }: { planId: string; view?: "settings"
             </p>
           ) : null}
 
-          <StepList plan={p} />
+          <div className="flex items-center gap-2">
+            <ViewToggle view={stepView} onChange={setStepView} />
+          </div>
+          {stepView === "graph" ? (
+            <PlanGraph
+              plan={p}
+              onOpen={(s) =>
+                s.taskId ? navigate({ name: "tasks", taskId: s.taskId, tab: "all" }) : undefined
+              }
+            />
+          ) : (
+            <StepList plan={p} />
+          )}
         </div>
       )}
 

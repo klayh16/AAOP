@@ -7,6 +7,8 @@ import { ipc } from "../../test/tauri-mock";
 import { addFiles, baseName, NewPlanDialog } from "./NewPlanDialog";
 import { PlanDetail, ReviewPanel, sourcesLabel, stepsNeedingYou } from "./PlanDetail";
 import { placeOf } from "./PlanStepLine";
+import { blockers, layoutPlan, STEP_H, STEP_W } from "./graphLayout";
+import { loadPlanView } from "./planView";
 import { useApp } from "../../app/store";
 
 vi.mock("@tauri-apps/api/core", async () => import("../../test/tauri-mock"));
@@ -909,5 +911,90 @@ describe("clarify before planning", () => {
         },
       }),
     );
+  });
+});
+
+describe("plan graph", () => {
+  const graphPlan = () =>
+    plan({
+      status: "active",
+      steps: [
+        step("a", { status: "merged" }),
+        step("b", { dependsOn: ["a"], status: "running", autoRetriesUsed: 2 }),
+        step("c", { dependsOn: ["a"], status: "pending" }),
+        step("d", { dependsOn: ["b", "c"], status: "pending", milestoneId: "m2" }),
+        step("e", { dependsOn: ["d"], status: "pending", milestoneId: "m2" }),
+      ],
+    });
+
+  it("lays out milestones in order with their steps inside and no overlaps", () => {
+    const layout = layoutPlan(graphPlan());
+    expect(layout.milestones.map((m) => m.id)).toEqual(["m1", "m2"]);
+    const [m1, m2] = layout.milestones;
+    expect(m2?.y ?? 0).toBeGreaterThanOrEqual((m1?.y ?? 0) + (m1?.height ?? 0));
+    expect(layout.steps).toHaveLength(5);
+    expect(layout.edges.map((e) => e.id)).toContain("s-b->s-d");
+    expect(layout.edges.find((e) => e.id === "s-b->s-d")?.crossing).toBe(true);
+    expect(layout.edges.find((e) => e.id === "s-a->s-b")?.crossing).toBe(false);
+    for (const s of layout.steps) {
+      const box = layout.milestones.find((m) => m.id === s.milestoneId);
+      expect(s.x + STEP_W).toBeLessThanOrEqual(box?.width ?? 0);
+      expect(s.y + STEP_H).toBeLessThanOrEqual(box?.height ?? 0);
+    }
+    for (const a of layout.steps)
+      for (const b of layout.steps)
+        if (a !== b && a.milestoneId === b.milestoneId)
+          expect(
+            a.x + STEP_W <= b.x ||
+              b.x + STEP_W <= a.x ||
+              a.y + STEP_H <= b.y ||
+              b.y + STEP_H <= a.y,
+          ).toBe(true);
+    // Dependencies run left to right.
+    const x = (id: string) => layout.steps.find((s) => s.id === id)?.x ?? -1;
+    expect(x("s-b")).toBeGreaterThan(x("s-a"));
+  });
+
+  it("fades milestones finished in an earlier round", () => {
+    const p = graphPlan();
+    const reopened = {
+      ...p,
+      round: 1,
+      milestones: p.milestones.map((m, i) => (i === 0 ? { ...m, approvedAt: "2026-12-26" } : m)),
+    };
+    expect(layoutPlan(reopened).milestones.map((m) => m.faded)).toEqual([true, false]);
+    expect(layoutPlan(p).milestones.every((m) => !m.faded)).toBe(true);
+  });
+
+  it("follows what a step waits for back through unfinished steps", () => {
+    const p = graphPlan();
+    const e = blockers(p, "s-e");
+    expect([...e.ids].sort()).toEqual(["s-b", "s-c", "s-d"]);
+    expect(e.edges.has("s-d->s-e")).toBe(true);
+    expect(e.edges.has("s-a->s-b")).toBe(false);
+    expect(e.reason).toBe("e waits for d, which has not started.");
+    const d = blockers(p, "s-d");
+    expect(d.reason).toBe("d waits for b, which is retrying (2); c, which has not started.");
+    expect(blockers(p, "s-a").ids.size).toBe(0);
+    expect(blockers(p, "s-b").reason).toBe("b waits for no other step and is retrying (2).");
+  });
+
+  it("switches to the graph and remembers it for the plan", async () => {
+    globalThis.ResizeObserver ??= class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    localStorage.clear();
+    const p = graphPlan();
+    ipc.respond = (command) =>
+      Promise.resolve(command === "plan_get" ? p : command === "project_list" ? [] : p);
+    render(wrap(<PlanDetail planId="plan1" />));
+    const group = await screen.findByRole("tablist", { name: "Show steps as" });
+    expect(loadPlanView("plan1")).toBe("list");
+    fireEvent.click(within(group).getByRole("tab", { name: "Graph" }));
+    expect(await screen.findByRole("figure", { name: "Plan graph" })).toBeInTheDocument();
+    expect(loadPlanView("plan1")).toBe("graph");
+    expect(loadPlanView("other")).toBe("list");
   });
 });
