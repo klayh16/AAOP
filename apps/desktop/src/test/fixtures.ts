@@ -46,6 +46,7 @@ export function task(overrides: Partial<TaskListItem> = {}): TaskListItem {
     projectName: "web-app",
     primarySession: null,
     sessionCount: 0,
+    branchDeleted: false,
     ...overrides,
   };
 }

@@ -536,3 +536,47 @@ fn a_branch_with_commits_of_its_own_is_kept() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_task_launched_again_after_its_worktree_went_carries_on_from_its_branch() {
+    let env = setup(true);
+    let id = env.task("Again", "scenario=ok write=first.txt");
+    env.launch(Some(&id), "").expect("launch");
+    let task = env.wait_task(&id, TaskStatus::CompletedUnverified);
+    let wt = PathBuf::from(task.worktree_path.clone().expect("path"));
+    git(&wt, &["add", "first.txt"]);
+    git(
+        &wt,
+        &[
+            "-c",
+            "user.email=t@l",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-m",
+            "first",
+        ],
+    );
+    let project = env
+        .db
+        .with(|c| projects::get(c, &env.project_id))
+        .expect("project");
+    let removed = worktrees::remove(&env.db, &project, &task, false).expect("remove");
+    assert!(removed.worktree_removed_at.is_some());
+    env.db
+        .with(|c| {
+            c.execute("UPDATE tasks SET status = 'failed' WHERE id = ?1", [&id])?;
+            Ok(())
+        })
+        .expect("retryable");
+    env.launch(Some(&id), "scenario=ok").expect("launch again");
+    let again = env.wait_task(&id, TaskStatus::CompletedUnverified);
+    let wt2 = PathBuf::from(again.worktree_path.clone().expect("path"));
+    assert!(
+        wt2.join("first.txt").exists(),
+        "the earlier commit is there"
+    );
+    assert_eq!(again.branch_name, task.branch_name);
+    assert_eq!(again.base_ref, task.base_ref, "the original base is kept");
+}

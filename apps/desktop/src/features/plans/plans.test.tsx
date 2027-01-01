@@ -88,6 +88,7 @@ function plan(overrides: Partial<Plan> = {}): Plan {
         checkNote: null,
         round: 0,
         checklist: [],
+        checklistDone: [],
       },
       {
         id: "m2",
@@ -99,6 +100,7 @@ function plan(overrides: Partial<Plan> = {}): Plan {
         checkNote: null,
         round: 0,
         checklist: [],
+        checklistDone: [],
       },
     ],
     steps: [],
@@ -368,6 +370,7 @@ describe("plans", () => {
           checkNote: "The plan branch fails its checks (failed).",
           round: 0,
           checklist: [],
+          checklistDone: [],
         },
         {
           id: "m2",
@@ -379,6 +382,7 @@ describe("plans", () => {
           checkNote: null,
           round: 0,
           checklist: [],
+          checklistDone: [],
         },
       ],
       steps: [step("a", { status: "merged" })],
@@ -515,6 +519,7 @@ describe("reopening a done plan", () => {
           checkNote: null,
           round: 1,
           checklist: [],
+          checklistDone: [],
         },
       ],
       steps: [...base.steps, step("c", { milestoneId: "m3", taskId: null })],
@@ -628,6 +633,12 @@ describe("acceptance criteria and checklists", () => {
     expect(within(list).getByText("Scanning a real serial fills the field")).toBeInTheDocument();
     fireEvent.click(within(list).getAllByRole("checkbox")[0] as HTMLElement);
     expect(screen.getByRole("group", { name: /1\/2/ })).toBeInTheDocument();
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_set_checklist_done")?.args).toEqual({
+        milestoneId: "m1",
+        items: ["Open the app on a phone"],
+      }),
+    );
   });
 
   it("shows the reviewer's answer for each criterion", () => {

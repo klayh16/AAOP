@@ -114,12 +114,19 @@ pub fn prepare_for_launch(
     let worktree = match (&task.worktree_path, &task.worktree_removed_at) {
         (Some(path), None) if Path::new(path).is_dir() => PathBuf::from(path),
         _ => {
-            let base = match &task.start_from_ref {
-                Some(commit) => commit.clone(),
-                None => git::head(&root)?,
-            };
             let name = format!("{}-{}", slug(&task.contract.title), short_id(&task.id));
             let branch = format!("aaop/{name}");
+            // A worktree removed earlier may have left its branch: carry on from it, with the
+            // task's original base (ADR-030).
+            let reuse = git::branch_exists(&root, &branch)?;
+            let base = match (
+                &task.start_from_ref,
+                reuse.then_some(()).and(task.base_ref.as_ref()),
+            ) {
+                (_, Some(original)) => original.clone(),
+                (Some(commit), None) => commit.clone(),
+                (None, None) => git::head(&root)?,
+            };
             let path = data_dir
                 .join("worktrees")
                 .join(short_id(&project.id))
@@ -133,7 +140,13 @@ pub fn prepare_for_launch(
                 "Creating worktree {} on branch {branch} from {base}",
                 path.display()
             ));
-            if let Err(e) = git::worktree_add(&root, &path, &branch, &base) {
+            let created = if reuse {
+                log.line(&format!("Branch {branch} exists; checking it out again."));
+                git::worktree_add_existing(&root, &path, &branch)
+            } else {
+                git::worktree_add(&root, &path, &branch, &base)
+            };
+            if let Err(e) = created {
                 log.line(&format!("FAILED: {e}"));
                 record(db, task, &log_path)?;
                 return Err(AppError::SetupFailed(format!(

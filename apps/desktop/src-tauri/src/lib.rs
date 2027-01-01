@@ -352,6 +352,7 @@ pub fn run() {
             commands::plans::plan_approve_milestone,
             commands::plans::plan_set_paused,
             commands::plans::plan_cancel,
+            commands::plans::plan_set_checklist_done,
             commands::plans::plan_start_clarify,
             commands::plans::plan_answer_questions,
             commands::plans::plan_skip_clarify,

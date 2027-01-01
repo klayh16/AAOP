@@ -1590,11 +1590,14 @@ the plan branch and resolve them, or skip the step.",
             let base = task.base_ref.clone().unwrap_or_default();
             let diff = git::diff(Path::new(&worktree), &base)?;
             let files: Vec<String> = diff.files.iter().map(|f| f.path.clone()).collect();
-            Ok(crate::application::review::prompt(
+            let requirements = format!("{DOCS_DIR}/{REQUIREMENTS_FILE}");
+            let has_requirements = Path::new(&worktree).join(&requirements).is_file();
+            Ok(crate::application::review::prompt_with(
                 step,
                 &handoff,
                 &files,
                 &diff.patch,
+                has_requirements.then_some(requirements.as_str()),
             ))
         })();
         let launched = prepared.and_then(|prompt| {

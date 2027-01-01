@@ -297,7 +297,9 @@ export function WorktreeTable({ projectId, tasks }: { projectId: string; tasks: 
                     </td>
                     <td className="small whitespace-nowrap text-ink-muted">
                       {t.worktreeRemovedAt
-                        ? "Removed"
+                        ? t.branchDeleted
+                          ? "Removed (branch deleted)"
+                          : "Removed (branch kept)"
                         : w && w.changes > 0
                           ? `${w.changes} uncommitted`
                           : "Present"}

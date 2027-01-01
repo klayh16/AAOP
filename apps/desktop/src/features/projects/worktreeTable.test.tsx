@@ -92,7 +92,7 @@ describe("worktrees of a project", () => {
   it("shows sizes and removes one, asking twice for uncommitted changes", async () => {
     render(wrap(<WorktreeTable projectId="p1" tasks={tasks} />));
     expect(await screen.findByText("812 MB")).toBeInTheDocument();
-    expect(screen.getByText("Removed")).toBeInTheDocument();
+    expect(screen.getByText("Removed (branch kept)")).toBeInTheDocument();
     expect(screen.getByText("2 uncommitted")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Remove…" })).toHaveLength(3);
     const row = screen.getByText("Task c").closest("tr") as HTMLElement;

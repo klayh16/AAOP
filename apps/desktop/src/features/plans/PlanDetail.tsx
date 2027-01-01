@@ -27,6 +27,7 @@ import {
   type PlanStep,
   type StepReview,
   discardPlanReopen,
+  setChecklistDone,
 } from "../../lib/api";
 import { usePlan, useProjects, useTaskDiff } from "../../lib/queries";
 import { DiffView } from "../tasks/DiffView";
@@ -585,7 +586,12 @@ function StepList({ plan }: { plan: Plan }) {
           <section key={m.id} aria-label={m.name} className="flex flex-col gap-1">
             <SectionHead
               title={`${i + 1}. ${m.name}`}
-              meta={`${merged}/${steps.length} merged${m.approvedAt ? " · approved" : m.id === plan.currentMilestoneId ? " · current" : ""}`}
+              meta={`${merged}/${steps.length} merged${m.approvedAt ? " · approved" : m.id === plan.currentMilestoneId ? " · current" : ""}${(() => {
+                const items = tryItems(plan, m);
+                if (items.length === 0) return "";
+                const tried = items.filter((i) => (m.checklistDone ?? []).includes(i)).length;
+                return ` · ${tried}/${items.length} tried`;
+              })()}`}
             />
             {steps.map((s) => (
               <div key={s.id} className="flex items-center gap-2 border-b border-line py-1.5">
@@ -623,31 +629,44 @@ const CHECK_LABEL: Record<string, string> = {
 };
 
 /** What to try before approving: the milestone's checklist and its steps' "you" criteria. */
-function TryChecklist({ plan, milestone }: { plan: Plan; milestone: PlanMilestone }) {
-  const items = [
+/** What to try for a milestone: its checklist and its steps' "you" criteria. */
+export function tryItems(plan: Plan, milestone: PlanMilestone): string[] {
+  return [
     ...milestone.checklist,
     ...plan.steps
       .filter((s) => s.milestoneId === milestone.id)
       .flatMap((s) => s.acceptanceCriteria.filter((c) => c.check === "you").map((c) => c.text)),
   ].filter((item, i, all) => item.trim() && all.indexOf(item) === i);
-  const [done, setDone] = useState<Set<number>>(new Set());
+}
+
+/** What to try before approving; ticks are saved with the milestone. */
+function TryChecklist({ plan, milestone }: { plan: Plan; milestone: PlanMilestone }) {
+  const client = useQueryClient();
+  const items = tryItems(plan, milestone);
+  const [done, setDone] = useState<Set<string>>(new Set(milestone.checklistDone ?? []));
+  const save = useMutation({
+    mutationFn: (next: string[]) => setChecklistDone(milestone.id, next),
+    onSettled: () => void client.invalidateQueries({ queryKey: ["plans"] }),
+  });
   if (items.length === 0) return null;
+  const count = items.filter((i) => done.has(i)).length;
   return (
     <fieldset className="ao-try-list">
       <legend className="label text-ink-muted">
-        Try it yourself before approving · {done.size}/{items.length}
+        Try it yourself before approving · {count}/{items.length}
       </legend>
-      {items.map((item, i) => (
-        <label key={i} className="small flex items-start gap-2">
+      {items.map((item) => (
+        <label key={item} className="small flex items-start gap-2">
           <input
             type="checkbox"
             className="mt-0.5"
-            checked={done.has(i)}
+            checked={done.has(item)}
             onChange={(e) => {
               const next = new Set(done);
-              if (e.target.checked) next.add(i);
-              else next.delete(i);
+              if (e.target.checked) next.add(item);
+              else next.delete(item);
               setDone(next);
+              save.mutate([...next]);
             }}
           />
           <span>{item}</span>

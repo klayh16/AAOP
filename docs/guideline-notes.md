@@ -129,7 +129,8 @@ References: Milestone 9.1, ADR-022, commits `21f0231` and `fe8f7db`.
   - **You**: only a person trying the product can tell (device features, look and feel, real data).
 - **Write them observable, with data:** "`add milk` then listing prints `1. [ ] milk`", not "adding works well". The planning agent is asked to write them this way; edit any that are vague before approving.
 - **"You try at the review"** under each milestone in the draft: what to try in the running product when the milestone is done. Edit it with **Edit checklist**, one item per line.
-- **At the milestone review** the plan page lists that checklist and the steps' "You" criteria under "Try it yourself before approving", with tick boxes for your own use. Approving does not require ticking them.
+- **At the milestone review** the plan page lists that checklist and the steps' "You" criteria under "Try it yourself before approving", with tick boxes for your own use. Ticks are saved, and the milestone's line in the step list shows "2/4 tried". Approving does not require ticking them.
+- **The reviewer also reads `docs/plan/REQUIREMENTS.md`** when the plan has one, and asks for changes when a step contradicts its Out of scope or Decisions.
 - **The reviewer answers each Test and Reviewer criterion** (✓ met / ✗ not met, with a note). One that is not met means the step goes back to its agent, and the agent is told which.
 - Older plans' criteria count as Reviewer.
 
@@ -470,7 +471,8 @@ Reference: commit `888b79a`.
 - **Merged plan steps read clean** (ADR-030): after a merge the step's branch holds what was merged, so the worktree shows no uncommitted changes and can go with its branch. Steps merged before this were fixed once when AAOP started. Cache folders (`.expo`, `__pycache__`…) never count as changes.
 - **Clean up finished worktrees…** lists them all with sizes; **Also delete their branches when they hold nothing unmerged** is ticked by default. Selected for you: tasks that succeeded, were accepted or were cancelled, plan steps already merged, and nothing uncommitted. Others say why they are kept ("not accepted yet", "still running", "plan step not merged", "N uncommitted change(s)") and can only be removed one by one. The total shows what you free.
 - The plan branch's own worktree is never listed: Reopen with changes needs it.
-- After removal, the task's diff is no longer shown in AAOP, but its branch is still in Git.
+- After removal, the task's diff is no longer shown in AAOP. The row says "Removed (branch kept)" or "Removed (branch deleted)".
+- **Launching a task again after its worktree was removed** creates a new worktree on its existing branch, so the agent carries on from the commits already there; a task whose branch was deleted starts from the project's current state.
 
 ### Worktree setup (ADR-013)
 

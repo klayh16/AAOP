@@ -134,6 +134,16 @@ pub fn worktree_add(repo: &Path, path: &Path, branch: &str, base: &str) -> AppRe
     Ok(())
 }
 
+/// Adds a worktree on a branch that already exists (a task launched again after its worktree
+/// was removed).
+pub fn worktree_add_existing(repo: &Path, path: &Path, branch: &str) -> AppResult<()> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| AppError::Git("worktree path is not valid UTF-8".into()))?;
+    run_ok(repo, &["worktree", "add", path, branch], CHECKOUT)?;
+    Ok(())
+}
+
 pub fn worktree_remove(repo: &Path, path: &Path, force: bool) -> AppResult<()> {
     let path = path
         .to_str()

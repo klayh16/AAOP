@@ -171,6 +171,8 @@ export interface TaskListItem extends Task {
   projectName: string | null;
   primarySession: SessionBrief | null;
   sessionCount: number;
+  /** When the worktree was removed: whether its branch went too. */
+  branchDeleted: boolean;
 }
 
 export interface TaskEvent {
@@ -1090,6 +1092,8 @@ export interface PlanMilestone {
   round: number;
   /** What the user should try when reviewing the milestone. */
   checklist: string[];
+  /** Items of the review list the user ticked, by text. */
+  checklistDone: string[];
   approvedAt: string | null;
   /** Checks of the plan branch at this milestone's gate. */
   checkStatus: "running" | "passed" | "failed" | "skipped" | null;
@@ -1298,6 +1302,10 @@ export function answerPlanQuestions(
 }
 export function skipPlanClarify(planId: string): Promise<PlanDetail> {
   return invoke<PlanDetail>("plan_skip_clarify", { planId });
+}
+/** Saves what the user ticked in a milestone's "Try it yourself" list. */
+export function setChecklistDone(milestoneId: string, items: string[]): Promise<void> {
+  return invoke("plan_set_checklist_done", { milestoneId, items }).then(() => undefined);
 }
 export function savePlanRequirements(planId: string, text: string): Promise<PlanDetail> {
   return invoke<PlanDetail>("plan_save_requirements", { planId, text });

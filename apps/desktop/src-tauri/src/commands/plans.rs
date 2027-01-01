@@ -209,6 +209,20 @@ pub async fn plan_save_requirements(
     blocking(&plans, move |p| p.save_requirements(&plan_id, &text)).await
 }
 
+/// Saves what the user ticked in a milestone's "Try it yourself" list.
+#[tauri::command]
+pub async fn plan_set_checklist_done(
+    db: State<'_, crate::infrastructure::database::Db>,
+    milestone_id: String,
+    items: Vec<String>,
+) -> Result<(), ApiError> {
+    Ok(db
+        .call(move |conn| {
+            crate::infrastructure::database::plans::set_checklist_done(conn, &milestone_id, &items)
+        })
+        .await?)
+}
+
 #[tauri::command]
 pub async fn plan_cancel(
     plans: State<'_, Arc<PlanService>>,

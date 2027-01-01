@@ -2270,6 +2270,14 @@ fn a_merged_step_leaves_a_clean_worktree_whose_branch_holds_the_work() {
     )
     .expect("remove");
     assert!(deleted);
+    let item = env
+        .db
+        .with(|c| {
+            let t = tasks::get(c, &task.id)?;
+            aaop_desktop_lib::infrastructure::database::queries::task_item(c, t)
+        })
+        .expect("item");
+    assert!(item.branch_deleted, "the task says its branch went");
     assert!(
         git(&env.repo, &["branch", "--list", &branch])
             .trim()
@@ -2280,5 +2288,28 @@ fn a_merged_step_leaves_a_clean_worktree_whose_branch_holds_the_work() {
     assert!(
         plan_tree.join("a.txt").exists(),
         "the work is on the plan branch"
+    );
+}
+
+#[test]
+fn ticks_in_the_review_list_are_kept() {
+    let env = setup(&[]);
+    let id = env.plan("", 1);
+    let mut o = outline(vec![("M1", vec![step("a", "first", &[])])]);
+    o.milestones[0].checklist = vec!["Open the app".into(), "Add an asset".into()];
+    let d = env.plans.save_outline(&id, &o).expect("save");
+    let m = d.milestones[0].id.clone();
+    env.db
+        .with(|c| {
+            aaop_desktop_lib::infrastructure::database::plans::set_checklist_done(
+                c,
+                &m,
+                &["Open the app".to_owned()],
+            )
+        })
+        .expect("tick");
+    assert_eq!(
+        env.detail(&id).milestones[0].checklist_done,
+        ["Open the app"]
     );
 }

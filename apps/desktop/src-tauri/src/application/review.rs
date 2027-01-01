@@ -103,6 +103,18 @@ fn clip_chars(text: &str, max: usize) -> (String, bool) {
 
 /// The reviewer's prompt: the step, its handoff note and the diff (cut to a size).
 pub fn prompt(step: &PlanStep, handoff: &str, files: &[String], patch: &str) -> String {
+    prompt_with(step, handoff, files, patch, None)
+}
+
+/// As `prompt`, pointing the reviewer at the plan's confirmed requirements when they exist
+/// (ADR-029): a change that contradicts them is a finding.
+pub fn prompt_with(
+    step: &PlanStep,
+    handoff: &str,
+    files: &[String],
+    patch: &str,
+    requirements: Option<&str>,
+) -> String {
     let mut out = format!(
         "You are reviewing one step of a plan before the user merges it. Do not change any file; \
 only read. The checks of this step have already passed.\n\nStep: {} ({})\nObjective:\n{}\n",
@@ -140,6 +152,12 @@ only read. The checks of this step have already passed.\n\nStep: {} ({})\nObject
         for c in &step.constraints {
             out.push_str(&format!("- {c}\n"));
         }
+    }
+    if let Some(path) = requirements {
+        out.push_str(&format!(
+            "\nThe plan's requirements, confirmed by the user, are in `{path}`. Read its Out of \
+scope and Decisions, and request changes when this step contradicts them.\n"
+        ));
     }
     if !handoff.trim().is_empty() {
         out.push_str(&format!(
@@ -347,6 +365,17 @@ mod tests {
             fix.contains("Acceptance criteria not met:\n- AC2: no line number"),
             "{fix}"
         );
+    }
+
+    #[test]
+    fn the_reviewer_is_pointed_at_the_requirements_when_the_plan_has_them() {
+        let with = prompt_with(&step(), "", &[], "+x", Some("docs/plan/REQUIREMENTS.md"));
+        assert!(
+            with.contains(
+                "requirements, confirmed by the user, are in `docs/plan/REQUIREMENTS.md`"
+            )
+        );
+        assert!(!prompt(&step(), "", &[], "+x").contains("REQUIREMENTS"));
     }
 
     #[test]

@@ -142,6 +142,8 @@ pub struct PlanMilestone {
     pub round: i64,
     /// What the user should try when reviewing the milestone.
     pub checklist: Vec<String>,
+    /// Items of the review list the user ticked, by text.
+    pub checklist_done: Vec<String>,
     pub approved_at: Option<String>,
     /// Checks of the plan branch at this milestone's gate: running, passed, failed or skipped.
     pub check_status: Option<String>,

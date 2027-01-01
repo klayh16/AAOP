@@ -29,6 +29,8 @@ pub struct TaskListItem {
     /// The session that drives the task's status (TDS §5.6).
     pub primary_session: Option<SessionBrief>,
     pub session_count: i64,
+    /// When the worktree was removed: whether its branch went too (ADR-030).
+    pub branch_deleted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -74,11 +76,24 @@ pub fn task_item(conn: &Connection, task: Task) -> AppResult<TaskListItem> {
         [&task.id],
         |r| r.get(0),
     )?;
+    let branch_deleted = task.worktree_removed_at.is_some()
+        && conn
+            .query_row(
+                "SELECT payload_json FROM task_events WHERE task_id = ?1
+                   AND event_type = 'task.worktree_removed' ORDER BY occurred_at DESC LIMIT 1",
+                [&task.id],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|p| serde_json::from_str::<serde_json::Value>(&p).ok())
+            .and_then(|v| v.get("branch_deleted").and_then(serde_json::Value::as_bool))
+            .unwrap_or(false);
     Ok(TaskListItem {
         task,
         project_name,
         primary_session,
         session_count,
+        branch_deleted,
     })
 }
 

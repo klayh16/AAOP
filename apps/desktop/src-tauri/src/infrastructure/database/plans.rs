@@ -218,6 +218,22 @@ pub fn end_round(conn: &Connection, id: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Stores which review items the user ticked for a milestone.
+pub fn set_checklist_done(
+    conn: &Connection,
+    milestone_id: &str,
+    items: &[String],
+) -> AppResult<()> {
+    let n = conn.execute(
+        "UPDATE plan_milestones SET checklist_done_json = ?2 WHERE id = ?1",
+        params![milestone_id, to_json(&items)?],
+    )?;
+    if n == 0 {
+        return Err(AppError::not_found("milestone", milestone_id));
+    }
+    Ok(())
+}
+
 /// Stores the interview (ADR-029).
 pub fn set_clarify(
     conn: &Connection,
@@ -260,7 +276,7 @@ pub fn set_planner_session(conn: &Connection, id: &str, session_id: &str) -> App
 pub fn milestones(conn: &Connection, plan_id: &str) -> AppResult<Vec<PlanMilestone>> {
     let mut stmt = conn.prepare(
         "SELECT id, plan_id, position, name, approved_at, check_status, check_note, round,
-            checklist_json
+            checklist_json, checklist_done_json
          FROM plan_milestones WHERE plan_id = ?1 ORDER BY position",
     )?;
     let rows = stmt.query_map([plan_id], |row| {
@@ -274,6 +290,7 @@ pub fn milestones(conn: &Connection, plan_id: &str) -> AppResult<Vec<PlanMilesto
             check_note: row.get(6)?,
             round: row.get(7)?,
             checklist: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
+            checklist_done: serde_json::from_str(&row.get::<_, String>(9)?).unwrap_or_default(),
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
