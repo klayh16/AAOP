@@ -120,6 +120,13 @@ References: Milestone 9.1, ADR-022, commits `21f0231` and `fe8f7db`.
   4. **Discard changes** drops the new milestones; the plan is done again.
 - **You can reopen as many times as you need.** Each reopening is a round; the discussion keeps your notes.
 - **Not possible when** the plan's worktree was removed: start a new plan from the plan branch instead.
+- **Ask me questions first** (on by default when the plan has requirements): the interviewer asks about what your note leaves unclear, then updates `docs/plan/REQUIREMENTS.md` with a "Changes in round N" section, and the planning agent proposes the milestones from it (ADR-031).
+
+### Request changes at a milestone (ADR-031)
+
+- **When:** a milestone waits for your review and something you tried is wrong. **Request changes…** beside Approve.
+- **What happens:** AAOP adds one fix step to the milestone (`m1-fix-1`, "Fix: …") after its merged steps. It runs with the same checks and reviewer; when it is merged, the milestone checks run again and it comes back to you. You can ask again as often as needed.
+- **For bigger changes** (several steps, a new feature), approve and use Reopen with changes once the plan is done.
 
 ### Acceptance criteria and what you try yourself (ADR-028)
 
@@ -545,8 +552,9 @@ Reference: commit `888b79a`.
 
 ## 11. Deferred and planned
 
+- **What comes next** is in `docs/roadmap/next-phase.md`: its Baseline corrections list the order of work and what was carried over.
+
 - **Codex and Gemini** are experimental: not yet verified with a live run (no accounts), and no resume from AAOP.
 - **Still deferred by design:**
   - automatic merging;
-  - a graph editor for dependencies;
   - agent-to-agent messaging.

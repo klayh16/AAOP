@@ -218,6 +218,48 @@ pub fn end_round(conn: &Connection, id: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Adds one step at the end of a milestone of a running plan (a fix step, ADR-031). Its
+/// dependencies are step keys of the plan; unknown ones are dropped.
+pub fn add_step(
+    conn: &Connection,
+    plan_id: &str,
+    milestone_id: &str,
+    step: &StepOutline,
+) -> AppResult<String> {
+    let position: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(position) + 1, 0) FROM plan_steps WHERE milestone_id = ?1",
+        [milestone_id],
+        |r| r.get(0),
+    )?;
+    let id = new_id();
+    conn.execute(
+        "INSERT INTO plan_steps (id, plan_id, milestone_id, position, key, title, objective,
+            sections_json, constraints_json, acceptance_json, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            id,
+            plan_id,
+            milestone_id,
+            position,
+            step.key.trim(),
+            step.title.trim(),
+            step.objective.trim(),
+            to_json(&step.sections)?,
+            to_json(&step.constraints)?,
+            to_json(&step.acceptance_criteria)?,
+            now_utc()
+        ],
+    )?;
+    for dep in &step.depends_on {
+        conn.execute(
+            "INSERT OR IGNORE INTO plan_step_deps (step_id, depends_on_step_id)
+             SELECT ?1, id FROM plan_steps WHERE plan_id = ?2 AND key = ?3 AND id <> ?1",
+            params![id, plan_id, dep.trim()],
+        )?;
+    }
+    Ok(id)
+}
+
 /// Stores which review items the user ticked for a milestone.
 pub fn set_checklist_done(
     conn: &Connection,

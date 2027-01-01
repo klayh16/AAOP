@@ -298,6 +298,17 @@ pub fn interview_prompt(plan: &Plan, clarify: &Clarify, finish: bool) -> String 
         )
     };
     let round = clarify.rounds.len() + 1;
+    let source = match &clarify.feedback {
+        Some(feedback) => format!(
+            "This plan was carried out and merged; this repository holds the result. The user tried \
+it and wrote:\n\n{}\n\nThe requirements confirmed so far are in `{DOCS_DIR}/{REQUIREMENTS_FILE}`. \
+Ask only about what this feedback leaves unclear. When you finish, write the whole updated \
+requirements and add a section \"Changes in round {}\" that says what changed and why.",
+            feedback.trim(),
+            plan.round
+        ),
+        None => source,
+    };
     let mut out = format!(
         "You are interviewing the user before the software project \"{title}\" is planned and \
 built by coding agents. Your goal is requirements clear enough that the result will not need \
@@ -377,6 +388,58 @@ milestones, in this JSON shape:\n```{PLAN_FENCE}\n{PLAN_SHAPE}\n```\n",
         docs = document_list(plan),
         feedback = feedback.trim(),
     ))
+}
+
+/// Steps of milestones not yet approved: all of them before a plan runs, the new ones after a
+/// reopening.
+fn open_steps(conn: &Connection, plan_id: &str) -> AppResult<usize> {
+    let open: std::collections::HashSet<String> = plans::milestones(conn, plan_id)?
+        .into_iter()
+        .filter(|m| m.approved_at.is_none())
+        .map(|m| m.id)
+        .collect();
+    Ok(plans::steps(conn, plan_id)?
+        .iter()
+        .filter(|s| open.contains(&s.milestone_id))
+        .count())
+}
+
+/// The task a plan step runs as; it stays ready until the orchestrator launches it (ADR-022).
+fn create_step_task(conn: &mut Connection, plan: &Plan, step: &PlanStep) -> AppResult<()> {
+    let task = crate::application::tasks::create(
+        conn,
+        NewTask {
+            project_id: Some(plan.project_id.clone()),
+            contract: TaskContract {
+                title: step.title.clone(),
+                description: String::new(),
+                objective: step.objective.clone(),
+                constraints: step.constraints.clone(),
+                acceptance_criteria: step
+                    .acceptance_criteria
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| AcceptanceCriterion {
+                        id: format!("AC{}", i + 1),
+                        description: c.text.clone(),
+                        verification: match c.check {
+                            CriterionCheck::Test => CriterionVerification::Command,
+                            CriterionCheck::Review => CriterionVerification::ManualOrCommand,
+                            CriterionCheck::You => CriterionVerification::Manual,
+                        },
+                    })
+                    .collect(),
+                delivery_requirements: Vec::new(),
+            },
+            priority: TaskPriority::Normal,
+            budget_max_attempts: None,
+            budget_max_duration_seconds: None,
+            budget_max_cost_usd: None,
+            permission_policy: step_policy(),
+            provider: plan.provider,
+        },
+    )?;
+    plans::set_step_task(conn, &step.id, &task.id)
 }
 
 /// The plan section of a step's prompt (TDS §10.3: references, not the whole document).
@@ -744,7 +807,20 @@ impl PlanService {
         let hint = self
             .db
             .with(|conn| Ok(needs_e2e_hint(conn, &plan.project_id)))?;
-        let mut prompt = planner_prompt(&plan);
+        // A reopened plan plans its next milestones from the feedback and the updated
+        // requirements (ADR-031).
+        let mut prompt = match plan.clarify.as_ref().and_then(|c| c.feedback.clone()) {
+            Some(feedback) if plan.round > 0 => {
+                let outline = self.db.with(|conn| plans::outline(conn, plan_id))?;
+                let mut p = reopen_prompt(&plan, &outline, &feedback)?;
+                p.push_str(&format!(
+                    "\nThe requirements in `{DOCS_DIR}/{REQUIREMENTS_FILE}` were updated for this \
+round (see its Changes section); plan from them.\n"
+                ));
+                p
+            }
+            _ => planner_prompt(&plan),
+        };
         if hint {
             prompt.push_str(E2E_HINT);
         }
@@ -779,6 +855,17 @@ impl PlanService {
     /// Reopens a done plan with the user's feedback (ADR-028): the planning agent proposes the
     /// next milestones, which run on the same plan branch once approved.
     pub fn reopen(&self, plan_id: &str, feedback: &str) -> AppResult<PlanDetail> {
+        self.reopen_with(plan_id, feedback, false)
+    }
+
+    /// As `reopen`; with `clarify_first` the interviewer asks about the feedback and updates
+    /// `REQUIREMENTS.md` before the planning agent proposes the next milestones (ADR-031).
+    pub fn reopen_with(
+        &self,
+        plan_id: &str,
+        feedback: &str,
+        clarify_first: bool,
+    ) -> AppResult<PlanDetail> {
         let feedback = feedback.trim();
         if feedback.is_empty() {
             return Err(AppError::InvalidInput(
@@ -811,6 +898,29 @@ impl PlanService {
                     "the plan's worktree is gone; start a new plan from its branch".into(),
                 ));
             };
+            if clarify_first {
+                let plan = self.db.with(|conn| {
+                    plans::begin_round(conn, plan_id)?;
+                    plans::add_message(
+                        conn,
+                        plan_id,
+                        "user",
+                        feedback,
+                        Some("Reopened with changes"),
+                        None,
+                    )?;
+                    plans::get(conn, plan_id)
+                })?;
+                let clarify = Clarify {
+                    feedback: Some(feedback.to_owned()),
+                    requirements: plan.clarify.as_ref().and_then(|c| c.requirements.clone()),
+                    ..Clarify::default()
+                };
+                self.launch_interview(&plan, clarify, false)?;
+                drop(worktree);
+                self.sink.plan_updated(plan_id);
+                return self.detail(plan_id);
+            }
             let session = self.sup.launch_with(
                 LaunchInput {
                     project_id: plan.project_id.clone(),
@@ -962,12 +1072,9 @@ impl PlanService {
     pub fn start_clarify(&self, plan_id: &str) -> AppResult<PlanDetail> {
         {
             let _guard = self.guard()?;
-            let (plan, steps) = self.db.with(|conn| {
-                Ok((
-                    plans::get(conn, plan_id)?,
-                    plans::steps(conn, plan_id)?.len(),
-                ))
-            })?;
+            let (plan, steps) = self
+                .db
+                .with(|conn| Ok((plans::get(conn, plan_id)?, open_steps(conn, plan_id)?)))?;
             Self::clarifiable(&plan, steps)?;
             self.launch_interview(&plan, Clarify::default(), false)?;
         }
@@ -985,12 +1092,9 @@ impl PlanService {
     ) -> AppResult<PlanDetail> {
         {
             let _guard = self.guard()?;
-            let (plan, steps) = self.db.with(|conn| {
-                Ok((
-                    plans::get(conn, plan_id)?,
-                    plans::steps(conn, plan_id)?.len(),
-                ))
-            })?;
+            let (plan, steps) = self
+                .db
+                .with(|conn| Ok((plans::get(conn, plan_id)?, open_steps(conn, plan_id)?)))?;
             Self::clarifiable(&plan, steps)?;
             let mut clarify = plan
                 .clarify
@@ -1017,7 +1121,7 @@ impl PlanService {
             let _guard = self.guard()?;
             self.db.with(|conn| {
                 let plan = plans::get(conn, plan_id)?;
-                Self::clarifiable(&plan, plans::steps(conn, plan_id)?.len())?;
+                Self::clarifiable(&plan, open_steps(conn, plan_id)?)?;
                 let mut clarify = plan.clarify.unwrap_or_default();
                 clarify.state = "skipped".into();
                 plans::set_clarify(conn, plan_id, &clarify)
@@ -1084,6 +1188,96 @@ impl PlanService {
                 .with(|conn| plans::set_clarify(conn, plan_id, &clarify))?;
         }
         self.sink.plan_updated(plan_id);
+        self.detail(plan_id)
+    }
+
+    /// The user tried a milestone waiting for review and found something wrong (ADR-031): a fix
+    /// step joins the milestone, after all its steps, and the milestone is checked again once it
+    /// is merged. Larger changes wait for Reopen with changes.
+    pub fn request_changes(&self, plan_id: &str, feedback: &str) -> AppResult<PlanDetail> {
+        let feedback = feedback.trim();
+        if feedback.is_empty() {
+            return Err(AppError::InvalidInput("write what is wrong".into()));
+        }
+        {
+            let _guard = self.guard()?;
+            self.db.with(|conn| {
+                let plan = plans::get(conn, plan_id)?;
+                if plan.status != PlanStatus::MilestoneReview {
+                    return Err(AppError::InvalidInput(
+                        "changes are requested while a milestone waits for review".into(),
+                    ));
+                }
+                let milestone = plans::milestones(conn, plan_id)?
+                    .into_iter()
+                    .find(|m| m.approved_at.is_none())
+                    .ok_or_else(|| AppError::Internal("no open milestone".into()))?;
+                let steps = plans::steps(conn, plan_id)?;
+                let in_milestone: Vec<&PlanStep> = steps
+                    .iter()
+                    .filter(|s| s.milestone_id == milestone.id)
+                    .collect();
+                let prefix = format!("m{}-fix", milestone.position + 1);
+                let n = (1..)
+                    .find(|n| !steps.iter().any(|s| s.key == format!("{prefix}-{n}")))
+                    .unwrap_or(1);
+                let first_line = feedback.lines().next().unwrap_or(feedback).trim();
+                let title: String = first_line.chars().take(70).collect();
+                let mut objective = format!(
+                    "The user tried milestone \"{}\" and asked for changes:\n\n{feedback}\n\nFix \
+this on top of the milestone's merged work without undoing it.",
+                    milestone.name
+                );
+                if !milestone.checklist.is_empty() {
+                    objective.push_str("\n\nWhat the user tries at this milestone:\n");
+                    for item in &milestone.checklist {
+                        objective.push_str(&format!("- {item}\n"));
+                    }
+                }
+                if plan
+                    .documents
+                    .iter()
+                    .any(|d| d.ends_with(REQUIREMENTS_FILE))
+                {
+                    objective.push_str(&format!(
+                        "\nThe confirmed requirements are in `{DOCS_DIR}/{REQUIREMENTS_FILE}`."
+                    ));
+                }
+                let step = crate::domain::plan::StepOutline {
+                    key: format!("{prefix}-{n}"),
+                    title: format!("Fix: {title}"),
+                    objective,
+                    sections: Vec::new(),
+                    constraints: Vec::new(),
+                    acceptance_criteria: vec![crate::domain::plan::Criterion::new(
+                        format!("What the user reported is fixed: {title}"),
+                        CriterionCheck::You,
+                    )],
+                    depends_on: in_milestone.iter().map(|s| s.key.clone()).collect(),
+                };
+                let step_id = plans::add_step(conn, plan_id, &milestone.id, &step)?;
+                let added = plans::step(conn, &step_id)?;
+                create_step_task(conn, &plan, &added)?;
+                plans::set_milestone_check(conn, &milestone.id, None, None)?;
+                plans::add_message(
+                    conn,
+                    plan_id,
+                    "user",
+                    feedback,
+                    Some("Requested changes"),
+                    None,
+                )?;
+                plans::set_status(
+                    conn,
+                    plan_id,
+                    PlanStatus::Active,
+                    Some("Fixing what you found; the milestone comes back for review after."),
+                )?;
+                Ok(())
+            })?;
+        }
+        self.sink.plan_updated(plan_id);
+        self.reconcile(plan_id)?;
         self.detail(plan_id)
     }
 
@@ -1222,43 +1416,7 @@ impl PlanService {
             self.db.with(|conn| {
                 // A reopened plan keeps the tasks of its finished steps (ADR-028).
                 for step in steps.iter().filter(|s| s.task_id.is_none()) {
-                    let task = crate::application::tasks::create(
-                        conn,
-                        NewTask {
-                            project_id: Some(plan.project_id.clone()),
-                            contract: TaskContract {
-                                title: step.title.clone(),
-                                description: String::new(),
-                                objective: step.objective.clone(),
-                                constraints: step.constraints.clone(),
-                                acceptance_criteria: step
-                                    .acceptance_criteria
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, c)| AcceptanceCriterion {
-                                        id: format!("AC{}", i + 1),
-                                        description: c.text.clone(),
-                                        verification: match c.check {
-                                            CriterionCheck::Test => CriterionVerification::Command,
-                                            CriterionCheck::Review => {
-                                                CriterionVerification::ManualOrCommand
-                                            }
-                                            CriterionCheck::You => CriterionVerification::Manual,
-                                        },
-                                    })
-                                    .collect(),
-                                delivery_requirements: Vec::new(),
-                            },
-                            priority: TaskPriority::Normal,
-                            budget_max_attempts: None,
-                            budget_max_duration_seconds: None,
-                            budget_max_cost_usd: None,
-                            permission_policy: step_policy(),
-                            provider: plan.provider,
-                        },
-                    )?;
-                    // The task stays ready; only the orchestrator launches it (ADR-022).
-                    plans::set_step_task(conn, &step.id, &task.id)?;
+                    create_step_task(conn, &plan, step)?;
                 }
                 if plan.integration_task_id.is_some() {
                     return plans::set_status(conn, plan_id, PlanStatus::Active, None);

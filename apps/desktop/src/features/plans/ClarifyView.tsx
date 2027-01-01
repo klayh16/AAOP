@@ -52,7 +52,9 @@ export function PlanStages({ plan }: { plan: PlanDetail }) {
 
 /** Whether the draft shows the interview rather than the steps. */
 export function inClarify(plan: PlanDetail): boolean {
-  if (plan.steps.length > 0) return false;
+  // After a reopening, only the new (not yet approved) milestones count.
+  const open = new Set(plan.milestones.filter((m) => !m.approvedAt).map((m) => m.id));
+  if (plan.steps.some((s) => open.has(s.milestoneId))) return false;
   const state = plan.clarify?.state;
   if (state === "skipped") return false;
   // The planner is drafting from the requirements.

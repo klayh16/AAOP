@@ -159,8 +159,12 @@ pub async fn plan_reopen(
     plans: State<'_, Arc<PlanService>>,
     plan_id: String,
     feedback: String,
+    clarify_first: Option<bool>,
 ) -> Result<PlanDetail, ApiError> {
-    blocking(&plans, move |p| p.reopen(&plan_id, &feedback)).await
+    blocking(&plans, move |p| {
+        p.reopen_with(&plan_id, &feedback, clarify_first.unwrap_or(false))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -221,6 +225,15 @@ pub async fn plan_set_checklist_done(
             crate::infrastructure::database::plans::set_checklist_done(conn, &milestone_id, &items)
         })
         .await?)
+}
+
+#[tauri::command]
+pub async fn plan_request_changes(
+    plans: State<'_, Arc<PlanService>>,
+    plan_id: String,
+    feedback: String,
+) -> Result<PlanDetail, ApiError> {
+    blocking(&plans, move |p| p.request_changes(&plan_id, &feedback)).await
 }
 
 #[tauri::command]

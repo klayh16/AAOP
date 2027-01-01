@@ -20,8 +20,10 @@ export function ReopenDialog({
   const client = useQueryClient();
   const id = useId();
   const [feedback, setFeedback] = useState("");
+  // Ask first when there are requirements to update (ADR-031).
+  const [clarifyFirst, setClarifyFirst] = useState(Boolean(plan.clarify?.requirements));
   const reopen = useMutation({
-    mutationFn: () => reopenPlan(plan.id, feedback),
+    mutationFn: () => reopenPlan(plan.id, feedback, clarifyFirst),
     meta: { success: "Plan reopened; the planning agent is planning the next milestones" },
     onSuccess: () => {
       setFeedback("");
@@ -59,6 +61,21 @@ export function ReopenDialog({
             }
             onChange={(e) => setFeedback(e.target.value)}
           />
+          <label className="small flex items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={clarifyFirst}
+              onChange={(e) => setClarifyFirst(e.target.checked)}
+            />
+            <span className="flex flex-col">
+              <span>Ask me questions first</span>
+              <span className="text-ink-muted">
+                An interviewer asks about what your note leaves unclear and updates REQUIREMENTS.md;
+                then the planning agent proposes the milestones.
+              </span>
+            </span>
+          </label>
           {reopen.error ? (
             <p role="alert" className="small m-0 text-failed">
               {describeError(reopen.error)}

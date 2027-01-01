@@ -322,6 +322,32 @@ describe("plans", () => {
     );
     expect(screen.getByText("1/2 merged · current")).toBeInTheDocument();
   });
+
+  it("turns what the user found at a milestone into a fix step", async () => {
+    const waiting = plan({ status: "milestone_review", steps: [step("a", { status: "merged" })] });
+    ipc.respond = (command) => {
+      if (command === "plan_get") return Promise.resolve(waiting);
+      if (command === "project_list") return Promise.resolve([]);
+      return Promise.resolve({ ...waiting, status: "active" });
+    };
+    render(wrap(<PlanDetail planId="plan1" />));
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+    fireEvent.click(within(needs).getByRole("button", { name: "Request changes…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Request changes" });
+    const add = within(dialog).getByRole("button", { name: "Add a fix step" });
+    expect(add).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText("What is wrong"), {
+      target: { value: "The date picker shows the wrong month." },
+    });
+    fireEvent.click(add);
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_request_changes")?.args).toEqual({
+        planId: "plan1",
+        feedback: "The date picker shows the wrong month.",
+      }),
+    );
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
   it("shows the reviewer's findings and lets the user fix or merge anyway", async () => {
     const running = plan({
       status: "active",
@@ -497,8 +523,45 @@ describe("reopening a done plan", () => {
     fireEvent.change(within(dialog).getByLabelText("What is missing, or what to add"), {
       target: { value: "The OCR misses dates; add export." },
     });
+    const ask = within(dialog).getByRole("checkbox", { name: /Ask me questions first/ });
+    expect(ask).not.toBeChecked();
     fireEvent.click(send);
-    await vi.waitFor(() => expect(ipc.calls.some((c) => c.command === "plan_reopen")).toBe(true));
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_reopen")?.args).toMatchObject({
+        clarifyFirst: false,
+      }),
+    );
+  });
+
+  it("asks questions first by default when the plan has requirements", async () => {
+    const current = {
+      ...done(),
+      clarify: {
+        state: "done",
+        sessionId: null,
+        coverage: [],
+        rounds: [],
+        requirements: "# Requirements",
+        note: null,
+      },
+    } as Plan;
+    ipc.respond = (command) => {
+      if (command === "plan_get") return Promise.resolve(current);
+      return Promise.resolve(command === "plan_reopen" ? { ...current, status: "drafting" } : []);
+    };
+    render(wrap(<PlanDetail planId="plan1" />));
+    fireEvent.click(await screen.findByRole("button", { name: "Reopen with changes…" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("checkbox", { name: /Ask me questions first/ })).toBeChecked();
+    fireEvent.change(within(dialog).getByLabelText("What is missing, or what to add"), {
+      target: { value: "Add export." },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reopen and plan" }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_reopen")?.args).toMatchObject({
+        clarifyFirst: true,
+      }),
+    );
   });
 
   it("shows finished milestones locked in the new draft, and can drop the new ones", async () => {

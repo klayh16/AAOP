@@ -195,6 +195,9 @@ pub struct Clarify {
     /// Why the last interview turn gave nothing usable, if it did not.
     #[serde(default)]
     pub note: Option<String>,
+    /// When the interview follows a reopening: what the user wrote (ADR-031).
+    #[serde(default)]
+    pub feedback: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

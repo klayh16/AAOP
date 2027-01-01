@@ -2313,3 +2313,146 @@ fn ticks_in_the_review_list_are_kept() {
         ["Open the app"]
     );
 }
+
+#[test]
+fn requested_changes_at_a_milestone_add_a_fix_step_then_the_milestone_comes_back() {
+    let env = setup(&["true"]);
+    let id = env.plan_with("", 1, 0, false);
+    let o = outline(vec![(
+        "M1",
+        vec![step("a", "scenario=ok write=a.txt", &[])],
+    )]);
+    env.plans.save_outline(&id, &o).expect("save");
+    env.plans.approve(&id).expect("approve");
+    env.until(&id, "a mergeable", |d| {
+        Env::statuses(d, &["a"], StepStatus::AwaitingMerge)
+    });
+    env.plans
+        .merge_step(&env.step_id(&id, "a"))
+        .expect("merge a");
+    env.until(&id, "milestone review", |d| {
+        d.plan.status == PlanStatus::MilestoneReview
+    });
+
+    assert!(
+        env.plans.request_changes(&id, "  ").is_err(),
+        "feedback is required"
+    );
+    let d = env
+        .plans
+        .request_changes(&id, "The date is wrong on iPhone scenario=ok write=fix.txt")
+        .expect("request");
+    assert_eq!(d.plan.status, PlanStatus::Active);
+    let fix = d
+        .steps
+        .iter()
+        .find(|s| s.key == "m1-fix-1")
+        .expect("fix step")
+        .clone();
+    assert!(fix.title.starts_with("Fix: The date is wrong on iPhone"));
+    assert_eq!(fix.depends_on, vec!["a".to_owned()]);
+    assert!(fix.task_id.is_some(), "its task exists at once");
+    assert!(
+        d.messages
+            .iter()
+            .any(|m| m.note.as_deref() == Some("Requested changes"))
+    );
+
+    env.until(&id, "fix mergeable", |d| {
+        Env::statuses(d, &["m1-fix-1"], StepStatus::AwaitingMerge)
+    });
+    env.plans
+        .merge_step(&env.step_id(&id, "m1-fix-1"))
+        .expect("merge fix");
+    let d = env.until(&id, "milestone review again", |d| {
+        d.plan.status == PlanStatus::MilestoneReview && d.milestones[0].check_status.is_some()
+    });
+    assert!(Env::statuses(&d, &["a", "m1-fix-1"], StepStatus::Merged));
+    let plan_tree = PathBuf::from(d.plan.worktree_path.clone().expect("plan worktree"));
+    assert!(plan_tree.join("a.txt").exists() && plan_tree.join("fix.txt").exists());
+    assert!(
+        env.plans.request_changes(&id, "again").is_ok(),
+        "can ask more than once"
+    );
+}
+
+#[test]
+fn reopening_can_ask_questions_first_and_updates_the_requirements() {
+    let env = setup(&["true"]);
+    let id = done_plan(&env);
+    let worktree = PathBuf::from(
+        env.detail(&id)
+            .plan
+            .worktree_path
+            .clone()
+            .expect("worktree"),
+    );
+    std::fs::write(
+        worktree.join("aaop-questions-1.json"),
+        serde_json::json!({"questions": [{"id": "q1", "question": "Export to which format?",
+            "options": [{"label": "PDF"}, {"label": "CSV"}], "recommended": 0}]})
+        .to_string(),
+    )
+    .expect("round 1");
+    std::fs::write(
+        worktree.join("aaop-questions-2.json"),
+        serde_json::json!({"done": true, "requirements":
+            "# Requirements\n\n## Goal\nTrack spending.\n\n## Changes in round 1\n- Export to PDF"})
+        .to_string(),
+    )
+    .expect("round 2");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let argv = format!("aaop-reopen-argv-{}-{nanos}.txt", std::process::id());
+    let d = env
+        .plans
+        .reopen_with(
+            &id,
+            &format!("scenario=questions argv={argv} Add export."),
+            true,
+        )
+        .expect("reopen");
+    assert_eq!(d.plan.status, PlanStatus::Drafting);
+    assert_eq!(d.plan.round, 1);
+    let d = env.until(&id, "questions", |d| d.plan.status == PlanStatus::Draft);
+    let c = d.plan.clarify.clone().expect("clarify");
+    assert_eq!(c.state, "asking");
+    assert!(c.feedback.unwrap_or_default().contains("Add export."));
+    let prompt = std::fs::read_to_string(std::env::temp_dir().join(&argv)).expect("argv");
+    assert!(
+        prompt.contains("This plan was carried out and merged"),
+        "the interviewer knows"
+    );
+    env.plans
+        .answer_questions(&id, &Default::default(), false)
+        .expect("answer");
+    let d = env.until(&id, "requirements", |d| d.plan.status == PlanStatus::Draft);
+    assert_eq!(d.plan.clarify.clone().expect("clarify").state, "done");
+    assert!(
+        std::fs::read_to_string(worktree.join("docs/plan/REQUIREMENTS.md"))
+            .expect("file")
+            .contains("Changes in round 1")
+    );
+    // Planning from the updated requirements uses the reopening prompt.
+    env.plans.start_drafting(&id).expect("plan");
+    env.until(&id, "planner answered", |d| {
+        d.plan.status == PlanStatus::Draft
+    });
+    let prompt = std::fs::read_to_string(std::env::temp_dir().join(&argv)).expect("argv");
+    let _ = std::fs::remove_file(std::env::temp_dir().join(&argv));
+    assert!(
+        prompt.contains("You are extending the plan"),
+        "reopen planner"
+    );
+    assert!(prompt.contains("were updated for this round"));
+    assert_eq!(
+        env.detail(&id)
+            .milestones
+            .iter()
+            .filter(|m| m.approved_at.is_some())
+            .count(),
+        2
+    );
+}

@@ -1286,6 +1286,8 @@ export interface Clarify {
   coverage: { area: string; state: "clear" | "assumed" | "missing" }[];
   requirements: string | null;
   note: string | null;
+  /** When the interview follows a reopening: what the user wrote. */
+  feedback?: string | null;
 }
 
 /** The interviewer reads the plan's sources and asks what is unclear (ADR-029). */
@@ -1312,8 +1314,16 @@ export function savePlanRequirements(planId: string, text: string): Promise<Plan
 }
 
 /** Reopens a done plan: the planning agent proposes the next milestones (ADR-028). */
-export function reopenPlan(planId: string, feedback: string): Promise<PlanDetail> {
-  return invoke<PlanDetail>("plan_reopen", { planId, feedback });
+export function reopenPlan(
+  planId: string,
+  feedback: string,
+  clarifyFirst = false,
+): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_reopen", { planId, feedback, clarifyFirst });
+}
+/** At a milestone waiting for review: a fix step joins the milestone (ADR-031). */
+export function requestPlanChanges(planId: string, feedback: string): Promise<PlanDetail> {
+  return invoke<PlanDetail>("plan_request_changes", { planId, feedback });
 }
 /** Drops the milestones proposed after reopening; the plan is done again. */
 export function discardPlanReopen(planId: string): Promise<PlanDetail> {

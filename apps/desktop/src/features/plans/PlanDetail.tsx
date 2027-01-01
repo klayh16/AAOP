@@ -1,3 +1,4 @@
+import * as Dialog from "@radix-ui/react-dialog";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../../app/store";
@@ -28,6 +29,7 @@ import {
   type StepReview,
   discardPlanReopen,
   setChecklistDone,
+  requestPlanChanges,
 } from "../../lib/api";
 import { usePlan, useProjects, useTaskDiff } from "../../lib/queries";
 import { DiffView } from "../tasks/DiffView";
@@ -590,7 +592,10 @@ function StepList({ plan }: { plan: Plan }) {
                 const items = tryItems(plan, m);
                 if (items.length === 0) return "";
                 const tried = items.filter((i) => (m.checklistDone ?? []).includes(i)).length;
-                return ` · ${tried}/${items.length} tried`;
+                // Only where it means something: the milestone under review, or one tried.
+                const reviewing =
+                  plan.status === "milestone_review" && m.id === plan.currentMilestoneId;
+                return tried > 0 || reviewing ? ` · ${tried}/${items.length} tried` : "";
               })()}`}
             />
             {steps.map((s) => (
@@ -676,8 +681,69 @@ function TryChecklist({ plan, milestone }: { plan: Plan; milestone: PlanMileston
   );
 }
 
+/** What the user found when trying a milestone becomes a fix step in it (ADR-031). */
+function RequestChangesDialog({
+  plan,
+  milestone,
+  onClose,
+}: {
+  plan: Plan;
+  milestone: PlanMilestone;
+  onClose: () => void;
+}) {
+  const [text, setText] = useState("");
+  const send = useAction(
+    (feedback: string) => requestPlanChanges(plan.id, feedback),
+    "A fix step was added to the milestone",
+  );
+  return (
+    <Dialog.Root open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="ao-overlay" />
+        <Dialog.Content className="ao-dialog ao-reopen-dialog">
+          <Dialog.Title className="heading m-0">Request changes</Dialog.Title>
+          <Dialog.Description className="body m-0 text-ink-muted">
+            Say what is wrong in “{milestone.name}”. AAOP adds a fix step to this milestone; it runs
+            after the merged steps, with the same checks and review, and the milestone comes back to
+            you. For bigger changes, approve and use Reopen with changes when the plan is done.
+          </Dialog.Description>
+          <label className="label text-ink-muted" htmlFor="request-changes">
+            What is wrong
+          </label>
+          <textarea
+            id="request-changes"
+            className="ao-field"
+            rows={6}
+            value={text}
+            placeholder="For example: the date picker shows the wrong month on iPhone SE."
+            onChange={(e) => setText(e.target.value)}
+          />
+          {send.error ? (
+            <p role="alert" className="small m-0 text-failed">
+              {describeError(send.error)}
+            </p>
+          ) : null}
+          <div className="flex justify-end gap-2">
+            <Dialog.Close asChild>
+              <Button variant="ghost">Cancel</Button>
+            </Dialog.Close>
+            <Button
+              variant="primary"
+              disabled={!text.trim() || send.isPending}
+              onClick={() => send.mutate(text, { onSuccess: onClose })}
+            >
+              {send.isPending ? "Adding…" : "Add a fix step"}
+            </Button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 function MilestoneGate({ plan, milestone }: { plan: Plan; milestone: PlanMilestone }) {
   const navigate = useApp((s) => s.navigate);
+  const [requesting, setRequesting] = useState(false);
   const approve = useAction(() => approvePlanMilestone(plan.id), "Milestone approved");
   const recheck = useAction(() => recheckPlanMilestone(plan.id), "Checking the plan branch");
   const [confirm, setConfirm] = useState(false);
@@ -734,6 +800,9 @@ function MilestoneGate({ plan, milestone }: { plan: Plan; milestone: PlanMilesto
             {approveLabel}
           </Button>
         )}
+        <Button disabled={approve.isPending} onClick={() => setRequesting(true)}>
+          Request changes…
+        </Button>
         {plan.integrationTaskId && milestone.checkStatus && milestone.checkStatus !== "skipped" ? (
           <Button
             size="sm"
@@ -748,6 +817,13 @@ function MilestoneGate({ plan, milestone }: { plan: Plan; milestone: PlanMilesto
           </Button>
         ) : null}
       </div>
+      {requesting ? (
+        <RequestChangesDialog
+          plan={plan}
+          milestone={milestone}
+          onClose={() => setRequesting(false)}
+        />
+      ) : null}
       <ConfirmDialog
         open={confirm}
         onOpenChange={setConfirm}
@@ -793,10 +869,12 @@ export function PlanDetail({ planId, view }: { planId: string; view?: "settings"
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex flex-none flex-col gap-1 border-b border-line px-6 py-4">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <StatusBadge status={p.status} reason={p.statusReason ?? undefined} />
-          <h2 className="title m-0 truncate">{p.title}</h2>
-          <div className="flex-1" />
+          {/* The buttons wrap below a long title rather than squeeze it away. */}
+          <h2 className="title m-0 min-w-[14rem] flex-1 truncate" title={p.title}>
+            {p.title}
+          </h2>
           {p.status === "active" || p.status === "paused" ? (
             <Button disabled={pause.isPending} onClick={() => pause.mutate(p.status === "active")}>
               {p.status === "active" ? "Pause" : "Resume"}
