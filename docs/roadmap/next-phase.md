@@ -27,7 +27,7 @@
 > 1. Phase 0, short: push, README, this document.
 > 2. Carried-over fixes (below).
 > 3. **Plan graph view** (done 2027-01-02, ADR-032: milestones as columns, direct dependencies, ready steps, critical path, details panel)**, then editing the graph while the plan is a draft** (done 2027-01-02, with warnings and undo) — moved forward at the user's request; scoped to plans only (ADR-032). The §4.2 non-goal of a *general-purpose* graph editor stands.
-> 4. Phase 1, short: invariant tests with the fake provider (ordering, duplicate launches, crash/restart, malformed output) plus a **small real benchmark** (3–5 tasks, about $5–10 with Sonnet) run once as a baseline and again after each large change. A larger benchmark only when deciding Phase 4 or 5.
+> 4. Phase 1, short (tests done 2027-01-02, wave A: 64 new tests, findings in `docs/roadmap/wave-a-findings.md`; benchmark harness ready in `benchmark/`, baseline not run yet): invariant tests with the fake provider (ordering, duplicate launches, crash/restart, malformed output) plus a **small real benchmark** (3–5 tasks, about $5–10 with Sonnet) run once as a baseline and again after each large change. A larger benchmark only when deciding Phase 4 or 5.
 > 5. Phase 3 (envelope, versioned role contracts, typed handoffs, skills).
 > 6. A "why" view (why a step waits, retries or was decided) and cost per plan.
 > 7. Phase 2, only where the tests of step 4 find defects.
