@@ -1,0 +1,14 @@
+{
+  "id": "03-duration-parser",
+  "title": "Accept durations like 1h30m in the timer CLI",
+  "description": "Users want to type 1h30m instead of 5400. Category: new module plus a change to an existing caller, with input validation.",
+  "objective": "Add timer/duration.py with parse_duration(text) -> int seconds. It accepts a plain number of seconds (\"90\") or hours, minutes and seconds in that order, each at most once (\"1h30m\", \"2m\", \"1h2m3s\"); it ignores surrounding whitespace and letter case; anything else (empty, unknown units, wrong order, repeated units, negative or fractional numbers) raises ValueError. Make `python3 -m timer <duration>` use it, keep printing `countdown: <seconds>s`, and return exit code 2 with a message naming the bad input when it is invalid. Add tests.",
+  "constraints": ["Standard library only", "Keep main(argv) returning an exit code"],
+  "acceptance_criteria": [
+    "parse_duration(\"1h30m\") == 5400 and parse_duration(\"90\") == 90",
+    "Invalid input raises ValueError; the CLI exits 2 and names the input",
+    "python3 -m unittest -q passes"
+  ],
+  "check": {"executable": "python3", "script": "check.py", "timeout_seconds": 120},
+  "fake_hint": "scenario=ok"
+}

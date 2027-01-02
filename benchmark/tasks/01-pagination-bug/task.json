@@ -1,0 +1,14 @@
+{
+  "id": "01-pagination-bug",
+  "title": "Fix pagination off-by-one errors",
+  "description": "The catalogue shows the wrong items on every page and one page too few. Category: bug fix in one file.",
+  "objective": "Fix `paginate` and `page_count` in shop/paging.py so pages are 1-based, the last partial page is counted and returned, and a page past the end is empty. The tests in tests/test_paging.py describe the expected behaviour.",
+  "constraints": ["Do not change the function signatures", "Do not weaken or delete existing tests"],
+  "acceptance_criteria": [
+    "python3 -m unittest -q passes",
+    "paginate(list(range(10)), 2, 3) returns [3, 4, 5]",
+    "page_count(10, 3) returns 4"
+  ],
+  "check": {"executable": "python3", "script": "check.py", "timeout_seconds": 120},
+  "fake_hint": "scenario=ok"
+}

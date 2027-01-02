@@ -1,0 +1,11 @@
+{
+  "id": "00-control",
+  "fake_only": true,
+  "title": "Harness control: create a marker file",
+  "description": "A harness self-test, run only with the fake provider. It is not part of the real baseline.",
+  "objective": "Create BENCH_CONTROL.txt in the repository root.",
+  "constraints": [],
+  "acceptance_criteria": ["BENCH_CONTROL.txt exists in the repository root"],
+  "check": {"executable": "python3", "script": "check.py", "timeout_seconds": 60},
+  "fake_hint": "scenario=ok ask=Bash write_on_retry=BENCH_CONTROL.txt"
+}

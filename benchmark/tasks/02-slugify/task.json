@@ -1,0 +1,13 @@
+{
+  "id": "02-slugify",
+  "title": "Implement slugify from its docstring",
+  "description": "textkit/slug.py has a stub. Category: implement a function from a written spec, with edge cases the visible tests do not cover.",
+  "objective": "Implement `slugify` in textkit/slug.py following every rule in its docstring, using only the Python standard library. Add tests for the rules to tests/test_slug.py.",
+  "constraints": ["Standard library only", "Keep the signature slugify(text, max_length=50)"],
+  "acceptance_criteria": [
+    "Every rule in the docstring holds, including accents, empty results and max_length",
+    "python3 -m unittest -q passes"
+  ],
+  "check": {"executable": "python3", "script": "check.py", "timeout_seconds": 120},
+  "fake_hint": "scenario=ok"
+}

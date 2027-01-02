@@ -1,0 +1,15 @@
+{
+  "id": "04-shared-pricing",
+  "title": "One discount rule for checkout and invoices",
+  "description": "Checkout and invoices each carry their own copy of the discount rule; they disagree at the thresholds and round floats differently. Category: multi-file refactor plus a money-rounding bug.",
+  "objective": "Create store/pricing.py with discounted_total(prices, member) -> str, the single discount rule: members get 10% off when the subtotal is at least 100.00; otherwise 5% off when the subtotal is at least 200.00; no discount below that. Compute with decimal.Decimal and round half up to cents, returning a string with two decimals. Make store/checkout.py (cart_total) and store/invoice.py (invoice_total, which multiplies price by qty) both use it, with no discount rates left in those files. Add tests for the thresholds and rounding.",
+  "constraints": ["Standard library only", "Keep cart_total and invoice_total signatures"],
+  "acceptance_criteria": [
+    "cart_total and invoice_total agree for the same items",
+    "Thresholds are inclusive (100.00 for members, 200.00 for everyone)",
+    "Amounts use Decimal with half-up rounding to two decimals",
+    "python3 -m unittest -q passes"
+  ],
+  "check": {"executable": "python3", "script": "check.py", "timeout_seconds": 120},
+  "fake_hint": "scenario=ok"
+}
