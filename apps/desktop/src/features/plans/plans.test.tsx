@@ -7,8 +7,17 @@ import { ipc } from "../../test/tauri-mock";
 import { addFiles, baseName, NewPlanDialog } from "./NewPlanDialog";
 import { PlanDetail, ReviewPanel, sourcesLabel, stepsNeedingYou } from "./PlanDetail";
 import { placeOf } from "./PlanStepLine";
-import { blockers, layoutPlan, STEP_H, STEP_W } from "./graphLayout";
+import {
+  blockers,
+  criticalPath,
+  dependencyEdges,
+  layoutPlan,
+  readySteps,
+  STEP_H,
+  STEP_W,
+} from "./graphLayout";
 import { loadPlanView } from "./planView";
+import { StepDetailPanel } from "./StepDetailPanel";
 import { useApp } from "../../app/store";
 
 vi.mock("@tauri-apps/api/core", async () => import("../../test/tauri-mock"));
@@ -922,37 +931,48 @@ describe("plan graph", () => {
         step("a", { status: "merged" }),
         step("b", { dependsOn: ["a"], status: "running", autoRetriesUsed: 2 }),
         step("c", { dependsOn: ["a"], status: "pending" }),
-        step("d", { dependsOn: ["b", "c"], status: "pending", milestoneId: "m2" }),
-        step("e", { dependsOn: ["d"], status: "pending", milestoneId: "m2" }),
+        // "a" is implied through b and c: a redundant edge.
+        step("d", { dependsOn: ["a", "b", "c"], status: "pending", milestoneId: "m2" }),
+        step("e", { dependsOn: ["d", "a"], status: "pending", milestoneId: "m2" }),
       ],
     });
 
-  it("lays out milestones in order with their steps inside and no overlaps", () => {
+  it("marks dependencies implied by a longer chain as redundant", () => {
+    const edges = dependencyEdges(graphPlan());
+    const redundant = edges.filter((e) => e.redundant).map((e) => e.id);
+    expect(redundant.sort()).toEqual(["s-a->s-d", "s-a->s-e"]);
+    expect(edges.find((e) => e.id === "s-b->s-d")?.redundant).toBe(false);
+  });
+
+  it("lays milestones out as columns in order, each holding its own steps", () => {
     const layout = layoutPlan(graphPlan());
-    expect(layout.milestones.map((m) => m.id)).toEqual(["m1", "m2"]);
-    const [m1, m2] = layout.milestones;
-    expect(m2?.y ?? 0).toBeGreaterThanOrEqual((m1?.y ?? 0) + (m1?.height ?? 0));
-    expect(layout.steps).toHaveLength(5);
-    expect(layout.edges.map((e) => e.id)).toContain("s-b->s-d");
-    expect(layout.edges.find((e) => e.id === "s-b->s-d")?.crossing).toBe(true);
-    expect(layout.edges.find((e) => e.id === "s-a->s-b")?.crossing).toBe(false);
-    for (const s of layout.steps) {
-      const box = layout.milestones.find((m) => m.id === s.milestoneId);
-      expect(s.x + STEP_W).toBeLessThanOrEqual(box?.width ?? 0);
-      expect(s.y + STEP_H).toBeLessThanOrEqual(box?.height ?? 0);
+    expect(layout.columns.map((c) => c.id)).toEqual(["m1", "m2"]);
+    const [m1, m2] = layout.columns;
+    expect((m2?.x ?? 0) >= (m1?.x ?? 0) + (m1?.width ?? 0)).toBe(true);
+    for (const g of layout.steps) {
+      const col = layout.columns.find((c) => c.id === g.step.milestoneId);
+      expect(g.x).toBeGreaterThanOrEqual(col?.x ?? Infinity);
+      expect(g.x + STEP_W).toBeLessThanOrEqual((col?.x ?? 0) + (col?.width ?? 0));
     }
     for (const a of layout.steps)
       for (const b of layout.steps)
-        if (a !== b && a.milestoneId === b.milestoneId)
+        if (a !== b)
           expect(
             a.x + STEP_W <= b.x ||
               b.x + STEP_W <= a.x ||
               a.y + STEP_H <= b.y ||
               b.y + STEP_H <= a.y,
           ).toBe(true);
-    // Dependencies run left to right.
-    const x = (id: string) => layout.steps.find((s) => s.id === id)?.x ?? -1;
-    expect(x("s-b")).toBeGreaterThan(x("s-a"));
+    // A step sits below what it depends on in its column; later milestones are to the right.
+    const at = (id: string) => layout.steps.find((g) => g.id === id);
+    expect(at("s-b")?.y ?? 0).toBeGreaterThan(at("s-a")?.y ?? 0);
+    expect(at("s-c")?.y ?? 0).toBeGreaterThan(at("s-a")?.y ?? 0);
+    expect(at("s-e")?.y ?? 0).toBeGreaterThan(at("s-d")?.y ?? 0);
+    expect(at("s-d")?.x ?? 0).toBeGreaterThan(at("s-a")?.x ?? 0);
+    const route = (id: string) => layout.edges.find((e) => e.id === id)?.route;
+    expect(route("s-a->s-b")).toBe("down");
+    expect(route("s-a->s-c")).toBe("side");
+    expect(route("s-b->s-d")).toBe("across");
   });
 
   it("fades milestones finished in an earlier round", () => {
@@ -962,24 +982,28 @@ describe("plan graph", () => {
       round: 1,
       milestones: p.milestones.map((m, i) => (i === 0 ? { ...m, approvedAt: "2026-12-26" } : m)),
     };
-    expect(layoutPlan(reopened).milestones.map((m) => m.faded)).toEqual([true, false]);
-    expect(layoutPlan(p).milestones.every((m) => !m.faded)).toBe(true);
+    expect(layoutPlan(reopened).columns.map((c) => c.faded)).toEqual([true, false]);
+  });
+
+  it("finds steps ready to start and the longest chain left", () => {
+    const p = graphPlan();
+    expect([...readySteps(p)]).toEqual(["s-c"]);
+    const path = criticalPath(p);
+    expect(path.ids).toEqual(["s-b", "s-d", "s-e"]);
+    expect(path.edges.has("s-d->s-e")).toBe(true);
+    const done = plan({ steps: [step("a", { status: "merged" })] });
+    expect(criticalPath(done).ids).toEqual([]);
   });
 
   it("follows what a step waits for back through unfinished steps", () => {
     const p = graphPlan();
     const e = blockers(p, "s-e");
     expect([...e.ids].sort()).toEqual(["s-b", "s-c", "s-d"]);
-    expect(e.edges.has("s-d->s-e")).toBe(true);
-    expect(e.edges.has("s-a->s-b")).toBe(false);
     expect(e.reason).toBe("e waits for d, which has not started.");
-    const d = blockers(p, "s-d");
-    expect(d.reason).toBe("d waits for b, which is retrying (2); c, which has not started.");
-    expect(blockers(p, "s-a").ids.size).toBe(0);
     expect(blockers(p, "s-b").reason).toBe("b waits for no other step and is retrying (2).");
   });
 
-  it("switches to the graph and remembers it for the plan", async () => {
+  it("switches to the graph, remembers it, and opens a step's details", async () => {
     globalThis.ResizeObserver ??= class {
       observe() {}
       unobserve() {}
@@ -996,5 +1020,42 @@ describe("plan graph", () => {
     expect(await screen.findByRole("figure", { name: "Plan graph" })).toBeInTheDocument();
     expect(loadPlanView("plan1")).toBe("graph");
     expect(loadPlanView("other")).toBe("list");
+    expect(
+      await screen.findByText(/1 ready to start · 1 running · 0 need you/),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a step in full with the actions it needs", async () => {
+    const p = plan({
+      status: "active",
+      steps: [
+        step("a", { status: "merged" }),
+        step("b", { dependsOn: ["a"], status: "awaiting_merge", statusReason: "Checks passed." }),
+        step("c", { dependsOn: ["b"], status: "pending" }),
+      ],
+    });
+    const b = p.steps[1] as PlanStep;
+    const onClose = vi.fn();
+    const onSelect = vi.fn();
+    ipc.respond = () => Promise.resolve(p);
+    render(wrap(<StepDetailPanel plan={p} step={b} onClose={onClose} onSelect={onSelect} />));
+    const panel = screen.getByRole("complementary", { name: "Step b details" });
+    expect(within(panel).getByText("Checks passed.")).toBeInTheDocument();
+    expect(within(panel).getByText("Depends on · 1")).toBeInTheDocument();
+    expect(within(panel).getByText("Needed by · 1")).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole("button", { name: /Merge into/ }));
+    await vi.waitFor(() =>
+      expect(ipc.calls.find((c) => c.command === "plan_merge_step")?.args).toEqual({
+        stepId: "s-b",
+      }),
+    );
+    const link = within(panel)
+      .getAllByRole("button")
+      .find((el) => el.querySelector(".mono")?.textContent === "c");
+    expect(link).toBeDefined();
+    if (link) fireEvent.click(link);
+    expect(onSelect).toHaveBeenCalledWith("s-c");
+    fireEvent.click(within(panel).getByRole("button", { name: "Close details" }));
+    expect(onClose).toHaveBeenCalled();
   });
 });

@@ -90,7 +90,7 @@ function useAction<T>(fn: (arg: T) => Promise<unknown>, success?: string | ((arg
   });
 }
 
-function OpenTask({ taskId }: { taskId: string | null }) {
+export function OpenTask({ taskId }: { taskId: string | null }) {
   const navigate = useApp((s) => s.navigate);
   if (!taskId) return null;
   return (
@@ -175,7 +175,7 @@ export function ReviewPanel({ review }: { review: StepReview }) {
   );
 }
 
-function NeedsYouCard({ plan, step }: { plan: Plan; step: PlanStep }) {
+export function NeedsYouCard({ plan, step }: { plan: Plan; step: PlanStep }) {
   const merge = useAction(() => mergePlanStep(step.id), "Step merged");
   const resolve = useAction(() => resolvePlanConflict(step.id), "Sent to the agent");
   const skip = useAction(() => skipPlanStep(step.id), "Step skipped");
@@ -437,6 +437,15 @@ function DraftView({ plan }: { plan: Plan }) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const [tab, setTab] = useState<"steps" | "discussion">("steps");
   const [view, setView] = useViewChoice(plan.id);
+  // Editing happens in the list: go there and bring the step into view.
+  const editInList = (s: PlanStep) => {
+    setView("list");
+    requestAnimationFrame(() =>
+      document
+        .querySelector<HTMLElement>(`article[aria-label="Step ${CSS.escape(s.key)}"]`)
+        ?.scrollIntoView({ block: "center" }),
+    );
+  };
   const busy = plan.status === "drafting";
   const full = local ?? outlineOf(plan);
   // A reopened plan: milestones done in earlier rounds are shown, not edited (ADR-028).
@@ -494,18 +503,7 @@ function DraftView({ plan }: { plan: Plan }) {
         </p>
       ) : null}
       {view === "graph" ? (
-        <PlanGraph
-          plan={plan}
-          onOpen={(s) => {
-            // Editing happens in the list: go there and bring the step into view.
-            setView("list");
-            requestAnimationFrame(() =>
-              document
-                .querySelector<HTMLElement>(`article[aria-label="Step ${CSS.escape(s.key)}"]`)
-                ?.scrollIntoView({ block: "center" }),
-            );
-          }}
-        />
+        <PlanGraph plan={plan} onOpen={editInList} onEditInList={editInList} />
       ) : null}
       {view === "list" && reopened ? (
         <details className="ao-finished">

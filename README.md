@@ -40,7 +40,7 @@ A local-first desktop command center for developers who run several AI coding ag
 - Approvals, observer hooks and resume remain Claude Code only.
 - **Not verified with a live run:** no Codex or Gemini account was available. The adapters follow the official docs and source schemas, plus real probe and "not logged in" output. See `docs/provider-notes/codex.md` and `gemini-cli.md` for what remains to check.
 
-**Since the MVP (Milestone 9 and later, all implemented):** plans with a reviewer, bounded retries and milestone checks (M9.1/M9.2, ADR-022); automation settings (ADR-024); approval rules, automatic approval and a sandboxed shell (ADR-025–027); reopening a done plan, final review by you, acceptance criteria by check and milestone-gate checks (ADR-028); clarifying requirements before planning (ADR-029); merged step branches and worktree clean-up (ADR-030). The user guide notes are in `docs/guideline-notes.md`.
+**Since the MVP (Milestone 9 and later, all implemented):** plans with a reviewer, bounded retries and milestone checks (M9.1/M9.2, ADR-022); automation settings (ADR-024); approval rules, automatic approval and a sandboxed shell (ADR-025–027); reopening a done plan, final review by you, acceptance criteria by check and milestone-gate checks (ADR-028); clarifying requirements before planning (ADR-029); merged step branches and worktree clean-up (ADR-030); request changes at a milestone and reopening with questions (ADR-031); a graph view of a plan (ADR-032). The user guide notes are in `docs/guideline-notes.md`.
 
 Next: see `docs/roadmap/next-phase.md` (baseline corrections and the order of work). Codex and Gemini still need signed-in live runs.
 

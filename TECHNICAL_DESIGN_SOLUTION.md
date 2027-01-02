@@ -254,7 +254,7 @@ Do not implement these as part of the first vertical slice unless the codebase a
 - Cloud sync, accounts, billing or multi-tenant infrastructure.
 - Team/enterprise roles and permissions.
 
-After the MVP, ADR-022 (Milestone 9) relaxes the first and third items partly: an agent *proposes* how a design document splits into steps and the user approves it, and dependencies are edited as a list. Fully autonomous decomposition, a graph editor and automatic merging stay deferred.
+After the MVP, ADR-022 (Milestone 9) relaxes the first and third items partly: an agent *proposes* how a design document splits into steps and the user approves it, and dependencies are edited as a list. Fully autonomous decomposition stays deferred. ADR-024 later added automatic merging into the plan branch (opt-in), and ADR-032 a read-only graph view of a plan; a general workflow graph editor remains a non-goal.
 - Remote machine orchestration.
 - Automatic long-term memory extraction across unrelated projects.
 - Automatic learning that changes prompts, policies or permissions without review.
@@ -422,6 +422,7 @@ Start with one task contract, one provider, one managed session, durable state, 
 | ADR-026 | Exact allow for commands AAOP cannot read | Users want to let a repeated `find -exec sh -c …` through after reading it | Only an allow rule that is exactly that command (as written, pipeline and here-document included) covers such a part; broad rules never do; the UI warns before adding. See `docs/adr/0026-exact-allow-for-opaque-commands.md` |
 | ADR-030 | A merged step's branch holds its work; empty branches can go with their worktree | Merged steps looked uncommitted and their branches stayed empty, so clean-up warned wrongly and branches piled up | After a merge the step branch moves to the snapshot and the index follows (files untouched); old merges fixed once at start-up; removing a worktree can delete a branch that holds nothing unmerged. See `docs/adr/0030-step-branches-hold-merged-work.md` |
 | ADR-031 | Request changes at a milestone; Reopen can ask questions first | A defect found when trying a milestone could only be approved; reopening skipped the interviewer | A fix step joins the milestone and the gate comes back; reopening can run Clarify and update REQUIREMENTS.md; the reviewer reads it. See `docs/adr/0031-request-changes-and-reopen-with-questions.md` |
+| ADR-032 | A graph view of a plan, with milestones as columns | A long plan was hard to follow as a list; a first graph drew every dependency and was unreadable on a real plan | List / Graph toggle; milestones as columns, only direct dependencies drawn, what it waits for, ready steps and critical path, details beside the graph; React Flow loaded lazily. See `docs/adr/0032-plan-graph.md` |
 | ADR-029 | Clarify before planning | Vague briefs and documents made the planner guess, and wrong guesses meant rework | A read-only interviewer asks up to 3 rounds of multiple-choice questions (or the user skips); AAOP writes `docs/plan/REQUIREMENTS.md` on the plan branch, which the planner follows over other documents. See `docs/adr/0029-clarify-before-planning.md` |
 | ADR-028 | Reopening a done plan; final review by the user; criteria by check; milestone-gate checks | Done was final, so feedback after trying the result meant a new task or plan off the plan branch; with auto merge a plan could end without the user | Reopen with changes adds one or more milestones in a new round on the same branch (finished ones locked); the last open milestone waits for the user unless Final review is off. Criteria are `{text, check: test|review|you}`, milestones carry a `checklist`, the reviewer answers per criterion; presets have `run_at` (`every_step` or `milestone_gate`). See `docs/adr/0028-reopen-plans-and-final-review.md` |
 | ADR-027 | Sandboxed shell for Claude Code sessions (accepted) | Approval rules guess from command text; most waiting requests are commands AAOP cannot read | Opt-in per project: launch with Claude Code's OS sandbox (`--settings`, auto-allow off); AAOP allows sandboxed Bash automatically except Always ask and high risk, and judges `dangerouslyDisableSandbox` requests as today. Implemented: migration 0014, `projects.sandbox_*`, `agent_sessions.sandboxed`, `evaluate_in`. See `docs/adr/0027-sandboxed-shell.md` |
@@ -2670,9 +2671,9 @@ Status: M9.1 and M9.2 done after the MVP, at a semi-automatic level (ADR-022).
   - reviewer agent;
   - automatic retries within a budget;
   - verification of the plan branch at milestone gates.
+- Added later: opt-in automatic merging into the plan branch (ADR-024) and a read-only graph view of a plan (ADR-032).
 - Still deferred:
-  - automatic merging;
-  - a graph editor;
+  - editing the plan graph (next roadmap step);
   - agent-to-agent messaging.
 
 ---

@@ -122,13 +122,17 @@ References: Milestone 9.1, ADR-022, commits `21f0231` and `fe8f7db`.
 - **Not possible when** the plan's worktree was removed: start a new plan from the plan branch instead.
 - **Ask me questions first** (on by default when the plan has requirements): the interviewer asks about what your note leaves unclear, then updates `docs/plan/REQUIREMENTS.md` with a "Changes in round N" section, and the planning agent proposes the milestones from it (ADR-031).
 
-### Plan graph
+### Plan graph (ADR-032)
 
 - **List / Graph** above the steps of any plan (draft or running) switches how they are shown; the choice is remembered per plan.
-- **The graph:** each milestone is a box, its steps placed left to right by their dependencies; arrows are dependencies, including ones across milestones. Milestones done in an earlier round are faded.
-- **Point at a step** to light the unfinished steps it waits for (followed back through theirs) and read why below the graph ("m3-tests waits for m3-conflict, which has not started; …"). **Click** keeps it lit; **double-click** opens the step's task, or, in a draft, the step in the list.
-- Zoom with the buttons or the trackpad; the overview in the corner moves the view. The graph opens readable at the top left and you pan for the rest.
-- The graph only shows the plan; editing it while the plan is a draft comes next (roadmap 2b).
+- **Columns are milestones**, left to right, with "3/5 merged" and a progress bar. In a column, a step sits below the steps it depends on. Milestones done in an earlier round are faded.
+- **Lines are direct dependencies.** A dependency already implied by a longer chain is hidden until you point at one of its ends, so the graph stays readable.
+- **Each card:** a colour bar for its state (the legend is at the bottom left), the title on up to two lines, the key, and chips: "Ready" (can start now), "↻ 2" (automatic retries), "✓ Reviewed".
+- **Point at a step** to light the unfinished steps it waits for and read why below the graph ("m3-tests waits for m3-conflict, which has not started; …").
+- **Click a step** to open its details beside the graph: state and reason, objective, criteria, what it depends on and what needs it (click one to move to it), the review, and the same buttons as in the list (Merge, Ask the agent to resolve, Fix, Skip, Open task; in a draft, Edit in list). Esc closes it. **Double-click** opens the task directly.
+- **Critical path** lights the longest chain of unfinished steps (each step counts one): the work that decides when the plan can finish. The line above the graph counts steps ready to start, running and needing you.
+- **Fit** shows the whole plan; **Minimap** adds an overview. The graph opens readable at the top left.
+- Editing the graph while the plan is a draft comes next (roadmap 2b); for now edit in the list.
 
 ### Request changes at a milestone (ADR-031)
 
