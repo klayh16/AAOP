@@ -115,13 +115,16 @@ button.ao-link:hover {
 }
 
 /* Dialogs (Radix). */
+/* Above anything floating in a page (graph legend, panels), below toasts. */
 .ao-overlay {
   position: fixed;
   inset: 0;
+  z-index: 50;
   background: rgb(0 0 0 / 0.45);
 }
 .ao-dialog {
   position: fixed;
+  z-index: 51;
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
@@ -138,6 +141,7 @@ button.ao-link:hover {
 }
 .ao-palette-dialog {
   position: fixed;
+  z-index: 51;
   left: 50%;
   top: 14%;
   transform: translateX(-50%);
