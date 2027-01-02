@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlanDetail as Plan, PlanStep } from "../../lib/api";
@@ -7,6 +7,7 @@ import { ipc } from "../../test/tauri-mock";
 import { addFiles, baseName, NewPlanDialog } from "./NewPlanDialog";
 import { PlanDetail, ReviewPanel, sourcesLabel, stepsNeedingYou } from "./PlanDetail";
 import { placeOf } from "./PlanStepLine";
+import { PlansPage } from "./PlansPage";
 import {
   blockers,
   criticalPath,
@@ -1057,5 +1058,89 @@ describe("plan graph", () => {
     expect(onSelect).toHaveBeenCalledWith("s-c");
     fireEvent.click(within(panel).getByRole("button", { name: "Close details" }));
     expect(onClose).toHaveBeenCalled();
+  });
+});
+
+describe("folding the plan list and the discussion", () => {
+  it("folds the plan list into icons that still switch plans", async () => {
+    localStorage.clear();
+    const a = plan({ id: "p1", title: "Skill Decay Tracker", status: "draft" });
+    const b = plan({
+      id: "p2",
+      title: "Shoe Wear Tracker",
+      status: "milestone_review",
+      steps: [step("a", { status: "merged" })],
+    });
+    ipc.respond = (command, args) => {
+      if (command === "plan_list") return Promise.resolve([a, b]);
+      if (command === "plan_get")
+        return Promise.resolve((args as { planId: string }).planId === "p2" ? b : a);
+      return Promise.resolve([]);
+    };
+    render(wrap(<PlansPage planId="p1" />));
+    fireEvent.click(await screen.findByRole("button", { name: "Hide plan list" }));
+    const rail = screen.getByRole("region", { name: "Plan list" });
+    const other = await within(rail).findByRole("button", {
+      name: /Shoe Wear Tracker · 1\/1 · 1 need you/,
+    });
+    expect(within(rail).getByRole("button", { name: /Skill Decay Tracker/ })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    fireEvent.click(other);
+    expect(useApp.getState().route).toMatchObject({ name: "plans", planId: "p2" });
+    expect(localStorage.getItem("aaop.pane.plans.collapsed")).toBe("1");
+  });
+
+  it("folds the discussion into a rail that shows new messages", async () => {
+    localStorage.clear();
+    let current = plan({
+      status: "draft",
+      steps: [step("a", { status: "pending" })],
+      messages: [
+        {
+          id: "1",
+          planId: "plan1",
+          role: "user",
+          text: "hi",
+          note: null,
+          createdAt: "x",
+          sessionId: null,
+        },
+      ],
+    } as Partial<Plan>);
+    ipc.respond = (command) =>
+      Promise.resolve(command === "plan_get" ? current : command === "project_list" ? [] : current);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <PlanDetail planId="plan1" />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Hide discussion" }));
+    expect(screen.getByRole("img", { name: "1 message(s)" })).toBeInTheDocument();
+    current = {
+      ...current,
+      messages: [
+        ...current.messages,
+        {
+          id: "2",
+          planId: "plan1",
+          role: "agent",
+          text: "ok",
+          note: null,
+          createdAt: "y",
+          sessionId: null,
+        },
+      ],
+    } as Plan;
+    await act(() => client.invalidateQueries());
+    expect(
+      await screen.findByRole("img", { name: "2 message(s), new since you hid it" }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Show discussion/ }));
+    expect(
+      screen.getByRole("heading", { name: "Discuss with the planning agent" }),
+    ).toBeInTheDocument();
   });
 });

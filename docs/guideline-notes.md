@@ -122,6 +122,12 @@ References: Milestone 9.1, ADR-022, commits `21f0231` and `fe8f7db`.
 - **Not possible when** the plan's worktree was removed: start a new plan from the plan branch instead.
 - **Ask me questions first** (on by default when the plan has requirements): the interviewer asks about what your note leaves unclear, then updates `docs/plan/REQUIREMENTS.md` with a "Changes in round N" section, and the planning agent proposes the milestones from it (ADR-031).
 
+### More room for the steps
+
+- **Hide the plan list** with the arrow beside New plan: it folds into a thin rail with a + (new plan) and one state icon per plan (hover for its name and progress; a dot marks a plan that needs you; click to switch).
+- **Hide the discussion** with the arrow at the start of its header: the rail shows the message count, a pulsing dot while the planning agent works and a dot for messages that arrived since you hid it.
+- Each stays as you left it. When the plan area is too narrow for two columns, Steps and Discussion are tabs instead.
+
 ### Plan graph (ADR-032)
 
 - **List / Graph** above the steps of any plan (draft or running) switches how they are shown; the choice is remembered per plan.

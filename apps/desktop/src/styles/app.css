@@ -1859,3 +1859,72 @@ tr:hover .ao-pin:disabled {
 .ao-graph-link:hover {
   background: var(--bg-300);
 }
+
+/* A side pane folded into a rail. */
+.ao-pane-rail {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 44px;
+  padding: 8px 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.ao-rail-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+.ao-rail-button:hover,
+.ao-rail-button[aria-current="true"] {
+  background: var(--bg-300);
+  color: var(--ink);
+}
+.ao-rail-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.ao-rail-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--status-attention);
+  box-shadow: 0 0 0 2px var(--bg-100);
+}
+.ao-rail-dot[data-kind="busy"] {
+  background: var(--status-running);
+  animation: ao-pulse 1.6s ease-in-out infinite;
+}
+.ao-rail-count {
+  font-size: 10.5px;
+  color: var(--ink-faint);
+}
+.ao-rail-label {
+  writing-mode: vertical-rl;
+  font-size: 12px;
+  color: var(--ink-muted);
+  letter-spacing: 0.02em;
+  margin-top: 4px;
+}
+.ao-rail-sep {
+  width: 20px;
+  height: 1px;
+  background: var(--line);
+  margin: 2px 0;
+}

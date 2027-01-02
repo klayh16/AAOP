@@ -33,7 +33,7 @@ import {
 } from "../../lib/api";
 import { usePlan, useProjects, useTaskDiff } from "../../lib/queries";
 import { DiffView } from "../tasks/DiffView";
-import { ResizablePane } from "../../components/aaop/ResizablePane";
+import { CollapseButton, ResizablePane } from "../../components/aaop/ResizablePane";
 import { E2eSuggestion, NoChecksWarning } from "./NoChecksWarning";
 import { loadPlanView, savePlanView, type PlanView } from "./planView";
 import { PlanOutlineView } from "./PlanOutlineView";
@@ -257,7 +257,7 @@ export function NeedsYouCard({ plan, step }: { plan: Plan; step: PlanStep }) {
   );
 }
 
-function Discussion({ plan }: { plan: Plan }) {
+function Discussion({ plan, onCollapse }: { plan: Plan; onCollapse?: () => void }) {
   const navigate = useApp((s) => s.navigate);
   const [text, setText] = useState("");
   const send = useAction(
@@ -281,6 +281,7 @@ function Discussion({ plan }: { plan: Plan }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-12 flex-none items-center gap-2 border-b border-line px-4">
+        {onCollapse ? <CollapseButton label="Discussion" edge="left" onClick={onCollapse} /> : null}
         <h3 className="heading m-0">Discuss with the planning agent</h3>
         <div className="flex-1" />
         {fresh ? null : (
@@ -552,6 +553,36 @@ function DraftView({ plan }: { plan: Plan }) {
     </div>
   );
   const discussion = <Discussion plan={plan} />;
+  // Messages seen when the discussion was folded: newer ones put a dot on the rail.
+  const [seen, setSeen] = useState(plan.messages.length);
+  const unread = plan.messages.length > seen;
+  const rail = (
+    <>
+      <span
+        className="ao-rail-button"
+        role="img"
+        aria-label={`${plan.messages.length} message(s)${busy ? ", the planning agent is working" : unread ? ", new since you hid it" : ""}`}
+        title={busy ? "The planning agent is working" : unread ? "New messages" : "Discussion"}
+      >
+        <svg width={15} height={15} viewBox="0 0 14 14" aria-hidden="true">
+          <path
+            d="M2.5 3.5h9a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H6l-2.5 2v-2h-1a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1Z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.3}
+            strokeLinejoin="round"
+          />
+        </svg>
+        {busy ? (
+          <span className="ao-rail-dot" data-kind="busy" aria-hidden />
+        ) : unread ? (
+          <span className="ao-rail-dot" aria-hidden />
+        ) : null}
+      </span>
+      <span className="ao-rail-count">{plan.messages.length}</span>
+      <span className="ao-rail-label">Discussion</span>
+    </>
+  );
   // One element keeps the width observer whichever layout is shown.
   return (
     <div ref={ref} className="flex min-h-0 flex-1 flex-col">
@@ -586,8 +617,12 @@ function DraftView({ plan }: { plan: Plan }) {
             edge="left"
             label="Discussion with the planning agent"
             className="border-l border-line bg-bg-100"
+            collapsible={{
+              rail,
+              onChange: () => setSeen(plan.messages.length),
+            }}
           >
-            {discussion}
+            {({ collapse }) => <Discussion plan={plan} onCollapse={collapse} />}
           </ResizablePane>
         </div>
       )}
