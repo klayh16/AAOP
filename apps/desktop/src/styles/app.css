@@ -1928,3 +1928,84 @@ tr:hover .ao-pin:disabled {
   background: var(--line);
   margin: 2px 0;
 }
+
+/* Editing a draft on the graph (ADR-032). */
+.ao-graph[data-editable] .react-flow__handle {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--bg-200);
+  background: var(--focus);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+/* Only left (into) and right (out of) connect; the others just anchor lines. */
+.ao-graph[data-editable] .react-flow__handle[data-handleid="t"],
+.ao-graph[data-editable] .react-flow__handle[data-handleid="b"],
+.ao-graph[data-editable] .react-flow__handle[data-handleid="rt"] {
+  visibility: hidden;
+  pointer-events: none;
+}
+.ao-graph[data-editable] .react-flow__node:hover .react-flow__handle,
+.ao-graph[data-editable] .react-flow__handle.connectingto,
+.ao-graph[data-editable] .react-flow__handle.connectingfrom {
+  opacity: 1;
+}
+.ao-graph[data-editable] .react-flow__node-step {
+  cursor: grab;
+}
+.ao-graph .react-flow__connection-path {
+  stroke: var(--focus);
+  stroke-width: 2;
+}
+.ao-graph .ao-edge-picked .react-flow__edge-path {
+  stroke: var(--status-failed);
+  stroke-width: 2.5;
+}
+.ao-graph-column[data-drop] {
+  outline: 2px dashed var(--focus);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--focus) 8%, transparent);
+}
+.ao-graph-add {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 10px;
+  padding: 6px 0;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.ao-graph-add:hover {
+  color: var(--ink);
+  border-color: var(--focus);
+}
+.ao-graph-column {
+  position: relative;
+}
+.ao-graph-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-200);
+}
+.ao-graph-notice[data-kind="warning"] {
+  border-color: var(--status-attention);
+  background: var(--status-attention-soft);
+}
+.ao-graph-notice[data-kind="error"] {
+  border-color: var(--status-failed);
+  background: var(--status-failed-soft);
+}
+.ao-step-edit {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}

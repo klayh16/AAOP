@@ -85,7 +85,7 @@ const ROW_GAP = 14;
  * step comes below the steps it depends on in the same column; ties go to the order that keeps
  * lines from earlier columns short. Pure, so it is tested without a browser.
  */
-export function layoutPlan(plan: PlanDetail): PlanGraphLayout {
+export function layoutPlan(plan: PlanDetail, options: { footer?: number } = {}): PlanGraphLayout {
   const edges = dependencyEdges(plan);
   const direct = edges.filter((e) => !e.redundant);
   const byId = new Map(plan.steps.map((s) => [s.id, s]));
@@ -127,7 +127,8 @@ export function layoutPlan(plan: PlanDetail): PlanGraphLayout {
     );
     rows = Math.max(rows, placed.length);
   });
-  const height = HEAD + PAD * 2 + rows * (STEP_H + ROW_GAP) - ROW_GAP;
+  // Room under the steps for a column's own controls (the editor's "+ Add step").
+  const height = HEAD + PAD * 2 + rows * (STEP_H + ROW_GAP) - ROW_GAP + (options.footer ?? 0);
   const columns: GraphColumn[] = plan.milestones.map((m, index) => {
     const own = steps.filter((g) => g.step.milestoneId === m.id);
     return {

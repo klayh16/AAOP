@@ -36,7 +36,9 @@ import { DiffView } from "../tasks/DiffView";
 import { CollapseButton, ResizablePane } from "../../components/aaop/ResizablePane";
 import { E2eSuggestion, NoChecksWarning } from "./NoChecksWarning";
 import { loadPlanView, savePlanView, type PlanView } from "./planView";
-import { PlanOutlineView } from "./PlanOutlineView";
+import { nextKey, PlanOutlineView } from "./PlanOutlineView";
+import { addStep, type EditResult } from "./outlineEdit";
+import type { GraphEditor } from "./PlanGraph";
 import { PlanSettingsPage } from "./PlanSettingsPage";
 import { ReopenDialog } from "./ReopenDialog";
 import { ClarifyView, inClarify, PlanStages, RequirementsDialog } from "./ClarifyView";
@@ -429,6 +431,65 @@ function useWidth<T extends HTMLElement>() {
   return [ref, width] as const;
 }
 
+/** A new step for a milestone of a draft, from the graph. */
+function AddStepDialog({
+  milestone,
+  onClose,
+  onAdd,
+}: {
+  milestone: string;
+  onClose: () => void;
+  onAdd: (title: string, objective: string) => void;
+}) {
+  const [title, setTitle] = useState("");
+  const [objective, setObjective] = useState("");
+  return (
+    <Dialog.Root open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="ao-overlay" />
+        <Dialog.Content className="ao-dialog ao-reopen-dialog">
+          <Dialog.Title className="heading m-0">Add a step</Dialog.Title>
+          <Dialog.Description className="body m-0 text-ink-muted">
+            To {milestone}. Connect it on the graph afterwards; open it in the list to add criteria
+            and constraints.
+          </Dialog.Description>
+          <label className="label text-ink-muted" htmlFor="add-step-title">
+            Title
+          </label>
+          <input
+            id="add-step-title"
+            className="ao-field"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+          <label className="label text-ink-muted" htmlFor="add-step-objective">
+            What it should do
+          </label>
+          <textarea
+            id="add-step-objective"
+            className="ao-field"
+            rows={4}
+            value={objective}
+            onChange={(e) => setObjective(e.target.value)}
+          />
+          <div className="flex justify-end gap-2">
+            <Dialog.Close asChild>
+              <Button variant="ghost">Cancel</Button>
+            </Dialog.Close>
+            <Button
+              variant="primary"
+              disabled={!title.trim() || !objective.trim()}
+              onClick={() => onAdd(title, objective)}
+            >
+              Add step
+            </Button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 function DraftView({ plan }: { plan: Plan }) {
   const [local, setLocal] = useState<PlanOutline | null>(null);
   const save = useAction((outline: PlanOutline) => savePlanSteps(plan.id, outline));
@@ -451,6 +512,70 @@ function DraftView({ plan }: { plan: Plan }) {
   const full = local ?? outlineOf(plan);
   // A reopened plan: milestones done in earlier rounds are shown, not edited (ADR-028).
   const doneNames = new Set(plan.milestones.filter((m) => m.approvedAt).map((m) => m.name));
+  // Editing on the graph (ADR-032): each change is saved at once and can be undone.
+  const [history, setHistory] = useState<PlanOutline[]>([]);
+  const [notice, setNotice] = useState<GraphEditor["notice"]>(null);
+  const [addingTo, setAddingTo] = useState<number | null>(null);
+  const locked = new Set(full.milestones.flatMap((m, i) => (doneNames.has(m.name) ? [i] : [])));
+  const commit = (next: PlanOutline) => {
+    setLocal(next);
+    save.mutate(next, { onSettled: () => setLocal(null) });
+  };
+  const applyEdit = (result: EditResult) => {
+    if (!result.ok) {
+      setNotice({ kind: "error", text: result.error });
+      return;
+    }
+    setHistory((h) => [...h.slice(-29), full]);
+    commit(result.outline);
+    setNotice(
+      result.warning
+        ? { kind: "warning", text: `${result.info} ${result.warning}` }
+        : { kind: "info", text: result.info },
+    );
+  };
+  const undo = () => {
+    const previous = history.at(-1);
+    if (!previous) return;
+    setHistory((h) => h.slice(0, -1));
+    commit(previous);
+    setNotice({ kind: "info", text: "Undone." });
+  };
+  // A plain confirmation fades; warnings and refusals stay until dismissed or replaced.
+  useEffect(() => {
+    if (notice?.kind !== "info") return;
+    const timer = setTimeout(() => setNotice(null), 7000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  const undoRef = useRef(undo);
+  useEffect(() => {
+    undoRef.current = undo;
+  });
+  useEffect(() => {
+    if (view !== "graph" || busy) return;
+    const onKey = (e: KeyboardEvent) => {
+      const typing = (e.target instanceof Element ? e.target : null)?.closest(
+        "input, textarea, select, [contenteditable]",
+      );
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !typing) {
+        e.preventDefault();
+        undoRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [view, busy]);
+  const editor: GraphEditor | undefined = busy
+    ? undefined
+    : {
+        outline: full,
+        locked,
+        apply: applyEdit,
+        addStep: setAddingTo,
+        undo: history.length ? undo : null,
+        notice,
+        dismiss: () => setNotice(null),
+      };
   const finished = { milestones: full.milestones.filter((m) => doneNames.has(m.name)) };
   const outline = { milestones: full.milestones.filter((m) => !doneNames.has(m.name)) };
   const reopened = plan.round > 0;
@@ -504,7 +629,7 @@ function DraftView({ plan }: { plan: Plan }) {
         </p>
       ) : null}
       {view === "graph" ? (
-        <PlanGraph plan={plan} onOpen={editInList} onEditInList={editInList} />
+        <PlanGraph plan={plan} onOpen={editInList} onEditInList={editInList} editor={editor} />
       ) : null}
       {view === "list" && reopened ? (
         <details className="ao-finished">
@@ -534,6 +659,18 @@ function DraftView({ plan }: { plan: Plan }) {
             const merged = { milestones: [...finished.milestones, ...next.milestones] };
             setLocal(merged);
             save.mutate(merged, { onSettled: () => setLocal(null) });
+          }}
+        />
+      ) : null}
+      {addingTo !== null ? (
+        <AddStepDialog
+          milestone={`${addingTo + 1}. ${full.milestones[addingTo]?.name ?? ""}`}
+          onClose={() => setAddingTo(null)}
+          onAdd={(title, objective) => {
+            applyEdit(
+              addStep(full, addingTo, { key: nextKey(full, addingTo), title, objective }, locked),
+            );
+            setAddingTo(null);
           }}
         />
       ) : null}

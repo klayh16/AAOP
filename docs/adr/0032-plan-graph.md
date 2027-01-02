@@ -1,6 +1,6 @@
 # ADR-032: A graph view of a plan, with milestones as columns
 
-- **Status:** accepted (2027-01-02)
+- **Status:** accepted (2027-01-02); editing added the same day
 - **Extends:** ADR-022 (plans). Narrows the §1.4 non-goal "complex workflow graph editor".
 
 ## Context
@@ -28,9 +28,27 @@ tall, because plans have long dependency chains.
    (merge, resolve, fix, skip, open the task).
 6. Drawn with React Flow (`@xyflow/react`, MIT), loaded lazily so the main bundle does not grow.
 
+## Editing a draft on the graph
+
+7. While a plan is a **draft** and no agent works on it, the graph edits its outline: drag from a
+   card's right edge to another card (the second waits for the first), click a line and press
+   Delete (or the button) to remove a dependency, drag a card to another column to move it, "+ Add
+   step" at the foot of a column, and the same edits from the step's details (milestone, wait for,
+   stop waiting, remove). Milestones done in earlier rounds stay locked.
+8. Every edit goes through the same save as the list (`savePlanSteps`), so list and graph never
+   differ, and the planning agent sees the edits. **⌘Z** (or Undo on the notice) restores the
+   outline before the last graph edit.
+9. **Structural mistakes are refused before saving**, with the reason: a loop, a dependency on a
+   later milestone, a move that leaves a dependency behind or ahead of its step. The backend's
+   `PlanOutline::problems` still guards approval.
+10. **Mistakes of meaning cannot be detected, so AAOP warns and lets the user decide**: removing a
+    dependency when the waiting step mentions the other one or shares words with it, when a step
+    in a later milestone is left waiting for nothing, or when removing a step others waited for.
+    If such a step runs too early anyway, the usual checks, reviewer, retries, merge conflicts and
+    milestone gate catch the result; the plan does not stall, it costs agent turns.
+
 ## Consequences
 
-- The §1.4 non-goal stands for a general workflow editor; editing this plan graph while the
-  plan is a draft is the next roadmap step and will extend this ADR.
+- The §1.4 non-goal stands for a general workflow editor; only a draft plan's outline is edited.
 - The critical path ignores durations; once AAOP records step durations and costs (roadmap
   step 6) it can weigh them.

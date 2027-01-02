@@ -138,7 +138,14 @@ References: Milestone 9.1, ADR-022, commits `21f0231` and `fe8f7db`.
 - **Click a step** to open its details beside the graph: state and reason, objective, criteria, what it depends on and what needs it (click one to move to it), the review, and the same buttons as in the list (Merge, Ask the agent to resolve, Fix, Skip, Open task; in a draft, Edit in list). Esc closes it. **Double-click** opens the task directly.
 - **Critical path** lights the longest chain of unfinished steps (each step counts one): the work that decides when the plan can finish. The line above the graph counts steps ready to start, running and needing you.
 - **Fit** shows the whole plan; **Minimap** adds an overview. The graph opens readable at the top left.
-- Editing the graph while the plan is a draft comes next (roadmap 2b); for now edit in the list.
+- **Editing a draft on the graph** (while no agent works on it):
+  - **Make a step wait:** drag from the dot on a card's right edge to another card.
+  - **Remove a dependency:** click the line, then Delete or "Remove this dependency"; or ✕ beside it in the step's details.
+  - **Move a step:** drag its card to another milestone's column, or pick the milestone in its details.
+  - **Add a step:** "+ Add step" at the foot of a column (title and what it should do; add criteria in the list). **Remove a step** from its details.
+  - **⌘Z** or Undo on the notice puts back the last change. Each change is saved at once, as in the list.
+  - **Refused:** a loop, or a step waiting for one in a later milestone; the notice says why and nothing is saved.
+  - **Warned (the change is made; undo it if it was a mistake):** removing a dependency when the waiting step mentions the other or talks about the same things, leaving a step in a later milestone waiting for nothing, or removing a step others waited for. A step that starts too early still goes through checks, review and retries; the worst case is extra agent turns and a step that needs you.
 
 ### Request changes at a milestone (ADR-031)
 

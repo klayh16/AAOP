@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PlanDetail as Plan, PlanStep } from "../../lib/api";
+import { outlineOf, type PlanDetail as Plan, type PlanStep } from "../../lib/api";
 import { ipc } from "../../test/tauri-mock";
 import { addFiles, baseName, NewPlanDialog } from "./NewPlanDialog";
 import { PlanDetail, ReviewPanel, sourcesLabel, stepsNeedingYou } from "./PlanDetail";
@@ -1142,5 +1142,76 @@ describe("folding the plan list and the discussion", () => {
     expect(
       screen.getByRole("heading", { name: "Discuss with the planning agent" }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("editing a draft on the graph", () => {
+  const draft = () =>
+    plan({
+      status: "draft",
+      steps: [
+        step("a", { title: "Sign in", objective: "Sign in with email" }),
+        step("b", {
+          dependsOn: ["a"],
+          title: "Delete account",
+          objective: "Let a signed-in user delete the account",
+        }),
+        step("c", { dependsOn: ["b"], milestoneId: "m2", title: "Export" }),
+      ],
+    });
+
+  it("edits from the step details and saves each change", async () => {
+    const p = draft();
+    const applied: unknown[] = [];
+    const editor = {
+      outline: outlineOf(p),
+      locked: new Set<number>(),
+      apply: (r: unknown) => applied.push(r),
+      addStep: vi.fn(),
+      undo: null,
+      notice: null,
+      dismiss: vi.fn(),
+    };
+    render(
+      wrap(
+        <StepDetailPanel
+          plan={p}
+          step={p.steps[1] as PlanStep}
+          onClose={vi.fn()}
+          onSelect={vi.fn()}
+          editor={editor}
+        />,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Stop waiting for a" }));
+    expect(applied[0]).toMatchObject({ ok: true, info: "b no longer waits for a." });
+    expect((applied[0] as { warning: string }).warning).toMatch(/both talk about/);
+    fireEvent.change(screen.getByRole("combobox", { name: "Milestone" }), {
+      target: { value: "1" },
+    });
+    expect(applied[1]).toMatchObject({
+      ok: true,
+      info: expect.stringMatching(/b moved to milestone 2/),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove step…" }));
+    expect(screen.getByText("1 step(s) wait for it.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove step" }));
+    expect(applied[2]).toMatchObject({ ok: true, info: "b removed." });
+  });
+
+  it("offers editing only while the plan is a draft", () => {
+    const p = { ...draft(), status: "active" as const };
+    render(
+      wrap(
+        <StepDetailPanel
+          plan={p}
+          step={p.steps[1] as PlanStep}
+          onClose={vi.fn()}
+          onSelect={vi.fn()}
+        />,
+      ),
+    );
+    expect(screen.queryByRole("region", { name: "Edit this step" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop waiting for a" })).not.toBeInTheDocument();
   });
 });

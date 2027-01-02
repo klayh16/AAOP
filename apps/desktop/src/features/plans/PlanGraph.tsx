@@ -13,7 +13,7 @@ import "@xyflow/react/dist/style.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ResizablePane } from "../../components/aaop/ResizablePane";
 import { StatusIcon } from "../../components/aaop/Status";
-import type { PlanDetail, PlanStep } from "../../lib/api";
+import type { PlanDetail, PlanOutline, PlanStep } from "../../lib/api";
 import { statusInfo } from "../../lib/status";
 import {
   blockers,
@@ -24,10 +24,24 @@ import {
   STEP_W,
   type PlanGraphLayout,
 } from "./graphLayout";
+import { connect, disconnect, moveStep, type EditResult, type Locked } from "./outlineEdit";
 import { StepDetailPanel } from "./StepDetailPanel";
+
+/** What the graph needs to edit a draft plan (ADR-032); absent, the graph only shows. */
+export interface GraphEditor {
+  outline: PlanOutline;
+  /** Milestones done in earlier rounds, by index. */
+  locked: Locked;
+  apply: (result: EditResult) => void;
+  addStep: (milestone: number) => void;
+  undo: (() => void) | null;
+  notice: { kind: "error" | "warning" | "info"; text: string } | null;
+  dismiss: () => void;
+}
 
 type StepData = {
   step: PlanStep;
+  editable: boolean;
   dim: boolean;
   hot: boolean;
   selected: boolean;
@@ -35,6 +49,8 @@ type StepData = {
   critical: boolean;
 };
 type ColumnData = {
+  onAdd: (() => void) | null;
+  drop: boolean;
   name: string;
   index: number;
   faded: boolean;
@@ -58,7 +74,7 @@ function StepCard({ data }: NodeProps<Node<StepData, "step">>) {
       style={{ width: STEP_W, height: STEP_H }}
       title={`${s.key} · ${statusInfo(s.status).label}\n${s.title}${s.statusReason ? `\n${s.statusReason}` : ""}`}
     >
-      <Handle id="l" type="target" position={Position.Left} isConnectable={false} />
+      <Handle id="l" type="target" position={Position.Left} isConnectable={data.editable} />
       <Handle id="t" type="target" position={Position.Top} isConnectable={false} />
       <Handle id="rt" type="target" position={Position.Right} isConnectable={false} />
       <div className="ao-graph-step-title">{s.title}</div>
@@ -81,7 +97,7 @@ function StepCard({ data }: NodeProps<Node<StepData, "step">>) {
           ) : null}
         </span>
       </div>
-      <Handle id="r" type="source" position={Position.Right} isConnectable={false} />
+      <Handle id="r" type="source" position={Position.Right} isConnectable={data.editable} />
       <Handle id="b" type="source" position={Position.Bottom} isConnectable={false} />
     </div>
   );
@@ -90,7 +106,11 @@ function StepCard({ data }: NodeProps<Node<StepData, "step">>) {
 function Column({ data }: NodeProps<Node<ColumnData, "column">>) {
   const share = data.total ? data.merged / data.total : 0;
   return (
-    <div className="ao-graph-column" data-faded={data.faded || undefined}>
+    <div
+      className="ao-graph-column"
+      data-faded={data.faded || undefined}
+      data-drop={data.drop || undefined}
+    >
       <div className="ao-graph-column-head" title={data.name}>
         <span className="ao-graph-column-name">
           {data.index + 1}. {data.name}
@@ -102,6 +122,11 @@ function Column({ data }: NodeProps<Node<ColumnData, "column">>) {
           <span style={{ width: `${Math.round(share * 100)}%` }} />
         </span>
       </div>
+      {data.onAdd ? (
+        <button type="button" className="ao-graph-add nodrag nopan" onClick={data.onAdd}>
+          + Add step
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -134,18 +159,33 @@ export function PlanGraph({
   plan,
   onOpen,
   onEditInList,
+  editor,
 }: {
   plan: PlanDetail;
   onOpen: (step: PlanStep) => void;
   onEditInList?: ((step: PlanStep) => void) | undefined;
+  editor?: GraphEditor | undefined;
 }) {
   const shape = shapeOf(plan);
-  // The layout follows the plan's shape, not its statuses.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const layout = useMemo<PlanGraphLayout>(() => layoutPlan(plan), [shape]);
+  const editing = Boolean(editor);
+  const layout = useMemo<PlanGraphLayout>(
+    () => layoutPlan(plan, { footer: editing ? 44 : 0 }),
+    // The layout follows the plan's shape, not its statuses.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [shape, editing],
+  );
 
   const [hover, setHover] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  // Selection follows the step's key: saving an edited outline gives steps new ids.
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const selected = plan.steps.find((s) => s.key === selectedKey)?.id ?? null;
+  const setSelected = (id: string | null) =>
+    setSelectedKey(id ? (plan.steps.find((s) => s.id === id)?.key ?? null) : null);
+  const [edge, setEdge] = useState<{ from: string; to: string } | null>(null);
+  const [drag, setDrag] = useState<{ id: string; x: number; y: number; over: number } | null>(null);
+  const keyOfId = (id: string) => plan.steps.find((s) => s.id === id)?.key ?? null;
+  const milestoneIndexOf = (id: string) =>
+    plan.milestones.findIndex((m) => m.id === plan.steps.find((s) => s.id === id)?.milestoneId);
   const [showCritical, setShowCritical] = useState(false);
   const [showMap, setShowMap] = useState(false);
   const focus = hover ?? selected;
@@ -168,6 +208,8 @@ export function PlanGraph({
         type: "column",
         position: { x: c.x, y: c.y },
         data: {
+          onAdd: editor && !editor.locked.has(c.index) ? () => editor.addStep(c.index) : null,
+          drop: drag !== null && drag.over === c.index,
           name: c.name,
           index: c.index,
           faded: c.faded,
@@ -186,23 +228,24 @@ export function PlanGraph({
         return {
           id: g.id,
           type: "step",
-          position: { x: g.x, y: g.y },
+          position: drag?.id === g.id ? { x: drag.x, y: drag.y } : { x: g.x, y: g.y },
           data: {
             step: s,
+            editable: Boolean(editor) && !editor?.locked.has(milestoneIndexOf(g.id)),
             dim: !lit(g.id),
             hot: Boolean(path?.ids.has(g.id)),
             selected: g.id === selected,
             ready: ready.has(g.id),
             critical: showCritical && criticalIds.has(g.id),
           },
-          draggable: false,
-          zIndex: 2,
+          draggable: Boolean(editor) && !editor?.locked.has(milestoneIndexOf(g.id)),
+          zIndex: drag?.id === g.id ? 5 : 2,
         };
       }),
     ];
     // stepOf reads plan, which is a dependency.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layout, plan, path, focus, selected, ready, showCritical, criticalIds]);
+  }, [layout, plan, path, focus, selected, ready, showCritical, criticalIds, editor, drag]);
 
   const edges = useMemo<Edge[]>(() => {
     return layout.edges
@@ -213,7 +256,17 @@ export function PlanGraph({
           (focus !== null && (e.source === focus || e.target === focus));
         const crit = showCritical && !path && critical.edges.has(e.id);
         const dim = (path || showCritical) && !hot && !crit;
-        const cls = hot ? "ao-edge-hot" : crit ? "ao-edge-critical" : dim ? "ao-edge-dim" : "";
+        const picked =
+          edge !== null && keyOfId(e.source) === edge.from && keyOfId(e.target) === edge.to;
+        const cls = picked
+          ? "ao-edge-picked"
+          : hot
+            ? "ao-edge-hot"
+            : crit
+              ? "ao-edge-critical"
+              : dim
+                ? "ao-edge-dim"
+                : "";
         const handles =
           e.route === "down"
             ? { sourceHandle: "b", targetHandle: "t", type: "straight" }
@@ -228,10 +281,13 @@ export function PlanGraph({
           className: cls,
           markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
           // Plain lines pass behind the cards; lit ones are drawn on top.
-          zIndex: hot || crit ? 3 : 1,
+          zIndex: picked || hot || crit ? 3 : 1,
+          interactionWidth: editor ? 18 : 0,
         };
       });
-  }, [layout, path, focus, showCritical, critical]);
+    // keyOfId reads plan, which changes with layout.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout, path, focus, showCritical, critical, edge, editor]);
 
   // Start readable at the top left; never smaller than 60 % so text stays legible.
   const box = useRef<HTMLDivElement>(null);
@@ -264,12 +320,46 @@ export function PlanGraph({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+  const removeEdge = () => {
+    if (!editor || !edge) return;
+    editor.apply(disconnect(editor.outline, edge.from, edge.to, editor.locked));
+    setEdge(null);
+  };
+  const removeEdgeRef = useRef(removeEdge);
   useEffect(() => {
-    if (!selected) return;
-    const onKey = (e: KeyboardEvent) => (e.key === "Escape" ? setSelected(null) : undefined);
+    removeEdgeRef.current = removeEdge;
+  });
+  useEffect(() => {
+    if (!selectedKey && !edge) return;
+    const onKey = (e: KeyboardEvent) => {
+      const typing = (e.target instanceof Element ? e.target : null)?.closest(
+        "input, textarea, select",
+      );
+      if (e.key === "Escape") {
+        setSelectedKey(null);
+        setEdge(null);
+      } else if (edge && !typing && (e.key === "Delete" || e.key === "Backspace")) {
+        e.preventDefault();
+        removeEdgeRef.current();
+      }
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selected]);
+  }, [selectedKey, edge]);
+  /** The column a dragged card's centre is over, by milestone index. */
+  const columnAt = (x: number) => {
+    const centre = x + STEP_W / 2;
+    let best = 0;
+    let gap = Infinity;
+    for (const c of layout.columns) {
+      const d = Math.abs(c.x + c.width / 2 - centre);
+      if (d < gap) {
+        gap = d;
+        best = c.index;
+      }
+    }
+    return best;
+  };
 
   if (plan.steps.length === 0) return <p className="small m-0 text-ink-muted">No steps yet.</p>;
   const running = plan.steps.filter((s) => ["running", "reviewing"].includes(s.status)).length;
@@ -293,6 +383,7 @@ export function PlanGraph({
       onClose={() => setSelected(null)}
       onSelect={setSelected}
       onEditInList={onEditInList}
+      editor={editor}
     />
   ) : null;
 
@@ -334,13 +425,48 @@ export function PlanGraph({
           height: `min(72vh, ${Math.max(320, Math.round((layout.columns[0]?.height ?? 0) * zoom) + 56)}px)`,
         }}
       >
-        <div ref={box} className="ao-graph" aria-label="Plan graph" role="figure">
+        <div
+          ref={box}
+          className="ao-graph"
+          aria-label="Plan graph"
+          role="figure"
+          data-editable={editor ? true : undefined}
+        >
           <ReactFlow
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
-            nodesDraggable={false}
-            nodesConnectable={false}
+            nodesDraggable={Boolean(editor)}
+            nodesConnectable={Boolean(editor)}
+            connectionRadius={28}
+            onConnect={(c) => {
+              const from = c.source ? keyOfId(c.source) : null;
+              const to = c.target ? keyOfId(c.target) : null;
+              if (editor && from && to)
+                editor.apply(connect(editor.outline, from, to, editor.locked));
+            }}
+            onEdgeClick={(_, e) => {
+              const from = keyOfId(e.source);
+              const to = keyOfId(e.target);
+              if (editor && from && to) setEdge({ from, to });
+            }}
+            onNodeDrag={(_, n) =>
+              n.type === "step"
+                ? setDrag({
+                    id: n.id,
+                    x: n.position.x,
+                    y: n.position.y,
+                    over: columnAt(n.position.x),
+                  })
+                : undefined
+            }
+            onNodeDragStop={(_, n) => {
+              setDrag(null);
+              const key = keyOfId(n.id);
+              const target = columnAt(n.position.x);
+              if (editor && key && target !== milestoneIndexOf(n.id))
+                editor.apply(moveStep(editor.outline, key, target, editor.locked));
+            }}
             elementsSelectable={false}
             minZoom={0.2}
             maxZoom={1.6}
@@ -352,7 +478,10 @@ export function PlanGraph({
             onNodeMouseEnter={(_, n) => (n.type === "step" ? setHover(n.id) : undefined)}
             onNodeMouseLeave={() => setHover(null)}
             onNodeClick={(_, n) => (n.type === "step" ? setSelected(n.id) : undefined)}
-            onPaneClick={() => setSelected(null)}
+            onPaneClick={() => {
+              setSelected(null);
+              setEdge(null);
+            }}
             onNodeDoubleClick={(_, n) => {
               const s = n.type === "step" ? stepOf(n.id) : null;
               if (s) onOpen(s);
@@ -397,11 +526,44 @@ export function PlanGraph({
           </ResizablePane>
         ) : null}
       </div>
+      {editor?.notice ? (
+        <div className="ao-graph-notice" data-kind={editor.notice.kind} role="status">
+          <span className="small">{editor.notice.text}</span>
+          <span className="flex-1" />
+          {editor.undo && editor.notice.kind !== "error" ? (
+            <button type="button" className="ao-graph-tool" onClick={editor.undo}>
+              Undo
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="ao-graph-tool"
+            aria-label="Dismiss"
+            onClick={editor.dismiss}
+          >
+            ✕
+          </button>
+        </div>
+      ) : null}
+      {edge && editor ? (
+        <div className="ao-graph-notice" data-kind="info">
+          <span className="small">
+            <span className="mono">{edge.to}</span> waits for{" "}
+            <span className="mono">{edge.from}</span>.
+          </span>
+          <span className="flex-1" />
+          <button type="button" className="ao-graph-tool" onClick={removeEdge}>
+            Remove this dependency
+          </button>
+        </div>
+      ) : null}
       <p className="small m-0 text-ink-muted" aria-live="polite">
         {path?.reason ??
           (showCritical
             ? criticalLine
-            : "Point at a step to see what it waits for; click for details; double-click to open it.")}
+            : editor
+              ? "Drag from a card's right edge to another card to make it wait; click a line to remove it; drag a card to another milestone to move it. ⌘Z undoes."
+              : "Point at a step to see what it waits for; click for details; double-click to open it.")}
       </p>
     </div>
   );

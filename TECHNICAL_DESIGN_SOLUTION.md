@@ -254,7 +254,7 @@ Do not implement these as part of the first vertical slice unless the codebase a
 - Cloud sync, accounts, billing or multi-tenant infrastructure.
 - Team/enterprise roles and permissions.
 
-After the MVP, ADR-022 (Milestone 9) relaxes the first and third items partly: an agent *proposes* how a design document splits into steps and the user approves it, and dependencies are edited as a list. Fully autonomous decomposition stays deferred. ADR-024 later added automatic merging into the plan branch (opt-in), and ADR-032 a read-only graph view of a plan; a general workflow graph editor remains a non-goal.
+After the MVP, ADR-022 (Milestone 9) relaxes the first and third items partly: an agent *proposes* how a design document splits into steps and the user approves it, and dependencies are edited as a list. Fully autonomous decomposition stays deferred. ADR-024 later added automatic merging into the plan branch (opt-in), and ADR-032 a graph view of a plan that also edits a draft plan's outline; a general workflow graph editor remains a non-goal.
 - Remote machine orchestration.
 - Automatic long-term memory extraction across unrelated projects.
 - Automatic learning that changes prompts, policies or permissions without review.
@@ -2671,9 +2671,8 @@ Status: M9.1 and M9.2 done after the MVP, at a semi-automatic level (ADR-022).
   - reviewer agent;
   - automatic retries within a budget;
   - verification of the plan branch at milestone gates.
-- Added later: opt-in automatic merging into the plan branch (ADR-024) and a read-only graph view of a plan (ADR-032).
+- Added later: opt-in automatic merging into the plan branch (ADR-024) and a graph view of a plan that edits drafts (ADR-032).
 - Still deferred:
-  - editing the plan graph (next roadmap step);
   - agent-to-agent messaging.
 
 ---
